@@ -39,7 +39,10 @@ struct PluginPlan {
     double rate = 0;                  // what it was opened at
     PluginStatus status = PluginStatus::None;
     std::vector<uint8_t> state;       // to load with
-    bool reload = false;              // a new project: open it again (with `state`) even where the path is the same
+    bool reload = false;              // a new project or undo: open it again (with `state`) even where the path is the same
+    // Its file changed on the card, it asked (request_restart), or it was picked again: open it again with `state`,
+    // its own as it was then. Apart from `reload`, which says a state was handed in: keeps no state for another plug-in.
+    bool reopen = false;
     bool asleep = false;              // wanted, but only by deep-frozen tracks: not loaded, `state` kept
 };
 
@@ -59,7 +62,7 @@ inline PluginStep plan_plugin(PluginPlan& e, const std::string& want, int32_t id
         e.path = want;
         e.id = id;
         e.asleep = true;
-        e.reload = false;
+        e.reload = e.reopen = false;
         ++e.generation; // a load under way is dropped
         e.status = PluginStatus::None;
         if (!busy) return PluginStep::Changed;
@@ -68,12 +71,13 @@ inline PluginStep plan_plugin(PluginPlan& e, const std::string& want, int32_t id
     const bool woke = e.asleep && !want.empty();
     e.asleep = false;
     const bool rerate = !want.empty() && same && e.rate != 0 && e.rate != rate && e.status == PluginStatus::Ready;
-    const bool again = (e.reload || woke) && !want.empty();
-    e.reload = false;
+    const bool given = (e.reload || woke) && !want.empty(); // its state handed in: kept for whichever plug-in loads
+    const bool again = given || (e.reopen && !want.empty());
+    e.reload = e.reopen = false;
     if (same && !rerate && !again) return PluginStep::Keep;
-    const bool keep_live = rerate && loaded;
-    // Another plug-in in this entry: its own defaults; but a project just opened (`reload`) brought its own state.
-    if (!keep_live && !same && !e.path.empty() && !want.empty() && !again) e.state.clear();
+    const bool keep_live = rerate && loaded && !given;
+    // Another plug-in in this entry: its own defaults; but a project just opened or an undo (`reload`) brought its own state.
+    if (!keep_live && !same && !e.path.empty() && !want.empty() && !given) e.state.clear();
     e.path = want;
     e.id = id;
     e.rate = rate;
