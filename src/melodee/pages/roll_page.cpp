@@ -107,6 +107,7 @@ void draw(Paint& p, const Snapshot& s) {
             }
         } else h.left.push_back(pill("BAR " + juce::String(cursor * q / bar + 1) + " / " + juce::String((pattern.length + bar - 1) / bar)));
     }
+    if (ui.roll_wheel_steps) h.left.push_back(pill("WHEEL STEPS", c)); // Shift + B2: the wheel walks steps only
     h.right.push_back(tag_of(s, ui.track));
     bool sheet = ui.sheet_open && focused;
     SoftKeys keys = seq_keys(s); // ROLL again: TRIG, the note's other cards
@@ -136,6 +137,20 @@ void draw(Paint& p, const Snapshot& s) {
         int key = top_key - int(r);
         bool shade = kit ? (key - int(sampler_first_note)) / 4 % 2 != 0 : key + named_by >= 0 && black(key + named_by); // a kit: pads in fours
         p.fill(0, top + r * row_h, zone::width, row_h - 0.5f, shade ? colour::quiet : colour::surf);
+    }
+    // A scale selected (project.scale, not Chromatic): the rows off it hatched, so the scale's rows stand out.
+    if (!kit && s.project.scale != chromatic_scale) {
+        const uint16_t mask = scales()[s.project.scale % scales().size()].mask;
+        for (unsigned r = 0; r < rows; ++r) {
+            const int key = top_key - int(r) + named_by;
+            if (key < 0 || key > 127 || (mask >> (key % 12)) & 1) continue;
+            const float ry = top + r * row_h;
+            p.g.saveState();
+            p.g.reduceClipRegion(juce::Rectangle<int>(int(gutter), int(ry), int(right - gutter), int(std::max(row_h - 0.5f, 1.0f))));
+            p.g.setColour(colour::line.withAlpha(0.55f));
+            for (float x = gutter - row_h; x < right; x += 5) p.g.drawLine(x, ry + row_h, x + row_h, ry, 1.0f);
+            p.g.restoreState();
+        }
     }
     // The rows' names, each a label's height clear of the others, so thin rows name fewer: first the cursor's pad and
     // the root and C, then the rest. A kit: the pads' numbers in their bank; a synth: names on C, F, G and A.
@@ -281,7 +296,11 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         return;
     }
     c.play_pad(pad, velocity, down);
-    if (!down && c.ui.held_note == int(pad)) c.ui.held_note = -1; // its cards back from the locks
+    if (!down && c.ui.held_note == int(pad)) { // the pad let go: the cursor past the note it added
+        roll_after_note(c);
+        c.ui.held_note = -1; // its cards back from the locks
+        c.ui.held_tick = -1; c.ui.held_row = -1;
+    }
     if (c.ui.roll_pad_wrote == int(pad)) c.ui.roll_pad_wrote = -1; // a new press, or let go: its note stays
     if (!down || !c.track().used()) return;
     if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
@@ -305,7 +324,12 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
             }
         }
     }
-    if (roll_focus(c.pattern(), c.ui, lane) >= 0) c.ui.held_note = int8_t(pad); // held on its note: the pots lock it (roadmap P1)
+    int at = roll_focus(c.pattern(), c.ui, lane);
+    if (at >= 0) { // held on its note: the pots lock it, the wheel reshapes it (roadmap P1)
+        c.ui.held_note = int8_t(pad);
+        c.ui.held_tick = int32_t(c.pattern().events[size_t(at)].tick);
+        c.ui.held_row = int16_t(roll_row(c.pattern().events[size_t(at)], lane)); // the note's row kept, so a moved cursor cannot retarget the wheel
+    }
 }
 
 void wheel(Context& c, int delta) {
@@ -313,8 +337,10 @@ void wheel(Context& c, int delta) {
         c.ui.sheet_row = uint8_t(std::clamp<int>(c.ui.sheet_row + delta, 0, int(sheet_rows) - 1));
         return;
     }
+    if (!c.ui.shift && roll_entry_wheel(c, delta)) return; // a pad held: the wheel reshapes the note being added
     if (roll_selection_wheel(c, delta)) return; // Shift: marks notes; marked, the wheel moves them (Shift: their pitch)
     if (seq_following(c)) return;               // Settings > SEQ > Follow has the cursor while it plays
+    if (c.ui.roll_wheel_steps) { roll_walk(c.pattern(), c.ui, delta, roll_lane(c.track())); return; } // Shift + B2: steps of Q only, no jumping to notes
     roll_step(c.pattern(), c.ui, delta, roll_lane(c.track()), roll_wheel_gain(c, delta)); // fast: over empty stops
 }
 
@@ -342,6 +368,7 @@ void soft(Context& c, int key) {
         if (key == 0) c.ui.sheet_open = false;
         return;
     }
+    if (c.ui.shift && key == 1) { c.ui.roll_wheel_steps = !c.ui.roll_wheel_steps; c.notice(ui::Icon::Knob, c.ui.roll_wheel_steps ? "Wheel steps" : "Wheel notes"); return; } // Shift + B2
     if (key == 1) { c.ui.trig_cards = !c.ui.trig_cards; return; } // ROLL again: the note's TRIG cards, or back
     seq_hub_soft(c, key);
 }

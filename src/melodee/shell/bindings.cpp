@@ -1410,7 +1410,19 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
             return {Binding {Kind::EuclidHits, int(key), 0, steps, e ? e->hits : 0}, Binding {Kind::EuclidSteps, int(key), 1, int(euclid_max_steps), steps},
                     Binding {Kind::EuclidRotate, int(key), 0, std::max(steps - 1, 1), e ? e->rotate : 0}};
         }
-        default: break;
+        default: { // NOTE: an event highlighted on the caret's step takes K1-K3, its own values (as on Roll)
+            // Not in STEPS mode: there the lane-aware path below provides the cards for the selected lane.
+            if (!spare && !ui.step_pads()) {
+                int n = selected_event(pattern, ui);
+                if (n >= 0) {
+                    const auto& e = pattern.events[size_t(n)];
+                    unsigned q = pattern.q(), length = std::clamp<unsigned>((e.length + q / 2) / q, 1, 16);
+                    return {Binding {Kind::EventLength, 0, 1, 16, int(length)}, Binding {Kind::EventVelocity, 0, 1, 127, e.velocity},
+                            Binding {Kind::EventChance, 0, 0, 100, e.chance}};
+                }
+            }
+            break;
+        }
         }
         if (ui.step_pads()) { // NOTE with the pads on the steps: the caret's step, as the pads show it
             if (spare) return {};
@@ -1601,7 +1613,13 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
             auto marked = roll_marked_events(pattern, ui);
             if (!marked.empty()) at = int(marked.front());
         }
-        if (at < 0) return {};
+        if (at < 0) { // no note in focus: K1-K3 set the next new note's length, velocity and chance
+            const unsigned q = pattern.q();
+            const unsigned steps = std::max(1u, (unsigned(ui.roll_new) + q / 2) / q);
+            return {Binding {Kind::EventLength, 1, 1, 64, int(std::min(steps, 64u))},
+                    Binding {Kind::EventVelocity, 1, 1, 127, ui.roll_new_velocity},
+                    Binding {Kind::EventChance, 1, 0, 100, ui.roll_new_chance}};
+        }
         const auto& e = pattern.events[size_t(at)];
         if (ui.held_note >= 0) return lock_cards(project, ui, pattern, e.tick); // its pad held: locks there (roadmap P1)
         if (ui.trig_cards) return trig_cards(e, false); // B2 again: its ratchet and ramp

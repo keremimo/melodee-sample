@@ -47,6 +47,76 @@ void roll_play(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
     c.notice(ui::Icon::Rec, "Arm to write");
 }
 
+// The note the held pad wrote or focused, by its tick and row (UiState::held_tick, held_row) - not whatever the
+// cursor, moved along with the note's end, now sits on.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane) {
+    if (ui.held_tick < 0) return -1;
+    for (size_t n = 0; n < p.events.size(); ++n)
+        if (int64_t(p.events[n].tick) == int64_t(ui.held_tick) && roll_row(p.events[n], lane) == int(ui.held_row)) return int(n);
+    return -1;
+}
+
+bool roll_entry_wheel(Context& c, int delta) {
+    auto& ui = c.ui;
+    if (ui.held_note < 0 || !delta) return false; // no pad held: the wheel keeps its own job
+    const int lane = roll_lane(c.track());
+    auto& p = c.pattern();
+    int at = roll_held_event(p, ui, lane);
+    if (at < 0) return false;
+    auto& e = p.events[size_t(at)];
+    unsigned q = p.q();
+    int len = std::max(1, int((e.length + q - 1) / q)), want = len + delta;
+    int64_t tick = int64_t(e.tick);
+    if (want < 1) { // below one step: the note's start moves a step earlier, its length one step (never negative)
+        if (tick < q) return true; // not enough room to move back a full step without going negative
+        // Don't stack on an existing note at the target tick with the same pitch.
+        for (const Event& other : p.events)
+            if (other.tick == uint32_t(tick - q) && other.key == e.key && &other != &e) return true;
+        tick -= q;
+        want = 1;
+        ui.held_tick = int32_t(tick); // the note moved: keep its identity
+    }
+    unsigned room = p.length > uint32_t(tick) ? (p.length - uint32_t(tick) + q - 1) / q : 1;
+    want = std::clamp(want, 1, int(std::min<unsigned>(room, 64)));
+    const uint32_t old_tick = e.tick;
+    e.tick = uint32_t(tick);
+    e.length = uint16_t(std::min<uint32_t>(uint32_t(want) * q, 0xffff));
+    // A backward start move can put the event out of tick order: re-sort before sync_pattern.
+    // The reference `e` is invalidated by sorting, so re-find the event by its identity.
+    if (tick < old_tick) { // moved backward: re-sort
+        const Event moved = e;
+        auto& events = p.events;
+        std::sort(events.begin(), events.end(), [](const Event& a, const Event& b) {
+            if (a.tick != b.tick) return a.tick < b.tick;
+            return a.key < b.key;
+        });
+        at = -1; // re-find by identity
+        for (size_t i = 0; i < events.size(); ++i)
+            if (events[i].tick == moved.tick && events[i].key == moved.key && events[i].length == moved.length) { at = int(i); break; }
+        if (at < 0) return true; // should not happen; the event was just there
+    }
+    c.sync_pattern(ui.track, c.track().pattern);
+    roll_put_tick(p, ui, uint32_t(tick) + uint32_t(want) * q); // the cursor at the note's end
+    roll_follow(p, ui, lane);
+    roll_select(p, ui, lane);
+    return true;
+}
+
+void roll_after_note(Context& c) {
+    auto& ui = c.ui;
+    const int lane = roll_lane(c.track());
+    auto& p = c.pattern();
+    int at = roll_held_event(p, ui, lane);
+    if (at < 0) at = roll_focus(p, ui, lane);
+    if (at < 0) return;
+    const auto& e = p.events[size_t(at)];
+    unsigned q = p.q();
+    uint32_t end = e.tick + std::max<uint32_t>(e.length, q);
+    roll_put_tick(p, ui, end); // the cursor past the note's end
+    roll_follow(p, ui, lane);
+    roll_select(p, ui, lane);
+}
+
 void roll_write(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
     auto& ui = c.ui;
     auto& pattern = c.pattern();
@@ -58,10 +128,17 @@ void roll_write(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
         roll_put_tick(pattern, ui, e.tick);
         uint32_t length = ui.roll_new ? ui.roll_new : pattern.q();
         e.length = note_ticks(std::min(length, pattern.length - e.tick));
-        e.velocity = uint8_t(std::clamp<int>(velocity, 1, 127));
+        e.velocity = uint8_t(std::clamp<int>(velocity ? velocity : ui.roll_new_velocity, 1, 127));
+        e.chance = ui.roll_new_chance;
         if (cutoff >= 0 && c.track().engine == EngineKind::Sampler) e.cutoff = uint8_t(std::min(cutoff, 100) + 1); // as Seq Record keeps it
         if (!pattern.add(e)) { c.notice(ui::Icon::Pattern, "Clip full"); return; }
         c.sync_pattern(ui.track, c.track().pattern);
+    }
+    int at = roll_focus(pattern, ui, lane);
+    if (at >= 0) { // a (re-)focused note's values are the next new note's
+        ui.roll_new = uint16_t(std::min<uint32_t>(pattern.events[size_t(at)].length, 0xffff));
+        ui.roll_new_velocity = pattern.events[size_t(at)].velocity;
+        ui.roll_new_chance = pattern.events[size_t(at)].chance;
     }
     roll_follow(pattern, ui, lane);
     roll_select(pattern, ui, lane);

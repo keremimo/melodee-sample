@@ -97,6 +97,11 @@ void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down);
 void entry_rest(Context& c);
 void entry_back(Context& c);
 void entry_move(Context& c, int way);
+// While a step entry's pad is held (PLAY), the wheel reshapes the note being added: its length one step of Q a
+// detent, the caret moving with its end (so it sits right after the note); turned below one step, the note's start
+// moves a step earlier instead. The wheel-shaped length becomes K1's: the next pad writes it too. False
+// when no pad is held, so the wheel keeps its own job.
+bool entry_wheel(Context& c, int delta);
 // MIDI in on Step Edit and Roll: a key of the selected track (Context::midi_key, heard already) writes as a pad does
 // there. `key` is the track's note (a kit pad's key); on a kit under 16 Levels the pad's key, `pitch` the semitones
 // played over it. Step Edit: at the caret, the caret on a step once every key and pad is let go; with a step held on

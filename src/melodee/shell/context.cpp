@@ -569,6 +569,11 @@ void Context::open(PageId page) {
         push_back_stack(ui, page);
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
+        // A fresh page: no note in hand, wherever it was jumped from (the Song arranger into Roll, say), so a held
+        // pad and the wheel reshape the note being added as ever.
+        ui.held_note = -1; ui.held_tick = -1; ui.held_row = -1; ui.held_step = -1;
+        ui.held_trig = false; ui.held_step_button = false; // with the step, as everywhere else it is let go
+        ui.entry_held = 0; ui.entry_wrote = false; ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset();
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
     if (page == PageId::Roll) { // a kit's Roll opens on its pads' rows: the bank in view, the last pad's row
@@ -1465,9 +1470,18 @@ void Context::apply(const Binding& b, int value) {
     case Kind::RecThreshold: ui.settings.input.threshold = int8_t(value); input_changed(); break;
     case Kind::RecLength: ui.settings.input.length = uint8_t(value); input_changed(); break;
     case Kind::RecGain: ui.settings.input.gain = int8_t(value); input_changed(); break;
-    case Kind::EventVelocity: set_event_velocity(*this, value); break;
-    case Kind::EventLength: set_event_length(*this, value); break;
-    case Kind::EventChance: set_event_chance(*this, value); break;
+    case Kind::EventVelocity: // id 1: Roll, no note in focus - the next new note's velocity
+        if (b.id == 1) ui.roll_new_velocity = uint8_t(std::clamp(value, 1, 127));
+        else set_event_velocity(*this, value);
+        break;
+    case Kind::EventLength: // id 1: Roll, no note in focus - the next new note's length, in steps of Q
+        if (b.id == 1) ui.roll_new = uint16_t(note_ticks(uint64_t(std::clamp(value, 1, 64)) * pattern().q()));
+        else set_event_length(*this, value);
+        break;
+    case Kind::EventChance: // id 1: Roll, no note in focus - the next new note's chance
+        if (b.id == 1) ui.roll_new_chance = uint8_t(std::clamp(value, 0, 100));
+        else set_event_chance(*this, value);
+        break;
     case Kind::EventRatchet: set_event_ratchet(*this, value); break;
     case Kind::EventRamp: set_event_ramp(*this, value); break;
     case Kind::EventPitchRamp: set_event_pitch_ramp(*this, value); break;

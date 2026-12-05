@@ -148,7 +148,7 @@ void roll_follow(const Pattern& pattern, UiState& ui, int lane) {
         if (key > top - 1) top = key + 1;              // a row above the cursor's key
         if (key < top - (rows - 2)) top = key + rows - 2; // and one below
     }
-    ui.roll_top = uint8_t(std::clamp(top, rows - 1, std::max(127, std::max(key, fit.high) + 1))); // a kit's keys run past 127
+    ui.roll_top = uint8_t(std::clamp(top, rows - 1, std::min(255, std::max(127, std::max(key, fit.high) + 1)))); // a kit's keys run past 127; 255 at most, the byte's top
 }
 
 void roll_select(const Pattern& pattern, UiState& ui, int lane) {
@@ -206,15 +206,26 @@ void roll_step(const Pattern& pattern, UiState& ui, int way, int lane, unsigned 
     roll_select(pattern, ui, lane);
 }
 
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane) {
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop) {
     uint32_t tick = roll_tick(pattern, ui, lane);
     roll_put_tick(pattern, ui, tick);
     int key = ui.roll_key, next = -1;
-    notes_on(pattern, tick, lane, [&](size_t, int k) { // the chord first
-        if (way > 0 && k > key && (next < 0 || k < next)) next = k;
-        if (way < 0 && k < key && (next < 0 || k > next)) next = k;
-    });
-    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? 1 : -1), 0, 127));
+    if (hop <= 1)
+        notes_on(pattern, tick, lane, [&](size_t, int k) { // the chord first
+            if (way > 0 && k > key && (next < 0 || k < next)) next = k;
+            if (way < 0 && k < key && (next < 0 || k > next)) next = k;
+        });
+    // Up to 255, not 127: a sampler track's rows reach sampler_last_key (163); the row rendering enforces the track's own limit.
+    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? hop : -hop), 0, 255));
+    roll_follow(pattern, ui, lane);
+    roll_select(pattern, ui, lane);
+}
+
+void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane) {
+    const int steps = int(pattern.steps());
+    if (steps <= 0) return;
+    const int cur = std::clamp(int(roll_cursor(pattern, ui)) + way, 0, steps - 1);
+    roll_put_tick(pattern, ui, uint32_t(cur) * pattern.q());
     roll_follow(pattern, ui, lane);
     roll_select(pattern, ui, lane);
 }

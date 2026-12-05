@@ -644,6 +644,13 @@ void Shell::press(Button b, bool pressed) {
         }
         return;
     }
+    // Shift + Minus/Plus on Roll: an octave. After the modal handlers above, so the Name sheet's cursor,
+    // a question's answer and the other sheets keep Minus/Plus when they own the controls.
+    if (pressed && (b == Button::Minus || b == Button::Plus) && ui.shift && ui.page == PageId::Roll) {
+        ui.shift_used = true;
+        roll_pitch(context_.pattern(), ui, b == Button::Plus ? 1 : -1, roll_lane(context_.track()), 12); // Shift + Minus/Plus on Roll: an octave
+        return;
+    }
     const auto& page = page_spec(ui.page);
     switch (b) {
     case Button::PadFx: // Pad FX: the punches; Shift: Flex Beat (as printed)
@@ -988,7 +995,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
         context_.release_pad(pad);
         context_.live_erase_release(pad); // Erase + pad while playing: the erasing stops
         if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) { ui_.held_step = -1; ui_.held_trig = false; ui_.held_step_button = false; }
-        if (ui_.held_note == int(pad % 16)) ui_.held_note = -1; // Roll's note held for its locks
+        if (ui_.held_note == int(pad % 16)) { ui_.held_note = -1; ui_.held_tick = -1; ui_.held_row = -1; } // Roll's note held for its locks and the wheel
         if (ui_.pattern_held >= 0 && unsigned(ui_.pattern_held) % pattern_pads == pad % 16) ui_.pattern_held = -1; // a pattern of any bank
         context_.close_hold(pad);
         return;

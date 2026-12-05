@@ -149,8 +149,11 @@ bool roll_marks_span(const Pattern& pattern, const UiState& ui, int& low, int& h
 // `low` is held to 1 .. 127 - (high - low), so no note stops at 1 or 127 and the spacing stays. True when one changed.
 bool roll_marks_velocity(Pattern& pattern, const UiState& ui, int low);
 
-// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone.
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1);
+// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone. `hop`
+// semitones at once instead (Shift + Minus/Plus: an octave, 12); with hop > 1 the chord is skipped.
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, int hop = 1);
+// Shift + B2's mode: the wheel walks steps of Q only, keeping the pitch, not stopping on the notes in them.
+void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane = -1);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.
 std::string roll_position(uint32_t tick, unsigned bar_ticks, unsigned beat_ticks, unsigned q);
 
@@ -161,6 +164,15 @@ void roll_play(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff 
 // The write itself: `key` at the cursor's tick, NEW NOTE long, or the note there focused if it is already written. With 16 Levels on a
 // kit (roll_lane), the levels pad's key at `pitch` semitones, with the level's cutoff (-1 the pad's own).
 void roll_write(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff = -1);
+// The note the held pad wrote or focused, by its tick and row (UiState::held_tick, held_row): its index in
+// pattern.events, or -1. The wheel reshapes this note, not whatever the moved cursor now sits on.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane);
+// While a pad is held on its note (UiState::held_note, held_tick), the wheel reshapes that note: one step of Q a
+// detent, the cursor moving with its end; turned below one step, the note's start moves a step earlier. False when
+// no pad is held, so the wheel keeps its own job.
+bool roll_entry_wheel(Context& c, int delta);
+// The pad let go: the cursor to the step after the note's end (past the added note, the "track head").
+void roll_after_note(Context& c);
 // Erase tapped alone, Delete on the sheet: the marked notes go, else the note in focus (one undo); false when none.
 bool roll_erase(Context& c);
 // The sheet: accent, slide or tie on the note in focus, on or off.

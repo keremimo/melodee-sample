@@ -3,8 +3,13 @@
 // STEP EDIT (Shift + Seq, as printed): the one step editor, over Patterns, Roll or Motion. A caret stands on a
 // step of Q (UiState::step_cursor, shared with Roll). Two pad modes, Shift + B1 PADS:
 //  PLAY (step entry, the default): play a pad or a chord and it is written at the caret, heard as it goes in;
-//   when the pads let go the caret moves on. K1-K3 are what a pad writes: its length in steps, velocity (Played:
-//   as hit), chance. Erase + pad erases all of that pad's events once B3 says so.
+//   when the pads let go the caret moves on past what was written, by its length in steps. While a pad is held,
+//   the wheel reshapes the note being added: one step of Q a detent, the caret moving with its end; turned below
+//   one step, the note's start moves a step earlier. A pad whose note is already in the caret's step selects it
+//   instead of rewriting it (K1-K3 then edit it). K1-K3 are what a pad writes: its length in steps, velocity
+//   (Played: as hit), chance. A note holding more than its own step shows its length in steps as a small number
+//   above it; the bar's start and each beat are vertical lines, the foot labels bar.beat.
+//   Erase + pad erases all of that pad's events once B3 says so.
 //  STEPS: the pads are the sixteen steps of the caret's bar, for one sound (a kit's or Drums track's last pad,
 //   Sample held + pad picks another; a synth's last note). Tap a step on or off; hold one and K1-K3 lock the
 //   Motion lanes there and the wheel moves its pitch (a kit: the lane to the next pad). K1-K3: the step's
@@ -139,8 +144,22 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         p.fill(x, top, colw, ch, here ? colour::amber.withAlpha(0.22f) : inside && !past ? colour::quiet : colour::bg, 2);
         if (!inside && st < spare) p.ring(x + 0.5f, top + 0.5f, colw - 1, ch - 1, here ? colour::amber : colour::line, 2); // a spare step
         if (int(st) == playing_step) p.fill(x, top - 3, colw, 2, colour::text, 1); // where it plays now
+        uint32_t tick = st * pattern.q();
+        const uint32_t beat = s.project.beat_ticks(s.track().pattern), bar_t = s.project.bar_ticks(s.track().pattern);
+        const bool on_beat = tick % beat == 0;
+        if (tick % bar_t == 0) p.fill(x - 0.5f, top, 1.5f, ch, colour::mid.withAlpha(0.55f)); // the bar's start: a clear line
+        else if (on_beat) p.fill(x - 0.5f, top, 1, ch, colour::line); // a beat
         auto ink = here ? colour::amber : inside && !pattern.step(st).empty() ? colour::sec : colour::dim;
-        p.text(juce::String(st + 1), x - 4, top + ch + 2, colw + 8, 13, plain(ink, type::small, here || k % 4 == 0 ? Weight::Bold : Weight::Medium),
+        juce::String label;
+        { // Bar.beat, as the MPC counts it, on the first step of a beat only; at Q of 1/4 or 1/4T every step is a
+            // beat and the texts crowd, so just the bar's number, on the bar's first step
+            bool cramped = pattern.q() * 3 >= beat * 2;
+            if (cramped ? tick % bar_t == 0 : on_beat) {
+                label = juce::String(tick / bar_t + 1);
+                if (!cramped) label += "." + juce::String(tick % bar_t / beat + 1);
+            }
+        }
+        p.text(label, x - 4, top + ch + 2, colw + 8, 13, plain(ink, type::small, here || on_beat ? Weight::Bold : Weight::Medium),
                juce::Justification::centred);
         if (here) { // the caret's mark under its number
             juce::Path mark;
@@ -162,6 +181,11 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 float bh = 4 + 6 * e.velocity / 127.0f;
                 note_bar(p, x + 1.5f, cy - bh / 2, colw - 3, bh, ink_note, step_play(e.flags)); // its ends: step PLAY
                 if (e.sample) p.ring(x + 0.5f, cy - bh / 2 - 1, colw - 1, bh + 2, colour::text.withAlpha(0.85f), 2.5f, 1.2f); // a sample of its own
+                // The note's length in steps, as a small number above it when it holds more than its own step.
+                const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
+                if (len_steps > 1)
+                    p.text(juce::String(len_steps), x + 1.5f, cy - bh / 2 - 11, colw - 3, 10,
+                           plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
                 continue;
             }
             float gap = 0.75f, hw = (colw - 3 - gap * (hits - 1)) / hits; // a ratchet: its hits side by side
@@ -169,6 +193,10 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 float bh = 4 + 6 * e.hit_velocity(e.velocity, h) / 127.0f;
                 p.fill(x + 1.5f + h * (hw + gap), cy - bh / 2, hw, bh, ink_note, 1);
             }
+            const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
+            if (len_steps > 1)
+                p.text(juce::String(len_steps), x + 1.5f, cy - 12, colw - 3, 10,
+                       plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
         }
         if (step.empty()) continue;
         int lane_note = lane_event(pattern, st, lane);
@@ -573,14 +601,18 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
 void wheel(Context& c, int delta) {
     if (sounds_open(c.ui)) { sounds_walk(c, delta); return; } // the next sound of them all
     if (c.ui.step_pads() && held_wheel(c, delta)) return;
+    if (entry_wheel(c, delta)) return; // a pad held: the wheel reshapes the note being added
     if (seq_following(c)) return; // Settings > SEQ > Follow has the caret while it plays
     entry_move(c, delta);
 }
 
-// Back to the page Step Edit sits over (Patterns, Roll or Motion: the track's last).
+// Back: where this was jumped from when that was outside the sequence editors (the Song arranger, say), else the
+// page Step Edit sits over (Patterns, Roll or Motion: the track's last).
 void push(Context& c) {
     if (sounds_open(c.ui)) { sounds_close(c); return; } // the sounds on the pads close
-    c.open(seq_editor_page(c.ui));
+    PageId prev = back_target(c.ui);
+    if (c.ui.back_depth && prev != PageId::StepEdit && page_group(prev) != page_group(PageId::StepEdit)) c.open(prev);
+    else c.open(seq_editor_page(c.ui));
 }
 
 void soft(Context& c, int key) {
