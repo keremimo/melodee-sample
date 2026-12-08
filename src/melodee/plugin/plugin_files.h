@@ -14,7 +14,8 @@
 // What a folder of plug-ins holds, as the PLUG-INS picker lists it: folders
 // first, then the plug-ins in it, each by name. Five kinds are plug-ins:
 //
-// - a VST3 bundle (Name.vst3/, its library in Contents/aarch64-linux);
+// - a VST3 bundle (Name.vst3/, its library in Contents/<this machine>-linux,
+//   aarch64-linux on the MPC, x86_64-linux on a host);
 // - an LV2 bundle (Name.lv2/, its manifest.ttl beside its library);
 // - a CLAP library (Name.clap, a shared library on Linux);
 // - an MPC plug-in folder ("Maker - VST - Name/"): Akai's plugin.json naming
@@ -289,6 +290,20 @@ inline PluginJson plugin_json_in(std::string_view json) {
 
 // 1: a 32-bit ARM ELF, 2: a 64-bit ARM (aarch64) ELF, 0: anything else.
 int arm_elf(const std::string& path);
+
+// This build's machine: its ELF machine and a VST3 bundle's library folder for it.
+#if defined(__aarch64__) // the MPC
+constexpr unsigned elf_native_machine = 183; // EM_AARCH64
+constexpr const char* vst3_contents_dir = "Contents/aarch64-linux";
+#elif defined(__x86_64__) // a desktop host
+constexpr unsigned elf_native_machine = 62; // EM_X86_64
+constexpr const char* vst3_contents_dir = "Contents/x86_64-linux";
+#else
+#error "Plug-ins load on aarch64 and x86_64 only"
+#endif
+
+// A 64-bit little-endian ELF for this build's machine: a library it loads as it is.
+bool native_elf64(const std::string& path);
 
 // A CLAP plug-in's id ("com.example.synth") as a project keeps it: FNV-1a, never 0 (0 is "the first in the file").
 inline int32_t clap_id_hash(std::string_view id) {

@@ -149,14 +149,18 @@ void link_neighbours(const fs::path& from, const fs::path& to) {
     }
 }
 
-// What a plug-in may load or run, so copied off the card (mounted noexec): a library (x.so, libx.so.1), or an ARM
-// program without an extension.
+// What a plug-in may load or run, so copied off the card (mounted noexec): a library (x.so, libx.so.1), or a program
+// without an extension: an ARM one on the MPC, this machine's on a host (no bridge there).
 bool runs(const fs::path& path) {
     auto name = path.filename().string();
     for (auto& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
     if (name.size() > 3 && name.compare(name.size() - 3, 3, ".so") == 0) return true;
     if (name.find(".so.") != std::string::npos) return true;
+#ifdef HOST_BUILD
+    return !path.has_extension() && native_elf64(path.string());
+#else
     return !path.has_extension() && arm_elf(path.string()) != 0;
+#endif
 }
 
 // The folders in an MPC plug-in folder holding something that runs(), each relative to it.
@@ -193,7 +197,8 @@ bool stage_copy(const PluginFile& file, const fs::path& to, std::string& error) 
         auto rel = fs::relative(it->path(), from, e);
         auto first = rel.begin(), second = std::next(first);
         // Contents/<other machine>: not needed here.
-        if (file.format == PluginFormat::Vst3 && *first == "Contents" && second != rel.end() && *second != "aarch64-linux" && *second != "Resources") {
+        if (file.format == PluginFormat::Vst3 && *first == "Contents" && second != rel.end() &&
+            *second != fs::path(vst3_contents_dir).filename() && *second != "Resources") {
             if (it->is_directory(e)) it.disable_recursion_pending();
             continue;
         }

@@ -13,6 +13,7 @@
 #include <fstream>
 #include <mutex>
 #include <system_error>
+#include <utility>
 
 namespace melodee {
 namespace fs = std::filesystem;
@@ -64,6 +65,15 @@ bool screen_package(const fs::path& folder) {
         && !fs::exists(folder / "plugin-meta.xml", error);
 }
 
+#ifdef HOST_BUILD
+constexpr bool on_mpc = false; // an aarch64 desktop too
+#else
+constexpr bool on_mpc = true;
+#endif
+constexpr const char* not_native = on_mpc ? "Not an ARM build" : "Not a build for this machine";
+constexpr const char* no_native_build = on_mpc ? "No build for this MPC" : "No build for this machine";
+constexpr bool arm32_bridge = on_mpc; // 32-bit ARM VST2s run in the bridge (bridge32/)
+
 // Contents/<build> folders of a VST3 bundle, as names a person knows.
 std::string builds_named(const fs::path& bundle) {
     std::error_code error;
@@ -71,7 +81,8 @@ std::string builds_named(const fs::path& bundle) {
     for (const auto& entry : fs::directory_iterator(bundle / "Contents", error)) {
         auto name = entry.path().filename().string();
         if (name == "Resources") continue;
-        if (name.find("-win") != std::string::npos) windows = true;
+        if (fs::path("Contents") / name == fs::path(vst3_contents_dir)) other = true; // this machine's, without a library
+        else if (name.find("-win") != std::string::npos) windows = true;
         else if (name == "MacOS") mac = true;
         else if (name.find("x86") != std::string::npos || name.find("i386") != std::string::npos) x86 = true;
         else other = true;
@@ -80,7 +91,7 @@ std::string builds_named(const fs::path& bundle) {
     if (windows) return "Windows build only";
     if (mac) return "Mac build only";
     if (x86) return "PC Linux build only";
-    if (other) return "No build for this MPC";
+    if (other) return no_native_build;
     return "Empty bundle";
 }
 
@@ -108,7 +119,7 @@ void describe_vst3(PluginFile& f) {
     f.format = PluginFormat::Vst3;
     f.name = stem(bundle);
     std::error_code error;
-    for (const auto& entry : fs::directory_iterator(bundle / "Contents/aarch64-linux", error))
+    for (const auto& entry : fs::directory_iterator(bundle / vst3_contents_dir, error))
         if (ends_with(entry.path().string(), ".so")) { f.library = entry.path().string(); break; }
     if (f.library.empty()) f.why = builds_named(bundle);
     f.instrument = vst3_instrument(bundle);
@@ -129,11 +140,9 @@ void read_drums(PluginFile& f, const std::string& library) {
 }
 
 void describe_library(PluginFile& f, const std::string& library) {
-    switch (arm_elf(library)) {
-    case 2: f.format = PluginFormat::Vst2; f.library = library; break;
-    case 1: f.format = PluginFormat::Vst2Arm32; f.library = library; break;
-    default: f.format = PluginFormat::Vst2; f.why = "Not an ARM build"; break;
-    }
+    if (native_elf64(library)) { f.format = PluginFormat::Vst2; f.library = library; }
+    else if (arm32_bridge && arm_elf(library) == 1) { f.format = PluginFormat::Vst2Arm32; f.library = library; }
+    else { f.format = PluginFormat::Vst2; f.why = not_native; }
 }
 
 // An LV2 bundle: manifest.ttl and its .ttl files beside the plug-in's library, and often a GUI library (Name_ui.so)
@@ -154,14 +163,12 @@ void describe_lv2(PluginFile& f) {
         if (!ends_with(name, ".so")) continue;
         any = true;
         bool ui = ends_with(name, "_ui.so");
-        switch (arm_elf(entry.path().string())) {
-        case 2: if (f.library.empty() || !ui) f.library = entry.path().string(); break;
-        case 1: arm32 = true; break;
-        default: break;
-        }
+        if (native_elf64(entry.path().string())) {
+            if (f.library.empty() || !ui) f.library = entry.path().string();
+        } else if (arm_elf(entry.path().string()) == 1) arm32 = true;
     }
     if (!fs::exists(bundle / "manifest.ttl", error)) f.why = "No manifest.ttl";
-    else if (f.library.empty()) f.why = !any ? "No library in the bundle" : arm32 ? "32-bit ARM LV2" : "Not an ARM build";
+    else if (f.library.empty()) f.why = !any ? "No library in the bundle" : arm32 ? "32-bit ARM LV2" : not_native;
 }
 
 // A CLAP: one shared library on Linux. A Mac's Name.clap is a bundle folder.
@@ -171,11 +178,9 @@ void describe_clap(PluginFile& f) {
     f.name = stem(path);
     std::error_code error;
     if (fs::is_directory(path, error)) { f.why = "Mac build only"; return; }
-    switch (arm_elf(f.path)) {
-    case 2: f.library = f.path; break;
-    case 1: f.why = "32-bit ARM CLAP"; break;
-    default: f.why = "Not an ARM build"; break;
-    }
+    if (native_elf64(f.path)) f.library = f.path;
+    else if (arm_elf(f.path) == 1) f.why = "32-bit ARM CLAP";
+    else f.why = not_native;
 }
 
 // An MPC plug-in folder: Akai's plugin.json (plugin_json_in(); the MPC plug-in SDK's folder, one for every MPC, its
@@ -243,15 +248,26 @@ const char* format_tag(PluginFormat format) {
     return "";
 }
 
-int arm_elf(const std::string& path) {
+namespace {
+// A little-endian ELF's class (1: 32-bit, 2: 64-bit) and machine; {0, 0} for anything else.
+std::pair<int, unsigned> elf_kind(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     unsigned char h[20] {};
-    if (!in.read(reinterpret_cast<char*>(h), sizeof(h))) return 0;
-    if (std::memcmp(h, "\x7f" "ELF", 4) != 0 || h[5] != 1) return 0; // little-endian only
-    unsigned machine = h[18] | h[19] << 8;
-    if (h[4] == 1 && machine == 40) return 1;  // EM_ARM
-    if (h[4] == 2 && machine == 183) return 2; // EM_AARCH64
+    if (!in.read(reinterpret_cast<char*>(h), sizeof(h)) || std::memcmp(h, "\x7f" "ELF", 4) != 0 || h[5] != 1) return {0, 0};
+    return {h[4], unsigned(h[18] | h[19] << 8)};
+}
+} // namespace
+
+int arm_elf(const std::string& path) {
+    const auto [bits, machine] = elf_kind(path);
+    if (bits == 1 && machine == 40) return 1;  // EM_ARM
+    if (bits == 2 && machine == 183) return 2; // EM_AARCH64
     return 0;
+}
+
+bool native_elf64(const std::string& path) {
+    const auto [bits, machine] = elf_kind(path);
+    return bits == 2 && machine == elf_native_machine;
 }
 
 PluginFile describe_plugin(const std::string& path) {
