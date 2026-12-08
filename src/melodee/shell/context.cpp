@@ -3251,6 +3251,36 @@ void Context::play_continue(bool external) {
     if (external) send({Type::ExtSync, 0, 0, 3});
 }
 
+// Shift + Play on Roll or Step Edit while stopped: the pattern plays from the cursor's tick (the engine takes
+// Type::Play's position when value is not the song's 1).
+void Context::play_from_cursor() {
+    if (host.playing()) return;
+    ui.span_count = 0;
+    played_song = false; // a Free pattern grows during the take; song mode must not resume stale — cleared before arming, as play() does
+    if (ui.rec_armed) start_armed(); // frozen-track check, as the transport's own arm; start_armed clears rec_armed
+    const bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in;
+    uint32_t at = 0;
+    if (ui.page == PageId::Roll) at = roll_tick(pattern(), ui, roll_lane(track()));
+    else at = uint32_t(edit_caret(ui, pattern())) * pattern().q();
+    Command c {Type::Play, uint8_t(count)};
+    c.position = uint32_t(played_ticks(at, track().speed)); // pattern tick to transport tick, as the track plays it
+    send(c);
+    notice(ui::Icon::Play, "From step " + std::to_string(at / pattern().q() + 1));
+}
+
+// Shift + Stop on Roll or Step Edit while stopped: the cursor to the pattern's start.
+void Context::cursor_to_start() {
+    auto& p = pattern();
+    if (ui.page == PageId::Roll) {
+        roll_put_tick(p, ui, 0);
+        roll_follow(p, ui, roll_lane(track()));
+        roll_select(p, ui, roll_lane(track()));
+    } else { // Step Edit: the caret to step 0 (as caret_to(0) does)
+        ui.step_cursor = 0; ui.steps_bar = 0; ui.spare_step = -1; ui.step_event = 0;
+    }
+    notice(ui::Icon::Stop, "Pattern start");
+}
+
 // Shift + Loop: the last pad plays backwards, or forwards again. On Chop, the slice in hand alone.
 void Context::toggle_reverse() {
     if (ui.page == PageId::Chop && ui.slices.count) { reverse_slice(); return; }

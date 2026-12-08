@@ -1294,6 +1294,8 @@ public:
     // Transport
     void play(bool external = false);          // external: MIDI clock in's Start (no count-in; the clock leads)
     void play_continue(bool external = false); // Shift + Play: on from where it stopped; external: MIDI Continue, from Song Position
+    void play_from_cursor();                   // Shift + Play on Roll or Step Edit, stopped: on from the cursor's tick
+    void cursor_to_start();                    // Shift + Stop on Roll or Step Edit, stopped: the cursor to the pattern's start
     void fill(bool on);                        // Play held while playing (roadmap P1): FILL trig conditions play while it is down
     void stop();
     void tap_tempo();

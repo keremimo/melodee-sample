@@ -14,6 +14,7 @@
 //   Sample held + pad picks another; a synth's last note). Tap a step on or off; hold one and K1-K3 lock the
 //   Motion lanes there and the wheel moves its pitch (a kit: the lane to the next pad). K1-K3: the step's
 //   length, velocity, chance; on a kit Shift + K1 the lane's own length. Erase + pad clears the step.
+//  Shift + Play plays from the caret's step, Shift + Stop (stopped) puts the caret to the pattern's start.
 // B1 the cards: NOTE (as above), LOCK (the Motion lanes locked on the caret's step), TRIG (its ratchet, ramp and
 // condition; Shift + K2 a kit pad's pitch ramp), EUCLID on a kit or Drums lane (hits, steps, rotate; Shift + K1
 // the lane's length). B2 REST moves the caret on without writing, B3 ERASE steps back and takes that step out, the

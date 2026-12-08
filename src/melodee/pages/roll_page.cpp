@@ -23,7 +23,8 @@
 // opens its sheet: Accent, Slide, Tie and Delete as cards, Accent lit. The
 // wheel moves, Push does the card (the three switches stay open to see them
 // change), B1 back; a pad or a pot closes it. With Seq Record on while
-// playing, pads play in live.
+// playing, pads play in live. Shift + Play plays from the cursor's step,
+// Shift + Stop (stopped) puts the cursor to the pattern's start.
 // Shift + wheel marks notes one by one along the wheel's walk (drawn with a
 // white outline). Shift let go, the marked notes take the controls: the wheel
 // moves them a step of Q, Shift + wheel a row, Erase deletes, Mute mutes

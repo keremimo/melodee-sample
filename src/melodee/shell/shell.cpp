@@ -710,8 +710,11 @@ void Shell::press(Button b, bool pressed) {
         if (song_buttons()) song_chop(context_);
         else if (!(ui.shift ? note_legato(context_) : note_chop(context_))) chop_button(context_);
         break;
-    case Button::Play: // Shift: Continue; held while playing: Fill (roadmap P1)
-        if (ui.shift) context_.play_continue();
+    case Button::Play: // Shift: on Roll/Step Edit from the cursor, else Continue; held while playing: Fill (roadmap P1)
+        if (ui.shift) {
+            if (!context_.host.playing() && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) context_.play_from_cursor();
+            else context_.play_continue();
+        }
         else if (context_.host.playing()) context_.fill(true);
         else context_.play();
         break;
@@ -719,7 +722,8 @@ void Shell::press(Button b, bool pressed) {
         if (ui.page == PageId::Record && stock_record()) context_.record_button(); // the stock app: the take ends, Sample mode on its pad
         else if (ui.page == PageId::Record) context_.send({Command::Type::RecordStop}); // the take ends; Record stays
         ui.resample_pick = false;
-        if (ui.shift) context_.send({Command::Type::AllNotesOff, 255});
+        if (ui.shift && !context_.host.playing() && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) context_.cursor_to_start();
+        else if (ui.shift) context_.send({Command::Type::AllNotesOff, 255});
         else context_.stop();
         break;
     case Button::SeqRecord:
