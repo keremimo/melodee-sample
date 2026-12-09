@@ -161,6 +161,7 @@ private:
     double rate;
     int block;
     int64_t steadyTime = 0;
+    uint64_t blockNs = 0; // CLOCK_MONOTONIC when this block's processBlock() began: its notes' stamps (plugin_midi.h)
 
     std::vector<Port> inputPorts, outputPorts;
     int notePort = -1;              // the note port notes go to, -1 none

@@ -14,6 +14,7 @@
 #include <climits>
 #include <cmath>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -654,6 +655,10 @@ bool ClapInstance::pushOut (const clap_output_events* list, const clap_event_hea
         if (n.key < 0 || n.key > 127) return true;
         const uint8_t ch = uint8_t (std::clamp<int> (n.channel, 0, 15));
         plugin_midi::Message m;
+        // Its frame in the block, as a time: the engine plays it a block after that (EngineHost::send_at), so the
+        // notes keep their spacing. ponytail: the block's start is when processBlock() began, so a late render
+        // thread shifts a whole block's notes; the engine's own frame for the block would be exact.
+        m.ns = self->blockNs + uint64_t (double (e->time) * 1e9 / self->rate);
         if (e->type == CLAP_EVENT_NOTE_ON)
             m.bytes = { uint8_t (0x90 | ch), uint8_t (n.key), uint8_t (std::clamp ((int) std::lround (n.velocity * 127.0), 1, 127)) };
         else
@@ -664,7 +669,8 @@ bool ClapInstance::pushOut (const clap_output_events* list, const clap_event_hea
     if (e->type == CLAP_EVENT_MIDI)
     {
         const auto& mid = *reinterpret_cast<const clap_event_midi*> (e);
-        if (mid.data[0] >= 0x80 && mid.data[0] < 0xf0) plugin_midi::queue().push ({ { mid.data[0], mid.data[1], mid.data[2] } });
+        if (mid.data[0] >= 0x80 && mid.data[0] < 0xf0)
+            plugin_midi::queue().push ({ { mid.data[0], mid.data[1], mid.data[2] }, self->blockNs + uint64_t (double (mid.header.time) * 1e9 / self->rate) });
         return true;
     }
     if (e->type != CLAP_EVENT_PARAM_VALUE) return true;
@@ -686,6 +692,7 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     host->process.store (false, std::memory_order_release);
     if (! active || frames <= 0) { buffer.clear(); return; }
     AudioScope audioThread;
+    blockNs = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds> (std::chrono::steady_clock::now().time_since_epoch()).count();
     if (! processing) processing = plugin->start_processing (plugin);
     if (! processing) { buffer.clear(); return; }
 

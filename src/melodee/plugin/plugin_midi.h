@@ -11,7 +11,7 @@
 
 namespace melodee::plugin_midi {
 
-struct Message { std::array<uint8_t, 3> bytes {}; };
+struct Message { std::array<uint8_t, 3> bytes {}; uint64_t ns = 0; }; // ns: CLOCK_MONOTONIC of its frame
 
 // Bounded many-writers / one-reader queue (Vyukov): the render threads write, the MIDI thread reads.
 class Queue {
@@ -27,12 +27,15 @@ public:
                 if (tail.compare_exchange_weak(at, at + 1, std::memory_order_relaxed)) {
                     c.message = m;
                     c.seq.store(at + 1, std::memory_order_release);
+                    waiting.store(true, std::memory_order_release);
                     return true;
                 }
             } else if (diff < 0) return false; // full
             else at = tail.load(std::memory_order_relaxed);
         }
     }
+    // The audio thread, after a block: whether anything came since it last asked (then it wakes the MIDI thread).
+    bool came() { return waiting.exchange(false, std::memory_order_acq_rel); }
     bool pop(Message& m) {
         Cell& c = cells[head % Size];
         if (c.seq.load(std::memory_order_acquire) != head + 1) return false;
@@ -46,6 +49,7 @@ private:
     struct Cell { std::atomic<size_t> seq {0}; Message message; };
     std::array<Cell, Size> cells;
     std::atomic<size_t> tail {0};
+    std::atomic<bool> waiting {false};
     size_t head = 0; // the reader's own
 };
 
