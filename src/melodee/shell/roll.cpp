@@ -20,6 +20,11 @@ unsigned roll_cursor(const Pattern& pattern, const UiState& ui) {
     return unsigned(std::max<int>(ui.step_cursor, 0)) % pattern.steps();
 }
 
+unsigned roll_caret(const Pattern& pattern, const UiState& ui) {
+    if (ui.roll_spare >= 0) return unsigned(ui.roll_spare); // past the last step, into the spare steps
+    return roll_cursor(pattern, ui);
+}
+
 namespace {
 // Each note of the pattern starting on `tick` on a row of the roll, in turn.
 template <class Each> void notes_on(const Pattern& pattern, uint32_t tick, int lane, Each&& each) {
@@ -31,9 +36,10 @@ template <class Each> void notes_on(const Pattern& pattern, uint32_t tick, int l
 } // namespace
 
 uint32_t roll_tick(const Pattern& pattern, const UiState& ui, int lane) {
-    const uint32_t q = pattern.q(), step = roll_cursor(pattern, ui);
-    if (ui.roll_at >= 0 && uint32_t(ui.roll_at) / q == step && uint32_t(ui.roll_at) < pattern.length) return uint32_t(ui.roll_at);
-    auto in = step_events(pattern, step);
+    const uint32_t q = pattern.q(), step = roll_caret(pattern, ui); // the caret, in the spare steps past the end too
+    if (ui.roll_at >= 0 && uint32_t(ui.roll_at) / q == step &&
+        (uint32_t(ui.roll_at) < pattern.length || ui.roll_spare >= 0)) return uint32_t(ui.roll_at);
+    auto in = step_events(pattern, step % pattern.steps());
     for (unsigned n = 0; n < in.count; ++n) // the step set by another page: its note on the cursor's key, where it starts
         if (roll_row(pattern.events[in.first + n], lane) == int(ui.roll_key)) return pattern.events[in.first + n].tick;
     return step * q;
@@ -43,6 +49,18 @@ void roll_put_tick(const Pattern& pattern, UiState& ui, uint32_t tick) {
     tick = std::min<uint32_t>(tick, pattern.length ? pattern.length - 1 : 0);
     put_cursor(ui, std::min<unsigned>(tick / pattern.q(), pattern.steps() - 1));
     ui.roll_at = int32_t(tick);
+    ui.roll_spare = -1;
+}
+
+void roll_put_caret(const Pattern& pattern, UiState& ui, uint32_t tick, unsigned end_steps) {
+    const unsigned steps = pattern.steps(), q = pattern.q();
+    if (tick / q >= steps && end_steps > steps) { // into the spare steps: the view may scroll past the pattern's end
+        put_cursor(ui, steps - 1);
+        ui.roll_spare = int16_t(std::min<unsigned>(tick / q, 0x7fff));
+        ui.roll_at = int32_t(tick);
+        return;
+    }
+    roll_put_tick(pattern, ui, tick);
 }
 
 int64_t roll_stop(const Pattern& pattern, uint32_t tick, int way, int lane) {
@@ -121,8 +139,10 @@ unsigned roll_view_steps(const Pattern& pattern, const UiState& ui) {
     return std::clamp<unsigned>((span + q / 2) / q, 1, steps);
 }
 
-unsigned roll_first(const Pattern& pattern, const UiState& ui) {
-    unsigned steps = pattern.steps(), view = roll_view_steps(pattern, ui), last = steps > view ? steps - view : 0;
+unsigned roll_first(const Pattern& pattern, const UiState& ui, unsigned end_steps) {
+    unsigned steps = pattern.steps(), view = roll_view_steps(pattern, ui);
+    unsigned total = std::max(std::max(steps, end_steps), view);
+    unsigned last = total > view ? total - view : 0;
     return std::min<unsigned>(unsigned(std::max<int>(ui.roll_view, 0)), last);
 }
 
@@ -132,13 +152,14 @@ int roll_focus(const Pattern& pattern, const UiState& ui, int lane) {
     return at;
 }
 
-void roll_follow(const Pattern& pattern, UiState& ui, int lane) {
-    int cursor = int(roll_cursor(pattern, ui)), first = int(roll_first(pattern, ui));
+void roll_follow(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps) {
+    int cursor = int(roll_caret(pattern, ui)), first = int(roll_first(pattern, ui, end_steps));
     const unsigned view = roll_view_steps(pattern, ui);
     int columns = int(view), margin = int(roll_view_margin(view));
     if (cursor < first + margin) first = cursor - margin;
     if (cursor > first + columns - 1 - margin) first = cursor - columns + 1 + margin;
-    int last = std::max(0, int(pattern.steps()) - columns);
+    unsigned total = std::max(std::max(pattern.steps(), end_steps), view);
+    int last = std::max(0, int(total) - columns);
     ui.roll_view = int16_t(std::clamp(first, 0, last));
     const auto fit = roll_fit(pattern, ui, lane);
     int top = ui.roll_top, key = ui.roll_key, rows = int(fit.rows);
@@ -206,9 +227,9 @@ void roll_step(const Pattern& pattern, UiState& ui, int way, int lane, unsigned 
     roll_select(pattern, ui, lane);
 }
 
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop) {
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop, unsigned end_steps) {
     uint32_t tick = roll_tick(pattern, ui, lane);
-    roll_put_tick(pattern, ui, tick);
+    roll_put_caret(pattern, ui, tick, end_steps); // keeps the caret in the spare steps when it is there
     int key = ui.roll_key, next = -1;
     if (hop <= 1)
         notes_on(pattern, tick, lane, [&](size_t, int k) { // the chord first
@@ -217,7 +238,7 @@ void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop)
         });
     // Up to 255, not 127: a sampler track's rows reach sampler_last_key (163); the row rendering enforces the track's own limit.
     ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? hop : -hop), 0, 255));
-    roll_follow(pattern, ui, lane);
+    roll_follow(pattern, ui, lane, end_steps);
     roll_select(pattern, ui, lane);
 }
 
@@ -284,21 +305,6 @@ std::vector<size_t> roll_marked_events(const Pattern& pattern, const UiState& ui
     if (!ui.roll_marked) return out;
     for (size_t n = 0; n < pattern.events.size(); ++n) if (roll_is_marked(pattern, ui, n)) out.push_back(n);
     return out;
-}
-
-void roll_mark_walk(const Pattern& pattern, UiState& ui, int way, unsigned pattern_index, int lane, unsigned gain) {
-    if (ui.roll_mark_track != ui.track || ui.roll_mark_pattern != pattern_index) ui.roll_marked = 0;
-    ui.roll_mark_track = ui.track; ui.roll_mark_pattern = uint16_t(pattern_index);
-    auto mark = [&] {
-        int at = roll_focus(pattern, ui, lane);
-        if (at < 0 || roll_is_marked(pattern, ui, size_t(at)) || ui.roll_marked >= UiState::roll_marks_max) return;
-        ui.roll_marks[ui.roll_marked++] = mark_of(pattern.events[size_t(at)]);
-    };
-    if (!ui.roll_marking) { ui.roll_marking = true; mark(); } // the note the walk starts on
-    for (int n = std::abs(way); n > 0; --n) {
-        roll_step(pattern, ui, way > 0 ? 1 : -1, lane, gain);
-        mark();
-    }
 }
 
 bool roll_marks_move(Pattern& pattern, UiState& ui, int way) {

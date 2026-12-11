@@ -40,6 +40,7 @@
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/note_jobs.h"
 #include "melodee/shell/roll.h"
+#include "melodee/shell/spare_bar.h"
 #include "melodee/shell/mix_hub.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/stage_map.h"
@@ -648,7 +649,8 @@ void Shell::press(Button b, bool pressed) {
     // a question's answer and the other sheets keep Minus/Plus when they own the controls.
     if (pressed && (b == Button::Minus || b == Button::Plus) && ui.shift && ui.page == PageId::Roll) {
         ui.shift_used = true;
-        roll_pitch(context_.pattern(), ui, b == Button::Plus ? 1 : -1, roll_lane(context_.track()), 12); // Shift + Minus/Plus on Roll: an octave
+        roll_pitch(context_.pattern(), ui, b == Button::Plus ? 1 : -1, roll_lane(context_.track()), 12,
+                   spare_end(context_.project, context_.pattern(), context_.track().pattern));
         return;
     }
     const auto& page = page_spec(ui.page);
@@ -967,6 +969,7 @@ void Shell::wheel(int delta) {
     // A pot turned on another page is not the one in hand: its card there would change unseen (issue 119).
     if (ui_.shift && ui_.last_pot >= 0 && ui_.last_pot_page == ui_.page
         && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
+        && ui_.page != PageId::StepEdit // Step Edit: Shift+wheel selects or jumps (the page's own wheel handler)
         && ui_.page != PageId::Scenes // Sequences: the sequence's colour (issue 119: it set Follow or Chance after a K1 / K3 turn)
         && !(ui_.page == PageId::Motion && ui_.motion_draw) // Motion, drawing: the page's (moves the point under the cursor)
         && !(stock_sequencer() && ui_.page == PageId::StepEdit) // the stock app's: the place by 10 ticks

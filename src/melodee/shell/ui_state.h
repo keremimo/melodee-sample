@@ -350,6 +350,7 @@ struct UiState {
     // focus edit these, and they follow the note a pad wrote or focused).
     uint8_t roll_key = 62, roll_top = 65;
     int16_t roll_view = 0;
+    int16_t roll_spare = -1; // Roll: the cursor's step past the last, into the spare steps while the pattern can grow (shell/spare_bar.h); step_cursor stays on the last step
     // roll_span: Roll's zoom on each track (Shift + K3), the ticks across the view; 0 is 16 steps of Q, roll_all
     // (shell/roll.h) the whole pattern. A view setting: not saved with the project.
     std::array<uint32_t, track_count> roll_span {};
@@ -369,9 +370,10 @@ struct UiState {
     // Erase held on Motion while playing (Context::live_motion_erase_press): the tick it went down at, -1 none; the
     // page draws what went from there to the playhead.
     int32_t motion_erase_from = -1;
-    // Roll's selection (shell/roll.h): Shift + wheel marks notes one by one (roll_marking while Shift is held); let
-    // go, the marked notes take the wheel, Shift + wheel, Erase, Mute, Note Repeat and K1-K3; a Shift tap clears
-    // them. Each mark is a note's tick, key and pitch on one track's pattern (roll_mark_track, roll_mark_pattern).
+    // Roll's selection (shell/roll.h): pads held + Shift mark the held keys' notes, SELECT's Push marks the note in
+    // focus, Shift + wheel on a note selects it; the marked notes take the wheel, Shift + wheel, Erase, Mute, Note
+    // Repeat and K1-K3; a Shift tap clears them. Each mark is a note's tick, key and pitch on one track's pattern
+    // (roll_mark_track, roll_mark_pattern).
     struct RollMark { uint32_t tick = 0; uint8_t key = 0; int8_t pitch = 0; };
     static constexpr unsigned roll_marks_max = 128;
     std::array<RollMark, roll_marks_max> roll_marks {};

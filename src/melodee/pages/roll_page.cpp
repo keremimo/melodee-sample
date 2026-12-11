@@ -29,12 +29,13 @@
 // change), B1 back; a pad or a pot closes it. With Seq Record on while
 // playing, pads play in live. Shift + Play plays from the cursor's step,
 // Shift + Stop (stopped) puts the cursor to the pattern's start.
-// Shift + wheel marks notes one by one along the wheel's walk (drawn with a
-// white outline). Shift let go, the marked notes take the controls: the wheel
+// Shift + wheel on a note selects it (drawn with a white outline); on an empty
+// stop it jumps a beat (a bar when Q is a quarter or longer), stopping at the
+// next note when one comes first. The selected notes take the controls: the wheel
 // moves them a step of Q, Shift + wheel a row, Erase deletes, Mute mutes
 // (drawn hollow; again plays them), Note Repeat steps their ratchet, K1 and
 // K3 set all of them, K2 moves their velocities together; a Shift tap clears
-// the marks.
+// the selection.
 #include "melodee/engine/engine_host.h"
 #include "melodee/model/scales.h"
 #include "melodee/pages/common.h"
@@ -78,9 +79,12 @@ void draw(Paint& p, const Snapshot& s) {
     UiState ui = s.ui;
     const auto& track = s.track();
     const int lane = roll_lane(track); // 16 Levels on a kit: a row a pitch of its pad, as a synth's
-    roll_follow(pattern, ui, lane); // the view onto the cursor, even when it came from another page
+    // while the pattern can grow, the view may scroll into the spare steps past its end (shell/spare_bar.h), so a
+    // note lengthened past the end keeps its end in view
+    const unsigned end_steps = spare_end(s.project, pattern, track.pattern);
+    roll_follow(pattern, ui, lane, end_steps); // the view onto the cursor, even when it came from another page
     auto c = colour_of(s);
-    unsigned q = pattern.q(), cursor = roll_cursor(pattern, ui), first = roll_first(pattern, ui);
+    unsigned q = pattern.q(), cursor = roll_caret(pattern, ui), first = roll_first(pattern, ui, end_steps);
     unsigned bar = s.project.bar_ticks(s.track().pattern), beat = s.project.beat_ticks(s.track().pattern);
     bool kit = lane < 0 && (track.engine == EngineKind::Sampler || drum_pads(track)); // lanes of pads, not keys (Drums pads too: 36 is A01)
     const bool keyboard = lane < 0 && !kit; // a keygroup's or a synth's roll: a piano keyboard in the gutter (a kit's rows are its pads')
@@ -236,7 +240,7 @@ void draw(Paint& p, const Snapshot& s) {
     for (size_t n = 0; n < pattern.events.size(); ++n) {
         const auto& e = pattern.events[n];
         if (e.tick >= pattern.length) break;
-        uint32_t end = std::min<uint32_t>(e.tick + e.length, pattern.length);
+        uint32_t end = std::min<uint32_t>(e.tick + e.length, uint32_t(end_steps) * q); // a note may grow past the end
         if (end <= from || e.tick >= to) continue;
         int row = roll_row(e, lane);
         if (row < 0) continue; // another pad's, under 16 Levels
@@ -303,7 +307,8 @@ void draw(Paint& p, const Snapshot& s) {
         p.fill(gut + tw * float(e.tick) / float(pattern.length), by, 1, 2, colour::dim);
     }
     float steps = float(pattern.steps());
-    p.fill(gut + tw * first / steps, by, tw * std::min<float>(columns, steps) / steps, 2, colour::mid.withAlpha(0.7f), 1);
+    float shown = std::min<float>(float(first), steps); // the overview bar stays on the pattern itself
+    p.fill(gut + tw * shown / steps, by, tw * std::min<float>(columns, steps - shown) / steps, 2, colour::mid.withAlpha(0.7f), 1);
     if (!fit.all) { // past the rows' floor: where the rows sit in pitch
         float place = std::clamp((top_key - 12) / 115.0f, 0.0f, 1.0f);
         p.fill(zone::width - 3, top, 2, height, colour::line, 1);
@@ -377,6 +382,7 @@ void wheel(Context& c, int delta) {
     if (!c.ui.shift && roll_entry_wheel(c, delta)) return; // a pad held: the wheel reshapes the note being added
     if (roll_selection_wheel(c, delta)) return; // Shift: marks notes; marked, the wheel moves them (Shift: their pitch)
     if (seq_following(c)) return;               // Settings > SEQ > Follow has the cursor while it plays
+    if (c.ui.roll_spare >= 0) { roll_spare_wheel(c, delta); return; } // the caret past the end: steps of Q within the spare room
     if (c.ui.roll_wheel_steps) { roll_walk(c.pattern(), c.ui, delta, roll_lane(c.track())); return; } // Shift + B2: steps of Q only, no jumping to notes
     roll_step(c.pattern(), c.ui, delta, roll_lane(c.track()), roll_wheel_gain(c, delta)); // fast: over empty stops
 }
@@ -413,7 +419,7 @@ void soft(Context& c, int key) {
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
     if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
-    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()));
+    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), 1, spare_end(c.project, c.pattern(), c.track().pattern));
 }
 } // namespace
 

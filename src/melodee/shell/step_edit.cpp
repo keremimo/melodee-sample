@@ -103,6 +103,7 @@ void seq_follow(Context& c) {
     ui.steps_bar = uint8_t(std::min(to / bar_steps, 255u));
     ui.step_event = 0;
     ui.spare_step = -1;
+    ui.roll_spare = -1; // Follow takes the caret out of the spare steps too
     if (roll) { roll_follow(pattern, ui, roll_lane(c.track())); roll_select(pattern, ui, roll_lane(c.track())); }
 }
 
@@ -421,7 +422,6 @@ void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
     ui.entry_held = uint16_t(ui.entry_held | bit);
 }
 
-
 void midi_entry(Context& c, int key, int pitch, uint8_t velocity, bool down) {
     auto& ui = c.ui;
     if (ui.page != PageId::StepEdit && ui.page != PageId::Roll) return;
@@ -471,6 +471,30 @@ void entry_back(Context& c) {
 void entry_move(Context& c, int way) {
     c.ui.entry_note = {};
     caret_to(c, int(caret_of(c.pattern(), c.ui)) + way);
+}
+
+bool entry_select(Context& c) {
+    auto& p = c.pattern();
+    auto in = step_events(p, caret_of(p, c.ui));
+    if (!in.count) return false;
+    c.ui.step_event = uint8_t((unsigned(c.ui.step_event) + 1) % in.count); // the next of the step's events
+    return true;
+}
+
+void entry_jump(Context& c, int way) {
+    auto& p = c.pattern();
+    unsigned q = p.q(), caret = caret_of(p, c.ui);
+    unsigned beat = std::max(1u, c.project.beat_ticks(c.track().pattern));
+    unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    uint32_t jump = q < beat ? beat : bar; // a beat while Q is finer than a quarter, else a bar
+    int64_t from = int64_t(caret) * q, target = from + way * int64_t(jump);
+    for (const auto& e : p.events) { // the first event before the jump's end, if any
+        int64_t t = int64_t(e.tick);
+        if (way > 0 && t > from && t < target) target = t;
+        if (way < 0 && t < from && t > target) target = t;
+    }
+    c.ui.entry_note = {};
+    caret_to(c, int(target / q));
 }
 
 void set_event_nudge(Context& c, int offset) {

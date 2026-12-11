@@ -76,7 +76,10 @@ bool roll_entry_wheel(Context& c, int delta) {
         want = 1;
         ui.held_tick = int32_t(tick); // the note moved: keep its identity
     }
-    unsigned room = p.length > uint32_t(tick) ? (p.length - uint32_t(tick) + q - 1) / q : 1;
+    // room to the spare steps' end while the pattern can grow (shell/spare_bar.h), so the wheel can shape the
+    // note past the pattern's end and the view scrolls on into the spare page
+    const unsigned spare = spare_end(c.project, p, c.track().pattern);
+    unsigned room = uint64_t(spare) * q > uint64_t(tick) ? unsigned((uint64_t(spare) * q - tick + q - 1) / q) : 1;
     want = std::clamp(want, 1, int(std::min<unsigned>(room, 64)));
     const uint32_t old_tick = e.tick;
     e.tick = uint32_t(tick);
@@ -96,10 +99,26 @@ bool roll_entry_wheel(Context& c, int delta) {
         if (at < 0) return true; // should not happen; the event was just there
     }
     c.sync_pattern(ui.track, c.track().pattern);
-    roll_put_tick(p, ui, uint32_t(tick) + uint32_t(want) * q); // the cursor at the note's end
-    roll_follow(p, ui, lane);
+    roll_put_caret(p, ui, uint32_t(tick) + uint32_t(want) * q, spare); // the cursor at the note's end
+    roll_follow(p, ui, lane, spare);
     roll_select(p, ui, lane);
     return true;
+}
+
+// The wheel with the caret in the spare steps (UiState::roll_spare >= 0: past the pattern's end, where a note grew
+// or was written): whole steps of Q within the room the pattern can grow to, back into the pattern's own walk at
+// its last step. Without this, roll_step's first roll_put_tick would clamp the caret back into the pattern and the
+// view would jump back on the first wheel turn after a note grew past the end.
+void roll_spare_wheel(Context& c, int delta) {
+    auto& ui = c.ui;
+    auto& p = c.pattern();
+    const unsigned q = p.q();
+    const unsigned spare = spare_end(c.project, p, c.track().pattern);
+    const int lane = roll_lane(c.track());
+    const int to = std::clamp(int(roll_caret(p, ui)) + delta, 0, int(spare) - 1);
+    roll_put_caret(p, ui, uint32_t(to) * q, spare);
+    roll_follow(p, ui, lane, spare);
+    roll_select(p, ui, lane);
 }
 
 void roll_after_note(Context& c) {
@@ -112,8 +131,9 @@ void roll_after_note(Context& c) {
     const auto& e = p.events[size_t(at)];
     unsigned q = p.q();
     uint32_t end = e.tick + std::max<uint32_t>(e.length, q);
-    roll_put_tick(p, ui, end); // the cursor past the note's end
-    roll_follow(p, ui, lane);
+    const unsigned spare = spare_end(c.project, p, c.track().pattern);
+    roll_put_caret(p, ui, end, spare); // the cursor past the note's end, into the spare steps when it grew past them
+    roll_follow(p, ui, lane, spare);
     roll_select(p, ui, lane);
 }
 
@@ -125,7 +145,14 @@ void roll_write(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
     if (!to_row(c, key, pitch, e)) return;
     if (roll_focus(pattern, ui, lane) < 0) { // not there yet: written on the cursor's tick
         e.tick = roll_tick(pattern, ui, lane);
-        roll_put_tick(pattern, ui, e.tick);
+        if (e.tick >= pattern.length) { // past the end: the pattern grows to hold it — unless the clip is full
+            bool replaces = false; // add() replaces a note of the same tick, key, pitch and slice even when full
+            for (size_t n = pattern.lower(e.tick); n < pattern.events.size() && pattern.events[n].tick == e.tick; ++n)
+                if (pattern.events[n].key == e.key && pattern.events[n].pitch == e.pitch && pattern.events[n].slice == e.slice) { replaces = true; break; }
+            if (!replaces && pattern.events.size() >= max_pattern_events) { c.notice(ui::Icon::Pattern, "Clip full"); return; }
+            if (!grow_to_step(c, e.tick / pattern.q())) return;
+        }
+        roll_put_caret(pattern, ui, e.tick, spare_end(c.project, pattern, c.track().pattern));
         uint32_t length = ui.roll_new ? ui.roll_new : pattern.q();
         e.length = note_ticks(std::min(length, pattern.length - e.tick));
         e.velocity = uint8_t(std::clamp<int>(velocity ? velocity : ui.roll_new_velocity, 1, 127));
@@ -196,7 +223,42 @@ bool roll_selection_wheel(Context& c, int way) {
     }
     if (!ui.shift) return false;
     ui.shift_used = true;
-    roll_mark_walk(c.pattern(), ui, way, c.track().pattern, lane, roll_wheel_gain(c, way));
+    return roll_shift_wheel(c, way); // on an event: select it; else jump a beat (or bar), stopping at the next event
+}
+
+// Shift + wheel on Roll, no selection yet: an event in focus is selected (the marks become just it, as on
+// Step Edit); else the cursor jumps a beat (a bar when Q is a quarter or longer), stopping at the next
+// event's tick when one comes before the jump's end.
+bool roll_shift_wheel(Context& c, int way) {
+    auto& ui = c.ui;
+    const int lane = roll_lane(c.track());
+    auto& p = c.pattern();
+    int at = roll_focus(p, ui, lane);
+    if (at >= 0) { // on an event: select it
+        roll_unmark(ui);
+        ui.roll_mark_track = ui.track; ui.roll_mark_pattern = c.track().pattern;
+        const auto& e = p.events[size_t(at)];
+        ui.roll_marks[0] = {e.tick, e.key, e.pitch};
+        ui.roll_marked = 1;
+        c.notice(ui::Icon::Note, "1 note selected");
+        return true;
+    }
+    unsigned q = p.q();
+    unsigned beat = std::max(1u, c.project.beat_ticks(c.track().pattern));
+    unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    uint32_t jump = q < beat ? beat : bar; // a beat while Q is finer than a quarter, else a bar
+    uint32_t from = roll_tick(p, ui, lane);
+    int64_t target = int64_t(from) + way * int64_t(jump);
+    for (const auto& e : p.events) { // the first event before the jump's end, if any
+        if (roll_row(e, lane) < 0) continue;
+        int64_t t = int64_t(e.tick);
+        if (way > 0 && t > int64_t(from) && t < target) target = t;
+        if (way < 0 && t < int64_t(from) && t > target) target = t;
+    }
+    const unsigned spare = spare_end(c.project, p, c.track().pattern);
+    roll_put_caret(p, ui, uint32_t(std::clamp<int64_t>(target, 0, int64_t(spare) * q - 1)), spare);
+    roll_follow(p, ui, lane, spare);
+    roll_select(p, ui, lane);
     return true;
 }
 
