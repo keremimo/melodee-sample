@@ -219,6 +219,102 @@ class MpcProject(unittest.TestCase):
         self.assertIn("missing=0", result.stdout)
         self.assertIn("pad A01 file=Chain start=650", result.stdout)
 
+    def test_xpm_xml_slice_index(self):
+        # Issue 62 in an .xpm's XML layers: a layer names one slice of a chained WAV by sliceIndex, its own region
+        # the whole file. The slice is resolved as an MPC 3 program's is.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "Chain.wav").write_bytes(sliced_wav(44100, 1000, [(0, 300), (300, 650), (650, 1000)]))
+            path = Path(folder) / "Kit.xpm"
+            path.write_text('<?xml version="1.0"?>\n'
+                            '<MPCVObject><Program type="Drum"><ProgramName>Kit</ProgramName>'
+                            '<Instruments><Instrument number="1"><Layers><Layer number="1">'
+                            '<SampleName>Chain.wav</SampleName><SliceIndex>2</SliceIndex>'
+                            '<SliceStart>0</SliceStart><SliceEnd>999</SliceEnd>'
+                            '<VelStart>0</VelStart><VelEnd>127</VelEnd><Volume>1</Volume><Pan>0.5</Pan>'
+                            '</Layer></Layers></Instrument></Instruments></Program></MPCVObject>\n')
+            result = self.run_tool(path)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pad A01 file=Chain start=650", result.stdout)
+
+    def test_xpm_xml_slice_shared_region(self):
+        # An MPC kit writes the same slice region on every layer of a pad (the last slice, ending at the file's
+        # last frame); each layer's SliceIndex names the slice it plays. Resolving honours it for all of them,
+        # not only when the region is the whole file.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "Chain.wav").write_bytes(sliced_wav(44100, 1000, [(0, 300), (300, 650), (650, 1000)]))
+            layers = []
+            for n in range(3):
+                layers.append('<Layer number="%d"><SampleName>Chain.wav</SampleName><SliceIndex>%d</SliceIndex>'
+                              '<SliceStart>650</SliceStart><SliceEnd>999</SliceEnd>'
+                              '<VelStart>%d</VelStart><VelEnd>%d</VelEnd><Volume>1</Volume><Pan>0.5</Pan></Layer>'
+                              % (n + 1, n, n * 43, 42 if n == 0 else (85 if n == 1 else 127)))
+            path = Path(folder) / "Kit.xpm"
+            path.write_text('<?xml version="1.0"?>\n'
+                            '<MPCVObject><Program type="Drum"><ProgramName>Kit</ProgramName>'
+                            '<Instruments><Instrument number="1"><Layers>%s</Layers></Instrument></Instruments>'
+                            '</Program></MPCVObject>\n' % "".join(layers))
+            read = subprocess.run([str(BINARY), "--instrument-read", str(path) + "#1"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
+        self.assertIn("zones=3", read.stdout)
+        self.assertIn("from -1 to 300", read.stdout)
+        self.assertIn("from 300 to 650", read.stdout)
+        self.assertIn("from 650 to 1000", read.stdout)
+
+    def test_xpm_linked_velocity_pads(self):
+        # A kit's 12 velocity layers over three four-layer pads, linked with SimultTarget1-4 (2 -> 66 -> 82):
+        # the head pad reads all of them as one instrument, its own layers first, then the chain's.
+        def layer(number, name, low, high):
+            return ('<Layer number="%d"><Active>True</Active><SampleName>%s</SampleName>'
+                    '<VelStart>%d</VelStart><VelEnd>%d</VelEnd><Volume>1</Volume><Pan>0.5</Pan></Layer>'
+                    % (number, name, low, high))
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("A.wav", "B.wav", "C.wav"):
+                (Path(folder) / name).write_bytes(wav(44100))
+            def pad(number, name, first, targets):
+                tags = "".join("<SimultTarget%d>%d</SimultTarget%d>" % (n + 1, target, n + 1) for n, target in enumerate(targets))
+                layers = "".join(layer(n + 1, name, first + n, first + n + 3) for n in range(4))
+                return '<Instrument number="%d">%s<ZonePlay>1</ZonePlay><TriggerMode>0</TriggerMode><Layers>%s</Layers></Instrument>' % (number, tags, layers)
+            path = Path(folder) / "Kit.xpm"
+            path.write_text('<?xml version="1.0"?>\n'
+                            '<MPCVObject><Program type="Drum"><ProgramName>Kit</ProgramName><Instruments>%s%s%s</Instruments>'
+                            '</Program></MPCVObject>\n' % (pad(2, "A.wav", 84, (66, 82)), pad(66, "B.wav", 40, (82,)), pad(82, "C.wav", 0, ())))
+            head = subprocess.run([str(BINARY), "--instrument-read", str(path) + "#2"], capture_output=True, text=True, timeout=60)
+            middle = subprocess.run([str(BINARY), "--instrument-read", str(path) + "#66"], capture_output=True, text=True, timeout=60)
+            loaded = subprocess.run([str(BINARY), "--mpc-import", str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(head.returncode, 0, head.stdout + head.stderr)
+        self.assertEqual(middle.returncode, 0, middle.stdout + middle.stderr)
+        self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
+        self.assertIn("pad A02", loaded.stdout)
+        self.assertIn("layers=12", loaded.stdout)  # import also merges the linked pads
+        self.assertIn("zones=12", head.stdout)
+        self.assertIn("zones=8", middle.stdout)
+        self.assertIn("vel 84-87", head.stdout)  # the head pad's own first layer
+        self.assertIn("vel 1-3", head.stdout)    # the chain's last pad (a zone's velocity starts at 1)
+        self.assertIn("A.wav", head.stdout)
+        self.assertIn("B.wav", head.stdout)
+        self.assertIn("C.wav", head.stdout)
+
+    def test_xpj_pad_slice_index(self):
+        # Issue 62 in an .xpj project's pads: layers of one chained WAV, each by sliceIndex, their sliceInfo the
+        # whole file. The zones get each slice's start.
+        with tempfile.TemporaryDirectory() as folder:
+            samples = Path(folder) / "Samples"
+            samples.mkdir()
+            (samples / "Chain.wav").write_bytes(sliced_wav(44100, 1000, [(0, 300), (300, 650)]))
+            layer = {"active": True, "sampleFile": "../Samples/Chain.wav", "sliceIndex": 0,
+                     "sliceInfo": {"Start": 0, "End": 999, "LoopStart": 0, "LoopMode": 0},
+                     "velocityStart": 1, "velocityEnd": 63}
+            high = dict(layer, sliceIndex=1, velocityStart=64, velocityEnd=127)
+            pad = instrument()
+            pad["layersv"] = [layer, high]
+            path = write(folder, "Song", project([pad]))
+            result = self.run_tool(path)
+            read = subprocess.run([str(BINARY), "--instrument-read", str(path) + "#1.1"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
+        self.assertIn("from -1 to 300", read.stdout)
+        self.assertIn("from 300 to 650", read.stdout)
+
     def test_two_members(self):
         # The factory kits in /content/Projects/Kits: the header in one gzip member, the JSON in the next.
         with tempfile.TemporaryDirectory() as folder:

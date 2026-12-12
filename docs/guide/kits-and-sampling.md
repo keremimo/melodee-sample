@@ -463,6 +463,10 @@ the encoder to move between the cards; push it to press one.
 A card in red replaces pads you already have. **B1** (**BACK**) closes the
 sheet without loading.
 
+A kit can spread six, eight or twelve velocity layers over linked pads, since
+one instrument holds four. Melodee merges a pad's linked pads into that pad,
+so all of its velocity layers play from the one pad.
+
 ## Chop
 
 Press **CHOP** to slice the last pad's sample. The pads play the slices: tap

@@ -1829,12 +1829,20 @@ the file holds, to the bit.
   velocities, tune, volume and pan) while the project's free sample slots
   hold every layer's file; one of more, or one the slots no longer hold,
   plays its layers as an instrument named `<program>.xpm#<pad>`, streamed
-  from the card as an SFZ is, as before. An MPC 3 kit's layers may name a
-  file one up from its data folder (`../Samples/Hats.wav`: the kit's
-  folder's `Samples/`) and play one slice of it, its `sliceIndex` in the
-  WAV's own slices (the atem chunk, `mpc_file_slices()`), unless the layer
-  gives a region inside the file; a layer naming only a folder plays
-  nothing (shell/mpc_program.cpp `slice_layers`). MPC projects (`.xpj`) alike. Carried over: the pad's volume, pan, tune, play type (One
+  from the card as an SFZ is, as before. A kit's six, eight or twelve velocity
+  layers over its instruments' four are spread across linked pads (an .xpm's
+  `SimultTarget1-4`); a pad's linked pads are merged into that one instrument,
+  its own layers first, up to sixteen, so the pad plays them all (engine/keygroup.cpp
+  `keygroup_merge_simult()`). An MPC 3 kit's layers may name a file one up
+  from its data folder (`../Samples/Hats.wav`: the kit's folder's `Samples/`)
+  and play one slice of it, its `sliceIndex` in the WAV's own slices (the atem
+  chunk, `mpc_file_slices()`), unless the layer gives a region inside the file;
+  a layer naming only a folder plays nothing. The slice is resolved for an
+  `.xpm`'s XML layers and an MPC 3 program, and for an `.xpj` project's pads and
+  keygroup track too (shell/mpc_program.cpp `resolve_program_slices()`, and an
+  `.xpj`'s pads by `slice_layers()`); the region it names may be the whole file
+  or one of the file's own slices, the last slice's end at the file's last
+  frame or one past it. Carried over: the pad's volume, pan, tune, play type (One
   Shot, Note On), mono, mute group, envelope, velocity, filter (a one-pole as
   the two-pole kind) and filter envelope; each layer's tune, volume, pan,
   region and loop; the pads' colours (the program's ProgramPads: each pad's

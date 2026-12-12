@@ -243,6 +243,7 @@ SfzRead read_instrument(const std::string& path, std::string* error) {
         KeygroupProgram program;
         auto why = mpc_project_keygroup(std::vector<uint8_t>(text->begin(), text->end()), file, unsigned(std::atoi(which.c_str() + 1)), program);
         if (!why.empty()) { if (error) *error = why; return {}; }
+        resolve_program_slices(file, program); // issue 62: a layer naming a slice of a shared WAV
         return found_only(read_keygroup(program), file, error);
     }
     if (split_program_pad(path, file, which)) { // one pad of a drum program or an MPC Sample project, its layers as zones
