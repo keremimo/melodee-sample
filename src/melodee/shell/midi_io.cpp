@@ -152,7 +152,9 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     if (!packet.size || port.surface) return;
     // MIDI Config's port leads the selected track, the clocks, Thru and program changes; a track with a channel of its
     // own listens on its own input (Track::midi_in); Remote listens everywhere.
-    const bool config_port = port_is(config.port, port.driver, port.surface);
+    // A plug-in's notes (port "Plugin", plugin/plugin_midi.h) only reach tracks with that Track channel: never the
+    // selected track by MIDI Config's port (it may be the plug-in's own), nor the clocks or Thru.
+    const bool config_port = port.driver != "Plugin" && port_is(config.port, port.driver, port.surface);
     const bool channel_message = packet.size <= 3 && packet.bytes[0] >= 0x80 && packet.bytes[0] < 0xf0;
     uint16_t heard = 0;
     std::array<uint8_t, track_count> own {};

@@ -1658,6 +1658,9 @@ void PluginRack::load(const Job& job) {
     handle->generation = job.generation;
     if (!handle->has_screen) find_companion(*handle, file, top, stage.string()); // a screen of its own comes first
     handle->warm_up(); // before the audio thread first runs it
+    // The notes it plays go to the tracks only from the app's own rack, once warmed up (a print's rack renders
+    // offline: its notes aren't for the live tracks).
+    if (handle->clap && stage_tag.empty()) handle->clap->setMidiOut(true);
 
     PluginHandle* raw = handle.get();
     bool stale = false;

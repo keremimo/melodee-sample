@@ -5,6 +5,7 @@
 #include "melodee/console/frame.h"
 #include "melodee/console/words.h"
 #include "melodee/crash_log.h"
+#include "melodee/plugin/plugin_midi.h"
 #include "drivers/card_share.h"
 #include "drivers/direct_monitor.h"
 #include "drivers/mixer.h"
@@ -170,6 +171,7 @@ void MelodeeApp::render(const AudioBlock& input, AudioBlock& output) {
     host.set_usb_submixes(shell.usb_submixes_on());
     host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], input_route.usb_block(audio_frames),
                 usb_full ? usb_block.data() : nullptr);
+    if (melodee::plugin_midi::queue().came()) session().wake_midi(); // plug-ins played notes: in now, not at the next tick
     // The USB DEVICE page (a device on the port while it is a USB host): the main mix, after MAIN VOLUME, to the device
     // at OUT LEVEL when OUT TO is it or Both; the jacks go quiet when it is the device alone and the device plays.
     input_route.set_host_gain(shell.usb_dev_in_gain());
@@ -246,6 +248,19 @@ void MelodeeApp::midi_output(MidiOutput& out, Clock::time_point now) {
         port.driver = injected.usb ? "MIDI Gadget" : "SerialMIDI";
         injected.packet.timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
         shell.midi(port, injected.packet, now_ms());
+    }
+    { // Proof of concept: what plug-ins played, heard by the tracks whose Track channel it is (plugin/plugin_midi.h)
+        melodee::plugin_midi::Message m;
+        MidiPortInfo port;
+        port.address = "plugin"; port.name = "Plugins"; port.input = true; port.driver = "Plugin";
+        while (melodee::plugin_midi::queue().pop(m)) {
+            MidiPacket packet;
+            packet.bytes[0] = m.bytes[0]; packet.bytes[1] = m.bytes[1]; packet.bytes[2] = m.bytes[2];
+            const uint8_t kind = m.bytes[0] & 0xf0;
+            packet.size = (kind == 0xc0 || kind == 0xd0) ? 2 : 3; // program change and channel pressure: one data byte
+            packet.timestamp_ns = m.ns; // its frame's time, not now: the engine keeps the notes' spacing
+            shell.midi(port, packet, now_ms());
+        }
     }
     if (panic_asked.exchange(false)) shell.midi_panic(now_ms());
     if (auto done = melodee::UsbHost::Answer(usb_host_done.exchange(0))) shell.usb_host_answer(done, now_ms());
