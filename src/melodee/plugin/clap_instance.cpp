@@ -444,6 +444,12 @@ ClapInstance::ClapInstance (std::unique_ptr<Host> h, Library* l, const clap_plug
 
 ClapInstance::~ClapInstance()
 {
+    // Notes it left on elsewhere end with it (a reload, a removal), else those tracks hold them. ponytail: a full
+    // queue drops the rest; MIDI Panic still ends them.
+    const uint64_t now = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds> (std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (int ch = 0; ch < 16; ++ch)
+        for (int k = 0; k < 128; ++k)
+            if (held[(size_t) ch].test ((size_t) k)) sendMidi (uint8_t (0x80 | ch), uint8_t (k), 0, now);
     {
         std::lock_guard<std::recursive_mutex> held (mainLock);
         releaseResources();

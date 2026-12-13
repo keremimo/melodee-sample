@@ -507,14 +507,12 @@ public:
     void warm_up(unsigned blocks = 8) {
         std::array<float, EngineHost::block> l {}, r {};
         warming = true;
-        if (clap) clap->setMidiOut(false); // what it plays now isn't for the tracks: the load may yet be dropped
         for (unsigned b = 0; b < blocks; ++b) {
             l.fill(0.0f);
             r.fill(0.0f);
             render(l.data(), r.data(), EngineHost::block);
         }
         warming = false;
-        if (clap) clap->setMidiOut(true);
         load.store(0.0f, std::memory_order_relaxed); // what it costs to play counts from here
     }
     void render(float* left, float* right, unsigned frames) override {
@@ -1660,6 +1658,9 @@ void PluginRack::load(const Job& job) {
     handle->generation = job.generation;
     if (!handle->has_screen) find_companion(*handle, file, top, stage.string()); // a screen of its own comes first
     handle->warm_up(); // before the audio thread first runs it
+    // The notes it plays go to the tracks only from the app's own rack, once warmed up (a print's rack renders
+    // offline: its notes aren't for the live tracks).
+    if (handle->clap && stage_tag.empty()) handle->clap->setMidiOut(true);
 
     PluginHandle* raw = handle.get();
     bool stale = false;
