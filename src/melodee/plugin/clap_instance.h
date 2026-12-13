@@ -114,6 +114,8 @@ public:
     bool takeRedraw() override;
     uint32_t screenKeys() const override;
     bool screenPads (std::array<uint32_t, 16>& out) const override;
+    // Whether the notes it plays go out to the tracks (plugin_midi.h): off while the rack warms it up.
+    void setMidiOut (bool on) { midiOut.store (on, std::memory_order_relaxed); }
     int getNumPrograms() override;                      // its presets (1 with none, as JUCE has it)
     int getCurrentProgram() override;                   // the one loaded here last (0 none yet)
     void setCurrentProgram (int) override;              // loads that preset, again if it is the one loaded
@@ -162,6 +164,9 @@ private:
     int block;
     int64_t steadyTime = 0;
     uint64_t blockNs = 0; // CLOCK_MONOTONIC when this block's processBlock() began: its notes' stamps (plugin_midi.h)
+    std::atomic<bool> midiOut { true };
+    std::array<std::bitset<128>, 16> held {}; // the audio thread's: notes sent on and not yet off, per channel
+    bool sendMidi (uint8_t status, uint8_t d1, uint8_t d2, uint64_t ns); // the audio thread
 
     std::vector<Port> inputPorts, outputPorts;
     int notePort = -1;              // the note port notes go to, -1 none

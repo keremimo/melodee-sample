@@ -255,7 +255,9 @@ void MelodeeApp::midi_output(MidiOutput& out, Clock::time_point now) {
         port.address = "plugin"; port.name = "Plugins"; port.input = true; port.driver = "Plugin";
         while (melodee::plugin_midi::queue().pop(m)) {
             MidiPacket packet;
-            packet.bytes[0] = m.bytes[0]; packet.bytes[1] = m.bytes[1]; packet.bytes[2] = m.bytes[2]; packet.size = 3;
+            packet.bytes[0] = m.bytes[0]; packet.bytes[1] = m.bytes[1]; packet.bytes[2] = m.bytes[2];
+            const uint8_t kind = m.bytes[0] & 0xf0;
+            packet.size = (kind == 0xc0 || kind == 0xd0) ? 2 : 3; // program change and channel pressure: one data byte
             packet.timestamp_ns = m.ns; // its frame's time, not now: the engine keeps the notes' spacing
             shell.midi(port, packet, now_ms());
         }

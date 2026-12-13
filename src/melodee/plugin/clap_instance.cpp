@@ -644,33 +644,52 @@ void ClapInstance::releaseResources()
     active = false;
 }
 
+// Off to the MIDI thread (plugin_midi.h), remembering which notes are on so a wildcard note-off can end them.
+// False when the queue is full: a note-off that didn't go stays held, so a later wildcard still ends it.
+bool ClapInstance::sendMidi (uint8_t status, uint8_t d1, uint8_t d2, uint64_t ns)
+{
+    if (! midiOut.load (std::memory_order_relaxed)) return true; // warming up: nobody hears it
+    if (! plugin_midi::queue().push ({ { status, d1, d2 }, ns })) return false;
+    const uint8_t kind = status & 0xf0;
+    if (kind == 0x90 && d2 > 0) held[status & 0x0f].set (d1 & 0x7f);
+    else if (kind == 0x80 || kind == 0x90) held[status & 0x0f].reset (d1 & 0x7f);
+    return true;
+}
+
 bool ClapInstance::pushOut (const clap_output_events* list, const clap_event_header* e)
 {
     auto* self = static_cast<ClapInstance*> (list->ctx);
     if (e->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
     // Proof of concept: the notes it plays go to the MIDI thread, as if a port sent them (plugin_midi.h).
+    // Its frame in the block, as a time: the engine plays it a block after that (EngineHost::send_at), so the
+    // notes keep their spacing. ponytail: the block's start is when processBlock() began, so a late render
+    // thread shifts a whole block's notes; the engine's own frame for the block would be exact.
+    const uint64_t ns = self->blockNs + uint64_t (double (e->time) * 1e9 / self->rate);
     if (e->type == CLAP_EVENT_NOTE_ON || e->type == CLAP_EVENT_NOTE_OFF)
     {
         const auto& n = *reinterpret_cast<const clap_event_note*> (e);
-        if (n.key < 0 || n.key > 127) return true;
-        const uint8_t ch = uint8_t (std::clamp<int> (n.channel, 0, 15));
-        plugin_midi::Message m;
-        // Its frame in the block, as a time: the engine plays it a block after that (EngineHost::send_at), so the
-        // notes keep their spacing. ponytail: the block's start is when processBlock() began, so a late render
-        // thread shifts a whole block's notes; the engine's own frame for the block would be exact.
-        m.ns = self->blockNs + uint64_t (double (e->time) * 1e9 / self->rate);
+        if (n.key > 127) return true;
         if (e->type == CLAP_EVENT_NOTE_ON)
-            m.bytes = { uint8_t (0x90 | ch), uint8_t (n.key), uint8_t (std::clamp ((int) std::lround (n.velocity * 127.0), 1, 127)) };
-        else
-            m.bytes = { uint8_t (0x80 | ch), uint8_t (n.key), 0 };
-        plugin_midi::queue().push (m);
-        return true;
+        {
+            if (n.key < 0) return true;
+            const uint8_t ch = uint8_t (std::clamp<int> (n.channel, 0, 15));
+            return self->sendMidi (uint8_t (0x90 | ch), uint8_t (n.key), uint8_t (std::clamp ((int) std::lround (n.velocity * 127.0), 1, 127)), ns);
+        }
+        if (n.key >= 0 && n.channel >= 0)
+            return self->sendMidi (uint8_t (0x80 | std::min<int> (n.channel, 15)), uint8_t (n.key), 0, ns);
+        // A key or channel of -1 is a wildcard (CLAP): every note it covers that went out and is still on.
+        bool sent = true;
+        for (int ch = 0; ch < 16; ++ch)
+            if (n.channel < 0 || n.channel == ch)
+                for (int k = 0; k < 128; ++k)
+                    if ((n.key < 0 || n.key == k) && self->held[(size_t) ch].test ((size_t) k))
+                        sent = self->sendMidi (uint8_t (0x80 | ch), uint8_t (k), 0, ns) && sent;
+        return sent;
     }
     if (e->type == CLAP_EVENT_MIDI)
     {
         const auto& mid = *reinterpret_cast<const clap_event_midi*> (e);
-        if (mid.data[0] >= 0x80 && mid.data[0] < 0xf0)
-            plugin_midi::queue().push ({ { mid.data[0], mid.data[1], mid.data[2] }, self->blockNs + uint64_t (double (mid.header.time) * 1e9 / self->rate) });
+        if (mid.data[0] >= 0x80 && mid.data[0] < 0xf0) return self->sendMidi (mid.data[0], mid.data[1], mid.data[2], ns);
         return true;
     }
     if (e->type != CLAP_EVENT_PARAM_VALUE) return true;
