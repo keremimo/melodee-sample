@@ -5,6 +5,7 @@
 #include "melodee/console/frame.h"
 #include "melodee/console/words.h"
 #include "melodee/crash_log.h"
+#include "melodee/plugin/plugin_midi.h"
 #include "drivers/card_share.h"
 #include "drivers/direct_monitor.h"
 #include "drivers/mixer.h"
@@ -246,6 +247,17 @@ void MelodeeApp::midi_output(MidiOutput& out, Clock::time_point now) {
         port.driver = injected.usb ? "MIDI Gadget" : "SerialMIDI";
         injected.packet.timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
         shell.midi(port, injected.packet, now_ms());
+    }
+    { // Proof of concept: what plug-ins played, heard by the tracks whose Track channel it is (plugin/plugin_midi.h)
+        melodee::plugin_midi::Message m;
+        MidiPortInfo port;
+        port.address = "plugin"; port.name = "Plugins"; port.input = true; port.driver = "Plugin";
+        while (melodee::plugin_midi::queue().pop(m)) {
+            MidiPacket packet;
+            packet.bytes[0] = m.bytes[0]; packet.bytes[1] = m.bytes[1]; packet.bytes[2] = m.bytes[2]; packet.size = 3;
+            packet.timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
+            shell.midi(port, packet, now_ms());
+        }
     }
     if (panic_asked.exchange(false)) shell.midi_panic(now_ms());
     if (auto done = melodee::UsbHost::Answer(usb_host_done.exchange(0))) shell.usb_host_answer(done, now_ms());

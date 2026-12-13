@@ -3,6 +3,7 @@
 #include "melodee/plugin/clap_instance.h"
 #include "melodee/plugin/host_time.h"
 #include "melodee/plugin/plugin_files.h"
+#include "melodee/plugin/plugin_midi.h"
 #include "melodee/plugin/preset_rows.h"
 
 #include <clap/clap.h>
@@ -645,7 +646,28 @@ void ClapInstance::releaseResources()
 bool ClapInstance::pushOut (const clap_output_events* list, const clap_event_header* e)
 {
     auto* self = static_cast<ClapInstance*> (list->ctx);
-    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE) return true;
+    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+    // Proof of concept: the notes it plays go to the MIDI thread, as if a port sent them (plugin_midi.h).
+    if (e->type == CLAP_EVENT_NOTE_ON || e->type == CLAP_EVENT_NOTE_OFF)
+    {
+        const auto& n = *reinterpret_cast<const clap_event_note*> (e);
+        if (n.key < 0 || n.key > 127) return true;
+        const uint8_t ch = uint8_t (std::clamp<int> (n.channel, 0, 15));
+        plugin_midi::Message m;
+        if (e->type == CLAP_EVENT_NOTE_ON)
+            m.bytes = { uint8_t (0x90 | ch), uint8_t (n.key), uint8_t (std::clamp ((int) std::lround (n.velocity * 127.0), 1, 127)) };
+        else
+            m.bytes = { uint8_t (0x80 | ch), uint8_t (n.key), 0 };
+        plugin_midi::queue().push (m);
+        return true;
+    }
+    if (e->type == CLAP_EVENT_MIDI)
+    {
+        const auto& mid = *reinterpret_cast<const clap_event_midi*> (e);
+        if (mid.data[0] >= 0x80 && mid.data[0] < 0xf0) plugin_midi::queue().push ({ { mid.data[0], mid.data[1], mid.data[2] } });
+        return true;
+    }
+    if (e->type != CLAP_EVENT_PARAM_VALUE) return true;
     const auto& v = *reinterpret_cast<const clap_event_param_value*> (e);
     auto it = std::lower_bound (self->byId.begin(), self->byId.end(), std::make_pair (v.param_id, -1));
     if (it != self->byId.end() && it->first == v.param_id)
