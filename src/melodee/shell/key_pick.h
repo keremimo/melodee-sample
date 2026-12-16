@@ -10,12 +10,12 @@ namespace melodee {
 
 // The key `delta` detents from `at`. `keys`: the keys that hold a choice, a bit each (B1 1, B2 2, B3 4);
 // the others are stepped over.
-constexpr uint8_t key_pick_turn(unsigned at, int delta, unsigned keys = 7) {
-    int n = int(at % 3);
+constexpr uint8_t key_pick_turn(unsigned at, int delta, unsigned keys = 7, unsigned n_keys = 3) {
+    int n = int(at % n_keys);
     for (int left = delta < 0 ? -delta : delta; left > 0; --left) {
         int next = n + (delta < 0 ? -1 : 1);
-        while (next >= 0 && next < 3 && !(keys >> next & 1)) next += delta < 0 ? -1 : 1;
-        if (next < 0 || next > 2) break;
+        while (next >= 0 && next < int(n_keys) && !(keys >> next & 1)) next += delta < 0 ? -1 : 1;
+        if (next < 0 || next >= int(n_keys)) break;
         n = next;
     }
     return uint8_t(n);

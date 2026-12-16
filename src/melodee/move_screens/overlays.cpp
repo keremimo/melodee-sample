@@ -297,12 +297,14 @@ void exit_sheet(Screen& s, const Snapshot& snap) {
                             : !snap.ui.exit_off && snap.dirty ? "Unsaved: saved first" : "Saved";
     title(s, snap.ui.exit_asked ? std::string("Shut down?") : std::string(snap.project.name[0] ? snap.project.name : "New project"));
     s.name(body_x + 1, 11, body_w - 1, state);
-    if (snap.ui.exit_off) {
-        s.label(body_x, 28, body_w, snap.ui.exit_saved || !card || !snap.ui.settings.autosave ? "TURNING OFF" : "SAVING", Align::Centre);
+    if (snap.ui.exit_off || snap.ui.exit_sleep) {
+        s.label(body_x, 28, body_w, snap.ui.exit_saved || !card || !snap.ui.settings.autosave ?
+            (snap.ui.exit_sleep ? "SLEEPING" : "TURNING OFF") : "SAVING", Align::Centre);
         return;
     }
-    std::vector<Row> rows {{"Stay", {}, false, false, false}, {"Power off", {}, false, false, false}, {"Leave Melodee", {}, false, false, false}};
-    list(s, body_x, 22, body_w, 27, rows, int(snap.ui.exit_pick % 3));
+    std::vector<Row> rows {{"Stay", {}, false, false, false}, {"Sleep", {}, false, false, false},
+        {"Power off", {}, false, false, false}, {"Leave Melodee", {}, false, false, false}};
+    list(s, body_x, 22, body_w, 27, rows, int(snap.ui.exit_pick % 4));
     if (snap.ui.exit_asked) detail(s, "BACK STAY", "PUSH");
     else detail(s, "", "PUSH");
 }
