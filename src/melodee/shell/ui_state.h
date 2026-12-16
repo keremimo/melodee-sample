@@ -140,9 +140,11 @@ struct UiState {
     int16_t loading_slot = -1;                  // the sample slot being read now (its name is shown); -1 none
     uint16_t loading_bar = 0;                   // the bar, 0..1000: it never goes back
     bool exit_off = false;         // the Exit sheet's POWER OFF chosen: saving, then the MPC turns off
+    bool exit_sleep = false;       // the Exit sheet's SLEEP chosen: saving, then the MPC suspends
     bool exit_saved = false;       // and the project is on the card: the sheet says so for a second first
     // The wheel's highlight on screens that offer their keys as choices (shell/key_pick.h): the power sheet's
     // key (B1 STAY when it opens), a question's (B1 CANCEL when asked), Project's tiles (B1 SAVE).
+    // The Exit sheet's picks: 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP (the last by wheel + Push only).
     uint8_t exit_pick = 0, ask_pick = 0, project_pick = 0;
     // The MENU (shell/menu.h), the encoder held: 0 closed, 1 HERE (the page's jobs as cards), 2 GO (the sixteen
     // places as the pads sit); the tile the wheel is on (a pad's index) and the card.

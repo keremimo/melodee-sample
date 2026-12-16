@@ -592,11 +592,16 @@ void Shell::press(Button b, bool pressed) {
 
     if (ui.exit_open) {
         // Only the soft keys answer: B1 stays (even while a save to leave after is on its way), B2 turns
-        // the MPC off, B3 leaves for the stock app. Push presses the key the wheel highlights.
-        if (b == Button::WheelPush && !ui.exit_off) b = ui.exit_pick == 2 ? Button::TopRight : ui.exit_pick == 1 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = ui.exit_asked = false; leave_after_save = -1; off_after_save = false; }
-        if ((b == Button::TopMiddle || b == Button::TopRight) && leave_after_save < 0) {
+        // the MPC off, B3 leaves for the stock app. Push presses the key the wheel highlights; SLEEP, the
+        // fourth pick, has no key of its own: wheel + Push.
+        const uint8_t pick = ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
+        if (b == Button::WheelPush && !ui.exit_off && !ui.exit_sleep && pick != 1)
+            b = pick == 3 ? Button::TopRight : pick == 2 ? Button::TopMiddle : Button::TopLeft;
+        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_asked = false; leave_after_save = -1; off_after_save = sleep_after_save = false; }
+        const bool want_sleep = b == Button::WheelPush && pick == 1;
+        if ((b == Button::TopMiddle || b == Button::TopRight || want_sleep) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
+            sleep_after_save = ui.exit_sleep = want_sleep;
             context_.send({Command::Type::Stop});
             context_.send({Command::Type::AllNotesOff, 255});
             // The project goes to the card first (a new file if it has none); then away. Autosave Off (issue 18):
@@ -605,7 +610,7 @@ void Shell::press(Button b, bool pressed) {
             if (store_) store_->view(v);
             if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) { leave_after_save = int(store_->saves()) + 1; context_.save_project(); }
             else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) { leave_after_save = int(store_->saves()) + 1; context_.autosave_temp(); } // the stock app's temp project, as it leaves it
-            else if (off_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off
+            else if (off_after_save || sleep_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off / sleep
             else leave.store(true);
         }
         return;
@@ -866,7 +871,7 @@ void Shell::pot(unsigned n, int position, bool syncing) {
 
 void Shell::wheel(int delta) {
     if (ui_.erase) ui_.erase_used = true; // Erase + the wheel: its release erases nothing
-    if (ui_.exit_open) { if (!ui_.exit_off) ui_.exit_pick = key_pick_turn(ui_.exit_pick, delta); return; } // STAY, POWER OFF, MPC APP
+    if (ui_.exit_open) { if (!ui_.exit_off && !ui_.exit_sleep) ui_.exit_pick = key_pick_turn(ui_.exit_pick, delta, 0b1111, 4); return; } // STAY, SLEEP, POWER, MPC APP
     if (ui_.ask == UiState::Ask::Flatten) { ui_.ask_target = std::clamp<int32_t>(ui_.ask_target + delta, 0, flatten_tail_max); return; } // the tail
     if (ui_.ask != UiState::Ask::None) { ui_.ask_pick = key_pick_turn(ui_.ask_pick, delta, 0b101); return; } // CANCEL or the verb
     if (ui_.name.target == NameTarget::ProjectFind) { context_.find_move(delta); return; } // FIND: what is found

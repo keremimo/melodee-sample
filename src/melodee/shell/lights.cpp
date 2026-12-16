@@ -200,6 +200,10 @@ bool Shell::light_show_pass(SurfaceLights& lights, uint32_t now) {
 
 void Shell::lights(SurfaceLights& lights, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock); // the screen thread may be copying the state
+    if (sleep.load(std::memory_order_relaxed)) { // SLEEP chosen and saved: every panel light off while the MPC sleeps
+        lights.all_off();
+        return;
+    }
     struct OwnLights { // an app's own lights over Melodee's, however this ends (shell/app_profile.h lights)
         Context& context; SurfaceLights& lights; uint32_t now;
         ~OwnLights() { if (const auto own = app_profile().lights) own(context, lights, now); }
@@ -318,14 +322,31 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (!start_seen) start_seen = now ? now : 1;
         if (ui_.starting && (!store_->start_waits() || now - start_seen >= start_most_ms)) ui_.starting = false;
         if (leave_after_save >= 0 && int(store_->saves()) >= leave_after_save && !(library_ && library_->loops_busy())) { // loop files too
-            if (!off_after_save) leave.store(true);
-            else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off
+            if (!off_after_save && !sleep_after_save) leave.store(true);
+            else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off / sleep
         }
     }
     context_.now = now;
     context_.reload_tick(); // a project parked for: built once the audio thread is still; the Loading sheet till it is in
+
+    // MPC woke up from sleep: clear the Exit sheet's sleep state
+    if (resume_ask.exchange(0)) {
+        if (ui_.exit_open) {
+            ui_.exit_open = false;
+            ui_.exit_off = false;
+            ui_.exit_sleep = false;
+            ui_.exit_saved = false;
+            ui_.exit_asked = false;
+            leave_after_save = -1;
+            off_after_save = false;
+            sleep_after_save = false;
+        }
+    }
     overview_tick(context_);  // the Set Overview's Play: the project it opened played once it is in
-    if (ui_.exit_saved && now - off_saved_at >= 1000) power_off.store(true); // a second to read that it is saved
+    if (ui_.exit_saved && now - off_saved_at >= 1000) { // a second to read that it is saved
+        if (sleep_after_save) sleep.store(true); // the MPC suspends
+        else power_off.store(true);
+    }
     context_.note_key_tick(); // SCALE (MIDI FX) on the project's key
     keep_note_fx_view(*project_, ui_); // what is open on Stage's MIDI FX goes with its page or its effect
     context_.song_tick();
@@ -366,6 +387,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     }
     // The backlight stays as the stock app left it until Screen asks for less (and then follows it).
     if (ui_.settings.screen != 100 || screen_wanted.load(std::memory_order_relaxed)) screen_wanted.store(ui_.settings.screen, std::memory_order_relaxed);
+    sleep_wanted.store(ui_.settings.sleep_after + 1, std::memory_order_relaxed);
     want_audio_format();
     // The Project page's row count, for K2's range.
     if (store_ && ui_.page == PageId::Project && store_->generation() != store_seen) {
@@ -447,12 +469,27 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     unsigned presses = power.load(std::memory_order_relaxed);
     if (presses != power_seen) { // a second press while it is open closes it, as B1 STAY does
         power_seen = presses;
-        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_saved = ui_.exit_asked = false; leave_after_save = -1; off_after_save = false; }
+        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_asked = false; leave_after_save = -1; off_after_save = sleep_after_save = false; }
         else { // the wheel starts on STAY; where the device asked to shut down (Ableton Move), on POWER OFF
             ui_.exit_asked = power_asked.load(std::memory_order_relaxed);
-            ui_.exit_pick = ui_.exit_asked ? 1 : 0;
+            ui_.exit_pick = ui_.exit_asked ? 2 : 0; // POWER OFF is the third of four picks now
             ui_.exit_open = true;
         }
+    }
+
+    // Auto-sleep
+    if (sleep_ask.exchange(false) && !ui_.exit_open && leave_after_save < 0) {
+        ui_.exit_open = true;
+        ui_.exit_pick = 1;
+        ui_.exit_sleep = true;
+        sleep_after_save = true;
+        context_.send({Command::Type::Stop});
+        context_.send({Command::Type::AllNotesOff, 255});
+        ProjectStore::View v;
+        if (store_) store_->view(v);
+        if (!v.root.empty() && !saves_by_hand(ui_.settings.autosave, context_.project_path)) { leave_after_save = int(store_->saves()) + 1; context_.save_project(); }
+        else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) { leave_after_save = int(store_->saves()) + 1; context_.autosave_temp(); }
+        else { ui_.exit_saved = true; off_saved_at = now; }
     }
     exit_now.store(ui_.exit_open, std::memory_order_relaxed);
 

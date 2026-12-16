@@ -153,6 +153,7 @@ Shape make(Icon icon) {
     case Icon::SpaceBar: s = "M4 9 V15 H20 V9"; break;
     case Icon::NotEqual: s = "M5 9 H19 M5 15 H19 M16 4 L8 20"; break;
     case Icon::PlayBack: f = "M17 4 L4 12 L17 20 Z"; break;
+    case Icon::Moon: s = "M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z"; break;
     case Icon::Dice: s = box(4, 4, 16, 16, 4); f = circle(9, 9, 1.7f) + circle(15, 15, 1.7f); break;
     case Icon::Sound: s = "M4 10 V14 M8 6 V18 M12 8.5 V15.5 M16 4 V20 M20 10 V14"; break;
     case Icon::Ban: s = circle(12, 12, 9) + "M5.6 5.6 L18.4 18.4"; break; // not now: a ring struck through
