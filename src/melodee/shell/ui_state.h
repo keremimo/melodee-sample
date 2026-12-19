@@ -142,6 +142,7 @@ struct UiState {
     bool exit_off = false;         // the Exit sheet's POWER OFF chosen: saving, then the MPC turns off
     bool exit_sleep = false;       // the Exit sheet's SLEEP chosen: saving, then the MPC suspends
     bool exit_saved = false;       // and the project is on the card: the sheet says so for a second first
+    bool exit_save_refused = false; // the save was refused (no free name): the sheet says NOT SAVED, and goes on
     // The wheel's highlight on screens that offer their keys as choices (shell/key_pick.h): the power sheet's
     // key (B1 STAY when it opens), a question's (B1 CANCEL when asked), Project's tiles (B1 SAVE).
     // The Exit sheet's picks: 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP (the last by wheel + Push only).

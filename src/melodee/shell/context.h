@@ -792,7 +792,7 @@ public:
     // under the shell's lock.
     uint64_t heavy_serial = 1;
     bool import_unsaved = false;      // an MPC project just opened, with no file of its own: saved by hand (SAVE AS), never in the background
-    void save_project_to(const std::string& path, bool replace = false); // `replace`: over another project there (issue 183)
+    bool save_project_to(const std::string& path, bool replace = false); // false: not queued (no store, or no free name); `replace`: over another project there (issue 183)
     bool autosave(); // background save (shell/autosave.h): false with no card
     void autosave_temp(); // stock_projects: the background save into the stock app's temp project (shell/project_store.h)
     uint32_t temp_serial = 0; // stock_projects: the store's opening this project came from (LoadedProject::serial); 0 none
@@ -808,7 +808,7 @@ public:
     // stock_browser: the preview's level for the stock app's Preview Vol (UiState::preview_volume) heard at full velocity
     // through the kit's volume, as the stock app plays a preview at the file's own level (40 log10 v + 6 dB).
     uint8_t stock_preview_level() const;
-    void save_project();              // to its file, or a new one
+    bool save_project();              // to its file, or a new one; false: not queued
     void new_project(bool kit = false); // every track empty (kit: track 1 an empty kit)
     // Parity phase 10 (shell/project_jobs.cpp): New project asks first (B3 / B1); Load Kit.
     void ask_new_project();                   // the question, with what happens to unsaved changes

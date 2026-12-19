@@ -100,8 +100,8 @@ void Context::send(const Command& command) {
     }
 }
 
-void Context::save_project_to(const std::string& path, bool replace) {
-    if (!store || path.empty()) return;
+bool Context::save_project_to(const std::string& path, bool replace) {
+    if (!store || path.empty()) return false;
     const int new_pad = project_path.empty() ? ui.overview_new : -1; // the Set Overview's empty pad, at its first save
     if (project_path.empty()) ui.overview_new = -1;
     auto name = std::filesystem::path(path).stem().string();
@@ -144,6 +144,7 @@ void Context::save_project_to(const std::string& path, bool replace) {
     project_path = path;
     dirty = false;
     import_unsaved = false;
+    return true;
 }
 
 // Roadmap P3: a sample slot no pad's layer plays, no undo or redo could bring back onto one, no file being made
@@ -165,7 +166,7 @@ unsigned Context::free_unused_samples() {
     return freed;
 }
 
-void Context::save_project() { save_project_to(project_path.empty() && store ? store->free_path("") : project_path); }
+bool Context::save_project() { return save_project_to(project_path.empty() && store ? store->free_path("") : project_path); }
 
 // Background save (shell/autosave.h): into its own file; with none yet, a new one named after the project
 // (an imported project keeps its name), else Project N. False when there is no card to save to.

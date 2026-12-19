@@ -750,7 +750,7 @@ struct Settings {
                 }
             }
             else if (key == "screensaver_art") saver_cover = value != 0;
-            else if (key == "auto_sleep") sleep_after = uint8_t(value);
+            else if (key == "auto_sleep") sleep_after = uint8_t(std::clamp(value, 0, int(screensaver::sleep_after.size()) - 1));
             else if (key == "shelf_order") shelf_order = uint8_t(std::clamp(value, 0, 2));
             else if (key == "screensaver") screensaver = uint8_t(std::clamp(value, 0, int(screensaver::minutes.size()) - 1));
             else if (key == "mirror_size") mirror_size = uint8_t(std::clamp(value, 0, int(ScreenMirror::size_count) - 1)); // 1920 x 1440 and up: 1280 x 960

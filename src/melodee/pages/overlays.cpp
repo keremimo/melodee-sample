@@ -338,8 +338,9 @@ void draw_exit_sheet(Paint& p, const Snapshot& s) {
     h.playing = false; h.recording = false;
     if (!card) h.left.push_back(pill(Icon::Card, "NO CARD", colour::amber));
     else if (lost) h.left.push_back(pill(Icon::Rec, "UNSAVED", colour::amber));
-    else if (s.ui.exit_off && !s.ui.exit_saved) h.left.push_back(pill(Icon::Rec, "SAVING", colour::amber));
-    else if (!s.ui.exit_off && s.dirty) h.left.push_back(pill(Icon::Rec, "UNSAVED", colour::amber)); // as Project says it: OFF and MPC APP save it first
+    else if ((s.ui.exit_off || s.ui.exit_sleep) && !s.ui.exit_saved) h.left.push_back(pill(Icon::Rec, "SAVING", colour::amber));
+    else if (s.ui.exit_save_refused) h.left.push_back(pill(Icon::Rec, "NOT SAVED", colour::amber)); // no free name: going on without the save
+    else if (!s.ui.exit_off && !s.ui.exit_sleep && s.dirty) h.left.push_back(pill(Icon::Rec, "UNSAVED", colour::amber)); // as Project says it: OFF and MPC APP save it first
     else h.left.push_back(pill(Icon::Check, s.project_path.empty() ? "SAVED AS NEW" : "SAVED", colour::play));
     h.right.push_back(label(s.project.name));
     header(p, h);
@@ -352,7 +353,7 @@ void draw_exit_sheet(Paint& p, const Snapshot& s) {
     }
     // the wheel's tile, raised; Push presses its key (SLEEP has none: wheel + Push)
     if (lost) {
-        KeyTile sleep_t = word_sub_tile(Icon::Moon, "SLEEP", "DISCARDS", pick == 1); sleep_t.caret = false;
+        KeyTile sleep_t = word_tile(Icon::Moon, "SLEEP", pick == 1); sleep_t.caret = false; // SLEEP keeps the project in RAM: no DISCARDS
         key_tiles4(p, {word_tile(Icon::Back, "STAY", pick == 0), sleep_t,
                       word_sub_tile(Icon::Power, "POWER", "DISCARDS", pick == 2),
                       word_sub_tile(Icon::Mpc, "MPC APP", "DISCARDS", pick == 3)});

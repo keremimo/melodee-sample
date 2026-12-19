@@ -25,6 +25,7 @@
 #include "melodee/note_fx_screens/screens.h"
 #include "melodee/ui/paint.h"
 #include <spawn.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <algorithm>
@@ -49,12 +50,20 @@ namespace {
 // Service thread only: children spawned for the systemctl asks below, reaped with WNOHANG on later runs,
 // so a child that never exits cannot block the loop (and with it the power button's handling).
 std::vector<pid_t> spawned_children;
+pid_t poweroff_child = 0;        // the running poweroff child, 0 none; its exit status lands in poweroff_exit
+std::atomic<int> poweroff_exit {-1}; // exit status of the last finished poweroff child; -1 none
+pid_t suspend_child = 0;          // the running suspend child, 0 none (killed if no suspend was seen)
+pid_t stock_web_stop_child = 0;  // the running `systemctl stop az0x-webserver` child, 0 none/done
 void reap_children() {
     for (auto it = spawned_children.begin(); it != spawned_children.end();) {
         int status = 0;
-        if (waitpid(*it, &status, WNOHANG) == *it)
+        if (waitpid(*it, &status, WNOHANG) == *it) {
+            const pid_t pid = *it;
             it = spawned_children.erase(it);
-        else
+            if (pid == poweroff_child) { poweroff_child = 0; poweroff_exit.store(WIFEXITED(status) ? WEXITSTATUS(status) : 128, std::memory_order_relaxed); }
+            if (pid == suspend_child) suspend_child = 0;
+            if (pid == stock_web_stop_child) stock_web_stop_child = 0;
+        } else
             ++it;
     }
 }
@@ -62,12 +71,13 @@ void reap_children() {
 // Spawns a detached `sh -c <script>` and returns whether it started. Nothing here waits for the child:
 // sync(), the sysfs writes and systemctl itself may each block (a stuck SD card, a busy sysfs node),
 // and the service thread must stay responsive regardless.
-bool spawn_detached(const char* script) {
+bool spawn_detached(const char* script, pid_t* out = nullptr) {
     char sh[] = "/bin/sh", dash_c[] = "-c";
     char* argv[] = {sh, dash_c, const_cast<char*>(script), nullptr};
     pid_t pid = 0;
     if (posix_spawn(&pid, sh, nullptr, nullptr, argv, environ) != 0) return false;
     spawned_children.push_back(pid);
+    if (out) *out = pid;
     return true;
 }
 
@@ -77,8 +87,13 @@ bool spawn_detached(const char* script) {
 bool request_power_off() {
     if (access("/usr/bin/MPC Sample", F_OK) != 0) return false;
     // The project and settings synced to the card before power off; a child process does
-    // the sync and calls poweroff without blocking the Melodee process.
-    return spawn_detached("sync; exec /bin/systemctl --no-block poweroff");
+    // the sync and calls poweroff without blocking the Melodee process. A started child is not a
+    // completed poweroff: its exit status is observed in reap_children() and a failure sets
+    // power_off_failed (the stock app's fallback), as a blocking call did before.
+    pid_t pid = 0;
+    if (!spawn_detached("sync; exec /bin/systemctl --no-block poweroff", &pid)) return false;
+    poweroff_child = pid;
+    return true;
 }
 
 // Service thread: asks logind to suspend the MPC (mem). Only on the MPC itself (its stock binary is there),
@@ -90,9 +105,13 @@ bool request_power_off() {
 // clears the sleep state on resume (which also puts the USB port back to a host if it was one).
 bool request_suspend() {
     if (access("/usr/bin/MPC Sample", F_OK) != 0) return false;
-    return spawn_detached("sync; find /sys/devices/platform/fdd40000.i2c -path '*/power/wakeup' -exec sh -c 'echo enabled > \"$1\"' _ {} + 2>/dev/null; "
-                           "for m in /sys/kernel/debug/usb/*/mode; do [ \"$(cat \"$m\" 2>/dev/null)\" = host ] && echo device > \"$m\" 2>/dev/null; done; "
-                           "echo 2 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null; exec /bin/systemctl --no-block suspend");
+    pid_t pid = 0;
+    if (!spawn_detached("sync; find /sys/devices/platform/fdd40000.i2c -path '*/power/wakeup' -exec sh -c 'echo enabled > \"$1\"' _ {} + 2>/dev/null; "
+                        "for m in /sys/kernel/debug/usb/*/mode; do [ \"$(cat \"$m\" 2>/dev/null)\" = host ] && echo device > \"$m\" 2>/dev/null; done; "
+                        "echo 2 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null; exec /bin/systemctl --no-block suspend", &pid))
+        return false;
+    suspend_child = pid;
+    return true;
 }
 
 // Service thread: the USB port was a host when the MPC suspended; put it back, with the bus awake again
@@ -105,7 +124,8 @@ void restore_usb_host() {
 // Only on the MPC. The base's restore-stock.sh starts it again whenever Melodee stops, a crash too.
 void stop_stock_web_server() {
     if (access("/usr/bin/MPC Sample", F_OK) != 0) return;
-    spawn_detached("/bin/systemctl stop az0x-webserver.service");
+    pid_t pid = 0;
+    if (spawn_detached("/bin/systemctl stop az0x-webserver.service", &pid)) stock_web_stop_child = pid;
 }
 } // namespace
 
@@ -854,12 +874,16 @@ void MelodeeApp::follow_usb_host(uint32_t now) {
 
 void MelodeeApp::service(Hardware& hardware) {
     // The MPC was suspended between two service() calls, if the boot clock (which counts suspend time) ran ahead of
-    // the monotonic one (which does not increase during suspend) by more than the loop took: clear the sleep state,
-    // let SLEEP be asked again, and have the MIDI thread close the Exit sheet and redraw the surfaces.
+    // the monotonic one (which does not increase during suspend) at all: clear the sleep state, let SLEEP be asked
+    // again, and have the MIDI thread close the Exit sheet and redraw the surfaces. The drift only grows while
+    // suspended, so even a short sleep is caught (500 ms guards clock read jitter, not the loop's length).
     reap_children();
+    if (const int pe = poweroff_exit.exchange(-1, std::memory_order_relaxed); pe > 0) // the child failed: the stock app's fallback
+        power_off_failed.store(true);
     const uint32_t now = now_ms();
     const uint32_t boot = boot_ms();
-    if (service_prev_at && boot - service_prev_boot > now - service_prev_at + 3000) {
+    if (service_prev_at && boot - service_prev_boot > now - service_prev_at + 500) {
+        if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; } // a leftover ask must not suspend later
         sleep_asked = false;
         suspend_at = now; // the wake press lands within 2 s of this: swallowed, so the Exit sheet does not reopen
         touched.store(now, std::memory_order_relaxed); // waking counts as activity: the screensaver timeout cleared -> no auto-sleep right away
@@ -915,12 +939,19 @@ void MelodeeApp::service(Hardware& hardware) {
         suspend_at = now_ms();
         usb_host_saved = shell.context().usb_port().host() ? 1 : 0; // the suspend child puts the port back to a device
         if (!request_suspend()) { // not the MPC, or the ask could not be started: re-arm, so SLEEP can be picked again
+            if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); usb_host_saved = -1; }
             shell.resumed();
             sleep_asked = false;
         } // the press that wakes is swallowed below, by suspend_at
     }
-    // The ask runs in a child: if no suspend was seen within 30 s of it, re-arm SLEEP.
+    // The ask runs in a child: if no suspend was seen within 30 s of it, the child is killed and any queued
+    // systemd job cancelled, so it cannot suspend while the user is working again; SLEEP re-arms and the USB
+    // role the child changed is restored.
     if (sleep_asked && now_ms() - suspend_at > 30000) {
+        if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; }
+        spawn_detached("/bin/systemctl cancel suspend 2>/dev/null");
+        if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); }
+        usb_host_saved = -1;
         shell.resumed();
         sleep_asked = false;
     }
@@ -931,7 +962,7 @@ void MelodeeApp::service(Hardware& hardware) {
     else if (presses > power_presses) {
         power_presses = presses;
         touched.store(now_ms(), std::memory_order_relaxed); // any power press is activity: the screensaver goes
-        if (now_ms() - suspend_at > 2000) shell.power_pressed(hardware.power.asks() && hardware.power.asking());
+        if (!suspend_at || now_ms() - suspend_at > 2000) shell.power_pressed(hardware.power.asks() && hardware.power.asking()); // not the wake press; suspend_at 0 = never asked
     }
     // The sheet let go without POWER OFF while the device still asks: no, it stays on.
     const bool sheet = shell.exit_shown();
@@ -1165,7 +1196,11 @@ bool MelodeeApp::update_ready() {
 void MelodeeApp::web_service(Hardware& hardware) {
     const uint32_t now = now_ms();
     if (!web_running && (!web_tried_at || now - web_tried_at >= 10000)) {
-        if (!web_tried_at) stop_stock_web_server();
+        if (!web_tried_at) { // first pass: stop the stock listener, and only bind once it has finished
+            stop_stock_web_server();
+            web_tried_at = now ? now : 1;
+        }
+        if (stock_web_stop_child) return; // the stock listener may still hold port 80: try again in 10 s
         web_tried_at = now ? now : 1;
         std::string error;
         web_running = web.start(error);

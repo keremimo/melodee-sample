@@ -59,6 +59,7 @@ public:
         ++context_.heavy_serial;
         context_.now = now_ms;
         last_input_ = now_ms;
+        activity_stamp.store(now_ms, std::memory_order_relaxed);
         return job(context_);
     }
     // MIDI thread: `job` reads the shell under its lock and changes nothing, counted as no input (a device's own
@@ -100,7 +101,7 @@ public:
     // MIDI thread: the USB audio devices on the port, from the service thread.
     void usb_cards(const std::vector<std::string>& names, uint32_t now_ms);
     unsigned screen() const { return screen_wanted.load(std::memory_order_relaxed); } // brightness %, 0: leave it
-    unsigned sleep_after() const { return sleep_wanted.load(std::memory_order_relaxed); } // Settings' Auto sleep choice + 1, 0 Off
+    unsigned sleep_after() const { return sleep_wanted.load(std::memory_order_relaxed); } // Settings' Auto sleep choice, 0 Off
     // Any thread: Settings' sample rate and buffer (periods): the card's from start_settings(), else the default.
     unsigned audio_rate() const { return audio_wanted.load(std::memory_order_relaxed) & 0xfffff; }
     unsigned audio_periods() const { return audio_wanted.load(std::memory_order_relaxed) >> 20; }
@@ -132,9 +133,16 @@ public:
     bool sleeping() const { return sleep.load(std::memory_order_relaxed); }
     // Service thread: the MPC woke from sleep (the boot clock ran ahead of the monotonic one). The sleep
     // request is cleared, so SLEEP can be activated again; MIDI thread acts on resume_ask in lights().
-    void resumed() { sleep.store(false, std::memory_order_relaxed); resume_ask.fetch_add(1, std::memory_order_relaxed); }
+    void resumed() { // under the shell's lock: lights() holds it and may re-set sleep before seeing resume_ask
+        std::lock_guard<std::mutex> guard(lock);
+        sleep.store(false, std::memory_order_relaxed);
+        resume_ask.fetch_add(1, std::memory_order_relaxed);
+    }
     // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it).
-    void ask_sleep() { sleep_ask.store(true, std::memory_order_relaxed); }
+    void ask_sleep() { // with the activity stamp then, so lights() can tell a request made before the last input
+        sleep_ask_stamp.store(activity_stamp.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        sleep_ask.store(true, std::memory_order_release); // the stamp first: lights() reads both under the acquire
+    }
     // Any thread: page, track, the last pad's sample slot and its frames, for `status`.
     std::string summary() const;
 
@@ -232,7 +240,7 @@ private:
     void main_volume_to(uint8_t value, uint32_t now); // the main volume control: heard, and kept in the settings
     void main_volume_from_settings();                 // the settings just read: their volume, unless a control spoke
     std::atomic<unsigned> screen_wanted {0}; // 0 until the settings say; then 20..100 %
-    std::atomic<unsigned> sleep_wanted {0}; // 0 until the settings say; then sleep_after + 1
+    std::atomic<unsigned> sleep_wanted {0}; // 0 until the settings say; then 0 Off, else the Auto sleep choice's index + 1, as the service maps it
     std::atomic<uint32_t> audio_wanted {44100u | 3u << 20}; // rate | periods << 20
     uint32_t screen_lead_us = 0; // set_screen_lead()
     std::atomic<uint32_t> mirror_wanted {3u << 1}; // on | size << 1 | 60 fps << 4: off, 1280 x 960, 30 fps
@@ -259,6 +267,8 @@ private:
     // Service thread: the MPC woke from sleep (a long gap in the service loop). MIDI thread acts on it in
     // lights(): the Exit sheet's sleep state is cleared, the surfaces redraw.
     std::atomic<uint8_t> resume_ask {0};
+    std::atomic<uint32_t> activity_stamp {0};   // last_input_, atomically: ask_sleep() tags its request with it
+    std::atomic<uint32_t> sleep_ask_stamp {0};  // the activity stamp when ask_sleep() fired
     // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it). MIDI
     // thread acts on it in lights(): save, then suspend, as the Exit sheet's SLEEP.
     std::atomic<bool> sleep_ask {false};

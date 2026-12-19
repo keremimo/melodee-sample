@@ -136,6 +136,7 @@ void Shell::midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t no
     ++context_.heavy_serial;
     context_.now = now;
     if (packet.size && packet.bytes[0] < 0xF8) last_input_ = now; // notes and controllers, not the clock: the background save waits
+    if (packet.size && packet.bytes[0] < 0xF8) activity_stamp.store(now, std::memory_order_relaxed); // MIDI is activity too: it cancels a pending auto-sleep
     HitStamp stamp(context_, packet.timestamp_ns);
     midi_io.receive(context_, port, packet);
 }
@@ -186,6 +187,7 @@ void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now; // a hand on the controls: the background save waits (shell/autosave.h)
+    activity_stamp.store(now, std::memory_order_relaxed);
     HitStamp stamp(context_, event.timestamp_ns);
     const auto& input = event.input;
     { // the crash report's last presses (melodee/crash_log.h), with the page and track they were made on
@@ -338,6 +340,7 @@ void Shell::console_turn(unsigned n, bool shift, int steps, bool fine, uint32_t 
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now;
+    activity_stamp.store(now, std::memory_order_relaxed);
     if (n > 3 || !steps || ui_.loading || ui_.update.phase != 0 || card_owns_controls(ui_)) return;
     if (ui_.menu || ui_.history || ui_.options != UiState::Options::None || ui_.ask != UiState::Ask::None) return; // a sheet over the cards: they wait
     if (n == 3) { // the fader's job here (shell/fader_job.h), as fader_move() applies it, its position let go
@@ -597,7 +600,7 @@ void Shell::press(Button b, bool pressed) {
         const uint8_t pick = ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
         if (b == Button::WheelPush && !ui.exit_off && !ui.exit_sleep && pick != 1)
             b = pick == 3 ? Button::TopRight : pick == 2 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_asked = false; leave_after_save = -1; off_after_save = sleep_after_save = false; }
+        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_save_refused = ui.exit_asked = false; leave_after_save = -1; off_after_save = sleep_after_save = false; sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
         const bool want_sleep = b == Button::WheelPush && pick == 1;
         if ((b == Button::TopMiddle || b == Button::TopRight || want_sleep) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
@@ -608,7 +611,10 @@ void Shell::press(Button b, bool pressed) {
             // never saved here, it stays as it was last saved.
             ProjectStore::View v;
             if (store_) store_->view(v);
-            if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) { leave_after_save = int(store_->saves()) + 1; context_.save_project(); }
+            if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) {
+                if (context_.save_project()) leave_after_save = int(store_->saves()) + 1; // accepted: wait for it
+                else { ui.exit_saved = ui.exit_save_refused = true; off_saved_at = context_.now; } // rejected (no free name): do not wait for a save
+            }
             else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) { leave_after_save = int(store_->saves()) + 1; context_.autosave_temp(); } // the stock app's temp project, as it leaves it
             else if (off_after_save || sleep_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off / sleep
             else leave.store(true);
