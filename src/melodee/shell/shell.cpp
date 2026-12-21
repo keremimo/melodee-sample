@@ -350,6 +350,7 @@ bool Shell::console_knob_turn(unsigned n, int steps, bool fine, uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now;
+    activity_stamp.store(now, std::memory_order_relaxed); // as console_turn: a console knob cancels a pending auto-sleep
     if (!steps || ui_.loading || ui_.update.phase != 0 || card_owns_controls(ui_)) return true;
     if (ui_.menu || ui_.history || ui_.options != UiState::Options::None || ui_.ask != UiState::Ask::None) return true; // a sheet over it
     const auto& b = play.knobs[n];
@@ -628,7 +629,7 @@ void Shell::press(Button b, bool pressed) {
         if (b == Button::WheelPush && !ui.exit_off && !ui.exit_sleep && pick != 1)
             b = pick == 3 ? Button::TopRight : pick == 2 ? Button::TopMiddle : Button::TopLeft;
         if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_save_refused = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
-        const bool want_sleep = b == Button::WheelPush && pick == 1;
+        const bool want_sleep = b == Button::WheelPush && pick == 1 && !ui.exit_sleep; // once chosen, Push does not ask it again (as POWER OFF)
         if ((b == Button::TopMiddle || b == Button::TopRight || want_sleep) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
             sleep_after_save = ui.exit_sleep = want_sleep;

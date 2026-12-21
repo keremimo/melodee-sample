@@ -146,9 +146,15 @@ public:
         sleep.store(false, std::memory_order_relaxed);
         resume_ask.fetch_add(1, std::memory_order_relaxed);
     }
-    // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it).
-    void ask_sleep() { // with the activity stamp then, so lights() can tell a request made before the last input
-        sleep_ask_stamp.store(activity_stamp.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it). The request
+    // carries the activity stamp of the saver observation it came from, so input after that observation - which
+    // resets the saver - invalidates the request in lights() instead of passing its freshness check.
+    uint32_t activity() const { return activity_stamp.load(std::memory_order_relaxed); }
+    // Any thread: input the shell's own paths do not see (the app's power key, a gamepad, the Move) counts as
+    // activity too, so it cancels a pending auto-sleep ask exactly as a control on the MPC does.
+    void note_activity(uint32_t now) { activity_stamp.store(now, std::memory_order_relaxed); }
+    void ask_sleep(uint32_t stamp) {
+        sleep_ask_stamp.store(stamp, std::memory_order_relaxed);
         sleep_ask.store(true, std::memory_order_release); // the stamp first: lights() reads both under the acquire
     }
     // Any thread: page, track, the last pad's sample slot and its frames, for `status`.
@@ -278,8 +284,8 @@ private:
     // Service thread: the MPC woke from sleep (a long gap in the service loop). MIDI thread acts on it in
     // lights(): the Exit sheet's sleep state is cleared, the surfaces redraw.
     std::atomic<uint8_t> resume_ask {0};
-    std::atomic<uint32_t> activity_stamp {0};   // last_input_, atomically: ask_sleep() tags its request with it
-    std::atomic<uint32_t> sleep_ask_stamp {0};  // the activity stamp when ask_sleep() fired
+    std::atomic<uint32_t> activity_stamp {0};   // last_input_, atomically: every input path stores it
+    std::atomic<uint32_t> sleep_ask_stamp {0};  // the activity stamp of the saver observation the sleep request came from
     // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it). MIDI
     // thread acts on it in lights(): save, then suspend, as the Exit sheet's SLEEP.
     std::atomic<bool> sleep_ask {false};

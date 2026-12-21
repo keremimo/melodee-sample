@@ -545,6 +545,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             else { ui_.exit_saved = ui_.exit_save_refused = true; off_saved_at = now; } // none asked (no free name): do not wait for a save
         }
         else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp());
+        else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out); // a save already running: wait for it, as the sheet's own SLEEP does
         else { ui_.exit_saved = true; off_saved_at = now; }
       }
     }

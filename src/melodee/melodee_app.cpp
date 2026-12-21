@@ -299,6 +299,7 @@ void MelodeeApp::gamepad(const GamepadEvent& event) {
     if (session().prompting.load() && event.kind == GamepadEvent::Kind::Key) return;
     if (event.kind == GamepadEvent::Kind::Key && event.down) boot_skip.store(true, std::memory_order_relaxed);
     touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
+    shell.note_activity(now_ms()); // ... and cancels a pending auto-sleep, as an MPC control does
     console.gamepad(event, now_ms());
 }
 
@@ -309,6 +310,7 @@ void MelodeeApp::move_input(const MoveInput& event) {
     if (session().prompting.load() && (press || event.kind == MoveInput::Kind::Button)) return;
     if (press) boot_skip.store(true, std::memory_order_relaxed);
     touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
+    shell.note_activity(now_ms()); // ... and cancels a pending auto-sleep, as an MPC control does
     move_layer.input(event, now_ms());
 }
 
@@ -939,7 +941,7 @@ void MelodeeApp::service(Hardware& hardware) {
         sleep_asked = false;
         suspend_at = now; // the wake press lands within 2 s of this: swallowed, so the Exit sheet does not reopen
         touched.store(now, std::memory_order_relaxed); // waking counts as activity: the screensaver timeout cleared -> no auto-sleep right away
-        saver_since = 0; // ... and a saver that was already showing before the sleep does not count either
+        saver_since = 0; saver_stamp = 0; // ... and a saver that was already showing before the sleep does not count either
         shell.resumed();
         if (usb_host_saved == 1) { // the USB port was a host before the sleep: back to host, bus awake
             restore_usb_host();
@@ -953,11 +955,11 @@ void MelodeeApp::service(Hardware& hardware) {
     // time with the saver, or N minutes after it - the MPC suspends. Controls and MIDI both reset the saver, so
     // they keep the MPC awake.
     const bool shows = saver_shows.load(std::memory_order_relaxed);
-    if (shows && !saver_since) saver_since = now;
-    if (!shows) saver_since = 0;
+    if (shows && !saver_since) { saver_since = now; saver_stamp = shell.activity(); } // the stamp the sleep request will carry
+    if (!shows) { saver_since = 0; saver_stamp = 0; }
     const unsigned sleep_choice = shell.sleep_after(); // 0 Off, else index into screensaver::sleep_after + 1
     const uint32_t delay_ms = sleep_choice ? uint32_t(melodee::screensaver::sleep_after[(sleep_choice - 1) % melodee::screensaver::sleep_after.size()]) * 60000u : 0xFFFFFFFFu;
-    if (saver_since && !sleep_asked && now - saver_since > delay_ms) { saver_since = 0; shell.ask_sleep(); }
+    if (saver_since && !sleep_asked && now - saver_since > delay_ms) { saver_since = 0; shell.ask_sleep(saver_stamp); }
 
     keep_rest_off();
     note_dropout();
@@ -997,25 +999,33 @@ void MelodeeApp::service(Hardware& hardware) {
             sleep_asked = false;
         } // the press that wakes is swallowed below, by suspend_at
     }
-    // The ask runs in a child: if no suspend was seen within 30 s of it, the child is killed and any queued
-    // systemd job cancelled, so it cannot suspend while the user is working again; SLEEP re-arms and the USB
-    // role the child changed is restored.
-    if (sleep_asked && now_ms() - suspend_at > 30000) {
+    // The ask runs in a child: if no suspend was seen within 30 s of it, or the sheet's STAY withdrew the request
+    // after the child was already spawned, the child is killed and any queued systemd job cancelled, so it cannot
+    // suspend while the user is working again; SLEEP re-arms and the USB role the child changed is restored.
+    if (sleep_asked && (!shell.sleeping() || now_ms() - suspend_at > 30000)) {
+        const bool withdrawn = !shell.sleeping(); // STAY: the sheet already cleared its own state, no resume to report
         if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; }
-        spawn_detached("/bin/systemctl cancel suspend 2>/dev/null");
+        // Cancel the queued suspend by its numeric job ID - systemctl cancel takes IDs, not unit names - looked up
+        // in list-jobs, so the job cannot suspend the MPC later while the user is working again.
+        spawn_detached("/bin/systemctl list-jobs --no-legend --no-pager 2>/dev/null | while read -r j u rest; do [ \"$u\" = suspend.target ] && /bin/systemctl cancel \"$j\" 2>/dev/null; done");
         if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); }
         usb_host_saved = -1;
-        shell.resumed();
+        if (!withdrawn) shell.resumed();
         sleep_asked = false;
     }
     // A short press of Power opens the Exit sheet - not the one that woke the MPC from sleep (within 2 s of
-    // suspend_at). Counted on the press edge, so a lost release event cannot leave the button dead.
+    // suspend_at), and not one while a suspend is still pending. Counted on the press edge, so a lost release
+    // event cannot leave the button dead.
     const uint64_t presses = hardware.power.presses();
     if (!power_known) { power_presses = presses; power_known = true; }
     else if (presses > power_presses) {
         power_presses = presses;
         touched.store(now_ms(), std::memory_order_relaxed); // any power press is activity: the screensaver goes
-        if (!suspend_at || now_ms() - suspend_at > 2000) shell.power_pressed(hardware.power.asks() && hardware.power.asking()); // not the wake press; suspend_at 0 = never asked
+        shell.note_activity(now_ms()); // ... and invalidates a pending auto-sleep ask, so it cannot fire under the sheet
+        // A press while a suspend is pending is absorbed here (counted above, never sent to the shell): it must not
+        // open the Exit sheet when the 30 s timeout re-arms. suspend_at 0 = never asked.
+        if (!sleep_asked && (!suspend_at || now_ms() - suspend_at > 2000))
+            shell.power_pressed(hardware.power.asks() && hardware.power.asking());
     }
     // The sheet let go without POWER OFF while the device still asks: no, it stays on.
     const bool sheet = shell.exit_shown();
@@ -1342,7 +1352,10 @@ void MelodeeApp::web_service(Hardware& hardware) {
             stop_stock_web_server();
             web_tried_at = now ? now : 1;
         }
-        if (stock_web_stop_child) return; // the stock listener may still hold port 80: try again in 10 s
+        if (stock_web_stop_child) { // the stock listener may still hold port 80: try again in 10 s, but not forever
+            if (now - web_tried_at > 30000) { kill(stock_web_stop_child, SIGKILL); stock_web_stop_child = 0; } // a hung stop: bind anyway
+            else return;
+        }
         web_tried_at = now ? now : 1;
         std::string error;
         web_running = web.start(error);

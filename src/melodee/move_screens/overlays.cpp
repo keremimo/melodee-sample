@@ -296,8 +296,10 @@ void exit_sheet(Screen& s, const Snapshot& snap) {
     const bool card = !snap.projects.root.empty();
     const bool lost = card && (!snap.ui.settings.autosave || snap.ui.exit_unsaved) && snap.dirty; // or its save refused (task 8F)
     rail(s, "PWR", {}, card ? (lost || snap.dirty ? "EDIT" : "SAVD") : "CARD");
-    const std::string state = !card ? "No card" : lost ? "Unsaved: leaving discards it" : snap.ui.exit_off && !snap.ui.exit_saved ? "Saving"
-                            : !snap.ui.exit_off && snap.dirty ? "Unsaved: saved first" : "Saved";
+    const std::string state = !card ? "No card" : lost ? "Unsaved: leaving discards it"
+                            : (snap.ui.exit_off || snap.ui.exit_sleep) && !snap.ui.exit_saved ? "Saving"
+                            : snap.ui.exit_save_refused ? "Not saved"
+                            : !(snap.ui.exit_off || snap.ui.exit_sleep) && snap.dirty ? "Unsaved: saved first" : "Saved";
     title(s, snap.ui.exit_asked ? std::string("Shut down?") : std::string(snap.project.name[0] ? snap.project.name : "New project"));
     s.name(body_x + 1, 11, body_w - 1, state);
     if (snap.ui.exit_off || snap.ui.exit_sleep) {

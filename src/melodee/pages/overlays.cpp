@@ -327,7 +327,7 @@ void draw_exit_sheet(Paint& p, const Snapshot& s) {
     // presses that key.
     const unsigned pick = s.ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
     SoftKeys keys {{"STAY", "POWER OFF", "MPC APP"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
-    keys.bright = uint8_t(1u << (s.ui.exit_off || pick == 2 ? 1 : pick == 3 ? 2 : 0)); // SLEEP has no key
+    keys.bright = uint8_t(s.ui.exit_sleep || pick == 1 ? 0 : 1u << (s.ui.exit_off || pick == 2 ? 1 : pick == 3 ? 2 : 0)); // SLEEP has no key: none lit while it is under way or highlighted
     keys.glyphs = {Icon::None, Icon::Power, Icon::Mpc};
     soft_keys(p, keys);
 
