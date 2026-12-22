@@ -12,7 +12,11 @@
 // Shift + K3 ZOOM: the view's width, 16 steps of Q until set (shell/roll.h roll_view_steps).
 // The cursor's tick is a quarter of Q or a note's start between (the wheel
 // stops on each; turned fast it crosses empty ones, halting on notes); a pad
-// writes there. The rows reach from the lowest note to
+// writes there. While the pattern can grow, the wheel walks on past its last
+// stop into the spare steps (shell/spare_bar.h), where a pad's note grows the
+// pattern; the end stays marked by a line in the track's colour, thickened
+// while the caret is past it, and a block at the overview strip's right end.
+// The rows reach from the lowest note to
 // the highest, down to 4 px each (shell/roll.h roll_fit); thinner rows keep
 // the notes as plain bars and the note in focus shows its accent, Motion lock,
 // condition and mute as header icons. On a keygroup's or a synth's track the
@@ -294,6 +298,11 @@ void draw(Paint& p, const Snapshot& s) {
         if (above[k]) p.circle(cx, top + 2, 1.8f, colour::mid);
         if (below[k]) p.circle(cx, top + height - 2.5f, 1.8f, colour::mid);
     }
+    // The pattern's end, in the track's colour while it is in view, thickened when the caret is past it in the spare steps
+    if (pattern.length >= from && pattern.length <= to) {
+        const bool past = ui.roll_spare >= 0;
+        p.fill(x_of(pattern.length), top - 3, past ? 3 : 2, height + 3, c.withAlpha(past ? 1.0f : 0.8f));
+    }
     if (s.playing && pattern.length) {
         uint32_t at = uint32_t(s.position % pattern.length);
         if (at >= from && at < to) p.fill(x_of(at), top - 3, 1, height + 3, colour::text);
@@ -309,6 +318,8 @@ void draw(Paint& p, const Snapshot& s) {
     float steps = float(pattern.steps());
     float shown = std::min<float>(float(first), steps); // the overview bar stays on the pattern itself
     p.fill(gut + tw * shown / steps, by, tw * std::min<float>(columns, steps - shown) / steps, 2, colour::mid.withAlpha(0.7f), 1);
+    if (ui.roll_spare >= 0) // the caret past the end: the strip's right end marks where the pattern stops
+        p.fill(gut + tw - 3, by - 1, 3, 4, c);
     if (!fit.all) { // past the rows' floor: where the rows sit in pitch
         float place = std::clamp((top_key - 12) / 115.0f, 0.0f, 1.0f);
         p.fill(zone::width - 3, top, 2, height, colour::line, 1);
@@ -383,8 +394,31 @@ void wheel(Context& c, int delta) {
     if (roll_selection_wheel(c, delta)) return; // Shift: marks notes; marked, the wheel moves them (Shift: their pitch)
     if (seq_following(c)) return;               // Settings > SEQ > Follow has the cursor while it plays
     if (c.ui.roll_spare >= 0) { roll_spare_wheel(c, delta); return; } // the caret past the end: steps of Q within the spare room
-    if (c.ui.roll_wheel_steps) { roll_walk(c.pattern(), c.ui, delta, roll_lane(c.track())); return; } // Shift + B2: steps of Q only, no jumping to notes
-    roll_step(c.pattern(), c.ui, delta, roll_lane(c.track()), roll_wheel_gain(c, delta)); // fast: over empty stops
+    if (c.ui.roll_wheel_steps) { // Shift + B2: steps of Q only, no jumping to notes; stalled at the end, on into the spare
+        const uint32_t at = roll_tick(c.pattern(), c.ui, roll_lane(c.track()));
+        roll_walk(c.pattern(), c.ui, delta, roll_lane(c.track()));
+        const unsigned spare = spare_end(c.project, c.pattern(), c.track().pattern);
+        if (delta > 0 && spare > c.pattern().steps() && roll_tick(c.pattern(), c.ui, roll_lane(c.track())) == at) { // the walk stalled at the last step
+            roll_put_caret(c.pattern(), c.ui, c.pattern().steps() * c.pattern().q(), spare);
+            roll_follow(c.pattern(), c.ui, roll_lane(c.track()), spare);
+            roll_select(c.pattern(), c.ui, roll_lane(c.track()));
+        }
+        return;
+    }
+    const int lane = roll_lane(c.track());
+    const unsigned spare = spare_end(c.project, c.pattern(), c.track().pattern);
+    if (delta > 0 && spare > c.pattern().steps()) { // the pattern can grow: the wheel walks on past its end into the spare steps
+        const uint32_t at = roll_tick(c.pattern(), c.ui, lane);
+        const int key = c.ui.roll_key;
+        roll_step(c.pattern(), c.ui, delta, lane, roll_wheel_gain(c, delta)); // fast: over empty stops
+        if (roll_tick(c.pattern(), c.ui, lane) == at && int(c.ui.roll_key) == key) { // the walk stalled at the end: on into the spare
+            roll_put_caret(c.pattern(), c.ui, c.pattern().steps() * c.pattern().q(), spare);
+            roll_follow(c.pattern(), c.ui, lane, spare);
+            roll_select(c.pattern(), c.ui, lane);
+        }
+        return;
+    }
+    roll_step(c.pattern(), c.ui, delta, lane, roll_wheel_gain(c, delta)); // fast: over empty stops
 }
 
 void do_row(Context& c) {
