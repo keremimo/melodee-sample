@@ -312,10 +312,11 @@ def write_schwung_font(table, folder):
 def prepare(root):
     prepare_clap(root)
     prepare_stems(root)
-    prepare_notes(root)
-    prepare_iphone(root)
+    # QuickJS and Schwung first: notes can fail on a missing ONNX model.
     prepare_quickjs(root)
     prepare_schwung(root)
+    prepare_notes(root)
+    prepare_iphone(root)
     folder = Path(root) / "build/deps/rubik"
     folder.mkdir(parents=True, exist_ok=True)
     for name, (remote, digest) in FILES.items():
