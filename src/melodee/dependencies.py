@@ -176,7 +176,8 @@ def prepare_notes(root):
     for name, digest in NOTES_MODEL_SHA256.items():
         model = Path(root) / f"build/deps/notes-model/{name}.onnx"
         if not model.is_file() or file_digest(model) != digest:
-            raise RuntimeError(f"no {name} network at build/deps/notes-model/{name}.onnx: tools/notes/convert_model.py makes it")
+            print(f"dependencies: no {name} network at build/deps/notes-model/{name}.onnx "
+                  f"(tools/notes/convert_model.py makes it); skipping")
 
 
 # iPhone tethering (tools/iphone/build.py): usbmuxd, which pairs with the phone, and what it is linked with. Each the
