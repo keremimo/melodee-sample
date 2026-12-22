@@ -186,7 +186,7 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
 
 void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
-    if (ui_.exit_open && exit_auto_) { // the auto-sleep sheet, opened under the screensaver where a hand cannot see it: the first control closes it, as STAY does
+    if (ui_.exit_open && exit_auto_ && !event.syncing) { // the auto-sleep sheet, opened under the screensaver where a hand cannot see it: the first control closes it, as STAY does (a syncing position reply is not a control)
         ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
         leave_after_save = -1;
         off_after_save = sleep_after_save = false;
@@ -202,7 +202,7 @@ void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now; // a hand on the controls: the background save waits (shell/autosave.h)
-    activity_stamp.store(now, std::memory_order_relaxed);
+    if (!event.syncing) activity_stamp.store(now, std::memory_order_relaxed); // a position reply is not activity: MelodeeApp::surface skips touched for it too
     HitStamp stamp(context_, event.timestamp_ns);
     const auto& input = event.input;
     { // the crash report's last presses (melodee/crash_log.h), with the page and track they were made on

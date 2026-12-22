@@ -177,7 +177,7 @@ private:
     uint32_t service_prev_boot = 0;           // service thread: the previous run's boot_ms() (advances while suspended)
     uint32_t saver_since = 0;                 // service thread: when the screensaver began showing (auto-sleep), 0 while it does not
     uint32_t saver_stamp = 0;                 // service thread: the activity stamp when the saver was seen (the sleep request carries it)
-    std::atomic<uint32_t> saver_activity_stamp {0}; // screen thread: the activity stamp when saver_shows was computed (published with the flag)
+    std::atomic<uint32_t> saver_activity_stamp {0}; // screen thread: the saver observation's activity stamp, published as it comes on (with the flag)
     int8_t usb_host_saved = -1;               // service thread: the USB port was a host (1) when the MPC suspended; -1 not saved
     melodee::CardNote card_note = melodee::CardNote::None; // service thread: why the last lend did not start
     uint64_t card_returns = 0;

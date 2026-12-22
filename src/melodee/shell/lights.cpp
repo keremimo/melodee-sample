@@ -395,7 +395,13 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (sleep_after_save && !active_since_save) sleep.store(true); // the MPC suspends
         else if (off_after_save) power_off.store(true);
         else if (!sleep_after_save) leave.store(true); // MPC APP, the save refused: away all the same, as its tile warns
-        // auto-sleep with input since the ask: stay awake, the sheet closes on the next input
+        else { // auto-sleep cancelled by input since the ask: close the sheet as STAY does, so no suspend or save wait is left pending
+            ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
+            leave_after_save = -1;
+            off_after_save = sleep_after_save = false;
+            exit_auto_ = false;
+            sleep.store(false, std::memory_order_relaxed); // withdraw a suspend the recheck already asked, if any
+        }
     }
     context_.note_key_tick(); // SCALE (MIDI FX) on the project's key
     keep_note_fx_view(*project_, ui_); // what is open on Stage's MIDI FX goes with its page or its effect

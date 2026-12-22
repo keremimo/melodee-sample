@@ -129,11 +129,13 @@ bool request_suspend() {
     if (suspend_cancel_child) return false; // it must not cancel this new job
     if (usb_restore_child) return false; // it must not overwrite this suspend's config
     pid_t pid = 0;
-    // systemctl runs in the child's foreground, so the ask stays tracked until the suspend or a failure. The
-    // wakeup enable is the working build's again: the first file of each find batch, not all of them.
+    // systemctl runs in the child's foreground - exec replaces the shell, so the tracked PID is systemctl itself
+    // and a withdrawal's kill leaves no orphaned systemctl to submit a suspend after the cancellation - so the
+    // ask stays tracked until the suspend or a failure. The wakeup enable is the working build's again: the
+    // first file of each find batch, not all of them.
     if (!spawn_detached("sync; find /sys/devices/platform/fdd40000.i2c -path '*/power/wakeup' -exec sh -c 'echo enabled > \"$1\"' _ {} + 2>/dev/null; "
                         "for m in /sys/kernel/debug/usb/*/mode; do [ \"$(cat \"$m\" 2>/dev/null)\" = host ] && echo device > \"$m\" 2>/dev/null; done; "
-                        "echo 2 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null; /bin/systemctl suspend", &pid)) {
+                        "echo 2 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null; exec /bin/systemctl suspend", &pid)) {
         return false;
     }
     suspend_child = pid;
@@ -778,9 +780,12 @@ MelodeeApp::Shows MelodeeApp::prepare_screen(uint32_t now) {
                           render == Bounce::State::Cued || render == Bounce::State::Running || render == Bounce::State::Tail;
         const uint32_t activity_at = touched.load(std::memory_order_relaxed); // before the saver decision reads it
         const bool shows = saver.shows(frame->ui.settings.screensaver, now, activity_at, busy);
-        saver_activity_stamp.store(activity_at, std::memory_order_relaxed); // published with the flag: the service thread's sleep request carries this stamp
+        // The stamp goes out only as the saver comes on and stays while it shows: the service thread's sleep
+        // request carries the observation's own stamp, so input after it still fails the freshness check.
+        if (shows && !saver_shows.load(std::memory_order_relaxed))
+            saver_activity_stamp.store(activity_at, std::memory_order_relaxed);
         saver_shows.store(shows, std::memory_order_release); // the service thread times the auto-sleep from it; release: the stamp above is seen with the flag
-        if (shows && !frame->ui.settings.sleep_after) { // Auto sleep on: no saver visual, the MPC sleeps instead
+        if (shows && !frame->ui.settings.sleep_after) { // Auto sleep off: the saver shows; on: no saver visual, the MPC sleeps instead
             ui::use_palette(frame->ui.settings.palette);
             // Screensaver art on Cover: the selected track's cover, found from its first sample or instrument.
             saver_cover.clear();
@@ -982,7 +987,9 @@ void MelodeeApp::service(Hardware& hardware) {
         cancel_suspend_job(); // the child may have submitted the job before being killed; it must not fire now
         sleep_asked = false;
         suspend_at = now; // the wake press lands within 2 s of this: swallowed, so the Exit sheet does not reopen
-        touched.store(now, std::memory_order_relaxed); // waking counts as activity: the screensaver timeout cleared -> no auto-sleep right away
+        const uint32_t wake_at = now_ms(); // fresh: the pass's `now` predates the cancel child's spawn, and a stale sample could overwrite a concurrent input's newer stamp
+        touched.store(wake_at, std::memory_order_relaxed); // waking counts as activity: the screensaver timeout cleared -> no auto-sleep right away
+        shell.note_activity(wake_at); // the same stamp in the shell: the ask's freshness check compares the two
         saver_since = 0; saver_stamp = 0; // ... and a saver that was already showing before the sleep does not count either
         shell.resumed();
         // The suspend/resume transition itself can cost the stream a dropout, landing before or after this
