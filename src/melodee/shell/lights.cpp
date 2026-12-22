@@ -380,6 +380,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             ui_.exit_saved = false;
             ui_.exit_save_refused = false;
             ui_.exit_asked = false;
+            ui_.exit_unsaved = false; // a stale refusal from before the sleep must not skip a later Exit's save
             leave_after_save = -1;
             off_after_save = false;
             sleep_after_save = false;
@@ -531,7 +532,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     // Auto-sleep
     { const bool asked = sleep_ask.exchange(false, std::memory_order_acq_rel); // input after the request invalidates it
       const bool fresh = activity_stamp.load(std::memory_order_acquire) == sleep_ask_stamp.load(std::memory_order_acquire);
-      if (asked && fresh && !ui_.exit_open && leave_after_save < 0) {
+      if (asked && fresh && !ui_.exit_open && leave_after_save < 0
+          && ui_.ask == UiState::Ask::None && !ui_.name.open()) { // not over a question or the Name sheet: they own the controls
         ui_.exit_open = true;
         ui_.exit_pick = 1;
         ui_.exit_sleep = true;

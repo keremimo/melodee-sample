@@ -126,6 +126,12 @@ void restore_usb_host() {
     spawn_detached("for m in /sys/kernel/debug/usb/*/mode; do echo host > \"$m\" 2>/dev/null; done; echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null");
 }
 
+// Service thread: the suspend child turned autosuspend on for power saving while asleep; turn it off again
+// on every recovery path, whatever the USB role was (the app keeps the bus awake while running).
+void restore_usb_power() {
+    spawn_detached("echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null");
+}
+
 // Service thread: stops the stock web server (Akai's updater, port 80) so the web page (web/web_app.h) takes port 80.
 // Only on the MPC. The base's restore-stock.sh starts it again whenever Melodee stops, a crash too.
 void stop_stock_web_server() {
@@ -938,11 +944,15 @@ void MelodeeApp::service(Hardware& hardware) {
     const uint32_t boot = boot_ms();
     if (service_prev_at && boot - service_prev_boot > now - service_prev_at + 500) {
         if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; } // a leftover ask must not suspend later
+        // Cancel any queued systemd suspend job too - the child may have submitted it before being killed,
+        // and it must not suspend the MPC now that it is awake and the user is working again.
+        spawn_detached("/bin/systemctl list-jobs --no-legend --no-pager 2>/dev/null | while read -r j u rest; do [ \"$u\" = suspend.target ] && /bin/systemctl cancel \"$j\" 2>/dev/null; done");
         sleep_asked = false;
         suspend_at = now; // the wake press lands within 2 s of this: swallowed, so the Exit sheet does not reopen
         touched.store(now, std::memory_order_relaxed); // waking counts as activity: the screensaver timeout cleared -> no auto-sleep right away
         saver_since = 0; saver_stamp = 0; // ... and a saver that was already showing before the sleep does not count either
         shell.resumed();
+        restore_usb_power(); // autosuspend off on every wake, whatever the USB role was
         if (usb_host_saved == 1) { // the USB port was a host before the sleep: back to host, bus awake
             restore_usb_host();
             shell.context().usb_port().want(true);
@@ -994,6 +1004,7 @@ void MelodeeApp::service(Hardware& hardware) {
         suspend_at = now_ms();
         usb_host_saved = shell.context().usb_port().host() ? 1 : 0; // the suspend child puts the port back to a device
         if (!request_suspend()) { // not the MPC, or the ask could not be started: re-arm, so SLEEP can be picked again
+            restore_usb_power(); // the child may have set autosuspend before failing
             if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); usb_host_saved = -1; }
             shell.resumed();
             sleep_asked = false;
@@ -1008,6 +1019,7 @@ void MelodeeApp::service(Hardware& hardware) {
         // Cancel the queued suspend by its numeric job ID - systemctl cancel takes IDs, not unit names - looked up
         // in list-jobs, so the job cannot suspend the MPC later while the user is working again.
         spawn_detached("/bin/systemctl list-jobs --no-legend --no-pager 2>/dev/null | while read -r j u rest; do [ \"$u\" = suspend.target ] && /bin/systemctl cancel \"$j\" 2>/dev/null; done");
+        restore_usb_power(); // autosuspend off on every recovery, whatever the USB role was
         if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); }
         usb_host_saved = -1;
         if (!withdrawn) shell.resumed();
