@@ -186,6 +186,19 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
 
 void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
+    if (ui_.exit_open && exit_auto_) { // the auto-sleep sheet, opened under the screensaver where a hand cannot see it: the first control closes it, as STAY does
+        ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
+        leave_after_save = -1;
+        off_after_save = sleep_after_save = false;
+        exit_auto_ = false;
+        activity_stamp.store(now, std::memory_order_relaxed); // the press counts as activity all the same
+        sleep.store(false, std::memory_order_relaxed); // no suspend left pending; the service thread's withdrawal path stops a child already spawned
+        // A press only dismisses the sheet; a held control's release still falls through, so Loop, Mute and
+        // Note Repeat do not stay held (their cleanup lives in the normal path below).
+        const bool release = event.pad >= 0 ? !((event.midi.status & 0xf0) == 0x90 && event.midi.value > 0)
+                                            : event.input.kind == SurfaceInput::Kind::Button && !event.input.pressed;
+        if (!release) return;
+    }
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now; // a hand on the controls: the background save waits (shell/autosave.h)
@@ -628,7 +641,7 @@ void Shell::press(Button b, bool pressed) {
         const uint8_t pick = ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
         if (b == Button::WheelPush && !ui.exit_off && !ui.exit_sleep && pick != 1)
             b = pick == 3 ? Button::TopRight : pick == 2 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_save_refused = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
+        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_save_refused = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; exit_auto_ = false; sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
         const bool want_sleep = b == Button::WheelPush && pick == 1 && !ui.exit_sleep; // once chosen, Push does not ask it again (as POWER OFF)
         if ((b == Button::TopMiddle || b == Button::TopRight || want_sleep) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
@@ -644,7 +657,12 @@ void Shell::press(Button b, bool pressed) {
             if (!ui.exit_unsaved) { // its save refused (said so): now leaves without it
                 if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) {
                     if (const uint32_t n = context_.save_project()) leave_after_save = int(n); // accepted: wait for it
-                    else { ui.exit_saved = ui.exit_save_refused = true; off_saved_at = context_.now; } // none asked (no free name): the outcome said, then on
+                    else { // no free name: stay open — the user is present and chooses again (auto-sleep suspends anyway, lights.cpp)
+                        ui.exit_unsaved = true;
+                        ui.exit_off = ui.exit_sleep = false;
+                        off_after_save = sleep_after_save = false;
+                        return; // stay open: do not fall through to the completion dispatch below
+                    }
                 }
                 else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp()); // the stock app's temp project, as it leaves it
                 else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out);

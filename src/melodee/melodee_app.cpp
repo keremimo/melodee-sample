@@ -34,6 +34,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <cerrno>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -59,15 +60,20 @@ std::vector<pid_t> spawned_children;
 pid_t poweroff_child = 0;        // the running poweroff child, 0 none; its exit status lands in poweroff_exit
 std::atomic<int> poweroff_exit {-1}; // exit status of the last finished poweroff child; -1 none
 pid_t suspend_child = 0;          // the running suspend child, 0 none (killed if no suspend was seen)
+pid_t suspend_cancel_child = 0;   // the running suspend-job cancel child, 0 none; a new suspend waits for it
+pid_t usb_restore_child = 0;      // the running USB recovery child, 0 none; a new suspend waits for it
 pid_t stock_web_stop_child = 0;  // the running `systemctl stop az0x-webserver` child, 0 none/done
 void reap_children() {
     for (auto it = spawned_children.begin(); it != spawned_children.end();) {
         int status = 0;
-        if (waitpid(*it, &status, WNOHANG) == *it) {
+        const pid_t got = waitpid(*it, &status, WNOHANG);
+        if (got == *it || (got < 0 && errno == ECHILD)) { // reaped, or already reaped by another wait: the entry must not stay and pin its pid forever
             const pid_t pid = *it;
             it = spawned_children.erase(it);
             if (pid == poweroff_child) { poweroff_child = 0; poweroff_exit.store(WIFEXITED(status) ? WEXITSTATUS(status) : 128, std::memory_order_relaxed); }
             if (pid == suspend_child) suspend_child = 0;
+            if (pid == suspend_cancel_child) suspend_cancel_child = 0;
+            if (pid == usb_restore_child) usb_restore_child = 0;
             if (pid == stock_web_stop_child) stock_web_stop_child = 0;
         } else
             ++it;
@@ -102,6 +108,15 @@ bool request_power_off() {
     return true;
 }
 
+// Service thread: cancel any queued suspend job by its numeric ID (systemctl cancel takes IDs, not unit
+// names) - the target and its sleep services, so a queued service cannot suspend after its target was
+// cancelled. A new request_suspend() refuses while this child runs, so it cannot cancel the newer job.
+void cancel_suspend_job() {
+    pid_t pid = 0;
+    if (spawn_detached("/bin/systemctl list-jobs --no-legend --no-pager 2>/dev/null | while read -r j u rest; do case \"$u\" in suspend.target|systemd-suspend*.service|systemd-hibernate.service|systemd-hybrid-sleep.service) /bin/systemctl cancel \"$j\" 2>/dev/null;; esac; done", &pid))
+        suspend_cancel_child = pid;
+}
+
 // Service thread: asks logind to suspend the MPC (mem). Only on the MPC itself (its stock binary is there),
 // never on a computer running a host build. The ask runs in a spawned child: sync, enable waking up via
 // the power key, the USB port is changed back to the client mode with autosuspend on (power saving while asleep),
@@ -111,25 +126,35 @@ bool request_power_off() {
 // clears the sleep state on resume (which also puts the USB port back to a host if it was one).
 bool request_suspend() {
     if (access("/usr/bin/MPC Sample", F_OK) != 0) return false;
+    if (suspend_cancel_child) return false; // it must not cancel this new job
+    if (usb_restore_child) return false; // it must not overwrite this suspend's config
     pid_t pid = 0;
+    // systemctl runs in the child's foreground, so the ask stays tracked until the suspend or a failure. The
+    // wakeup enable is the working build's again: the first file of each find batch, not all of them.
     if (!spawn_detached("sync; find /sys/devices/platform/fdd40000.i2c -path '*/power/wakeup' -exec sh -c 'echo enabled > \"$1\"' _ {} + 2>/dev/null; "
                         "for m in /sys/kernel/debug/usb/*/mode; do [ \"$(cat \"$m\" 2>/dev/null)\" = host ] && echo device > \"$m\" 2>/dev/null; done; "
-                        "echo 2 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null; exec /bin/systemctl --no-block suspend", &pid))
+                        "echo 2 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null; /bin/systemctl suspend", &pid)) {
         return false;
+    }
     suspend_child = pid;
     return true;
 }
 
 // Service thread: the USB port was a host when the MPC suspended; put it back, with the bus awake again
-// (autosuspend off, as the app keeps it while running).
+// (autosuspend off, as the app keeps it while running). Tracked so a new suspend waits for it.
 void restore_usb_host() {
-    spawn_detached("for m in /sys/kernel/debug/usb/*/mode; do echo host > \"$m\" 2>/dev/null; done; echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null");
+    pid_t pid = 0;
+    if (spawn_detached("for m in /sys/kernel/debug/usb/*/mode; do echo host > \"$m\" 2>/dev/null; done; echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null", &pid))
+        usb_restore_child = pid;
 }
 
 // Service thread: the suspend child turned autosuspend on for power saving while asleep; turn it off again
-// on every recovery path, whatever the USB role was (the app keeps the bus awake while running).
+// on every recovery path, whatever the USB role was (the app keeps the bus awake while running). Tracked so
+// a new suspend waits for it.
 void restore_usb_power() {
-    spawn_detached("echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null");
+    pid_t pid = 0;
+    if (spawn_detached("echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null", &pid))
+        usb_restore_child = pid;
 }
 
 // Service thread: stops the stock web server (Akai's updater, port 80) so the web page (web/web_app.h) takes port 80.
@@ -296,17 +321,19 @@ void MelodeeApp::surface(const SurfaceEvent& event) {
     bool pressed = (event.input.kind == SurfaceInput::Kind::Button && event.input.pressed) ||
                    (event.pad >= 0 && (event.midi.status & 0xf0) == 0x90 && event.midi.value > 0);
     if (pressed && !event.syncing) boot_skip.store(true, std::memory_order_relaxed);
-    if (!event.syncing) touched.store(now_ms(), std::memory_order_relaxed); // any control: the screensaver goes, or waits
-    shell.surface(event, now_ms());
+    const uint32_t now = now_ms(); // one stamp for both: the auto-sleep ask's freshness check compares them
+    if (!event.syncing) touched.store(now, std::memory_order_relaxed); // any control: the screensaver goes, or waits
+    shell.surface(event, now);
 }
 
 void MelodeeApp::gamepad(const GamepadEvent& event) {
     // A remote tool's prompt owns the controls while it is shown; a key during the boot animation fades it out.
     if (session().prompting.load() && event.kind == GamepadEvent::Kind::Key) return;
     if (event.kind == GamepadEvent::Kind::Key && event.down) boot_skip.store(true, std::memory_order_relaxed);
-    touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
-    shell.note_activity(now_ms()); // ... and cancels a pending auto-sleep, as an MPC control does
-    console.gamepad(event, now_ms());
+    const uint32_t now = now_ms();
+    touched.store(now, std::memory_order_relaxed); // the screensaver goes, or waits
+    shell.note_activity(now); // ... and cancels a pending auto-sleep, as an MPC control does
+    console.gamepad(event, now);
 }
 
 void MelodeeApp::move_input(const MoveInput& event) {
@@ -315,9 +342,10 @@ void MelodeeApp::move_input(const MoveInput& event) {
                                       event.kind == MoveInput::Kind::Step);
     if (session().prompting.load() && (press || event.kind == MoveInput::Kind::Button)) return;
     if (press) boot_skip.store(true, std::memory_order_relaxed);
-    touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
-    shell.note_activity(now_ms()); // ... and cancels a pending auto-sleep, as an MPC control does
-    move_layer.input(event, now_ms());
+    const uint32_t now = now_ms();
+    touched.store(now, std::memory_order_relaxed); // the screensaver goes, or waits
+    shell.note_activity(now); // ... and cancels a pending auto-sleep, as an MPC control does
+    move_layer.input(event, now);
 }
 
 // The Move's pads in the cycle that read them (melodee/move/direct_pads.cpp): a plain note sounds in this block. Not
@@ -329,8 +357,9 @@ void MelodeeApp::move_now(const MoveInput& event) {
 }
 
 void MelodeeApp::midi(const MidiPortInfo& port, const MidiPacket& packet) {
-    if (packet.size && packet.bytes[0] < 0xF8) touched.store(now_ms(), std::memory_order_relaxed); // notes, not the clock
-    shell.midi(port, packet, now_ms());
+    const uint32_t now = now_ms();
+    if (packet.size && packet.bytes[0] < 0xF8) touched.store(now, std::memory_order_relaxed); // notes, not the clock
+    shell.midi(port, packet, now);
 }
 void MelodeeApp::midi_lost() { shell.midi_lost(); }
 void MelodeeApp::midi_output(MidiOutput& out, Clock::time_point now) {
@@ -369,24 +398,25 @@ void MelodeeApp::lights(SurfaceLights& lights, Clock::time_point) {
     }
     Remote remote;
     while (presses.pop(remote)) {
-        touched.store(now_ms(), std::memory_order_relaxed); // a remote press, as a hand's
+        const uint32_t now = now_ms(); // one stamp for the press and the shell, as MelodeeApp::surface does
+        touched.store(now, std::memory_order_relaxed); // a remote press, as a hand's
         if (remote.kind == 1) { // the wheel
             SurfaceEvent event;
             event.input.kind = SurfaceInput::Kind::Control; event.input.index = uint8_t(SurfaceControl::Wheel); event.input.delta = remote.delta;
-            shell.surface(event, now_ms());
+            shell.surface(event, now);
             continue;
         }
         auto press = [&](uint8_t index, bool down) {
             SurfaceEvent event;
             event.input.kind = SurfaceInput::Kind::Button; event.input.index = index; event.input.pressed = down;
-            shell.surface(event, now_ms());
+            shell.surface(event, now);
         };
         if (remote.kind == 3) { // a pot moved to a position; the top bit holds Shift around it
             bool shifted = remote.index & 0x80;
             if (shifted) press(uint8_t(SurfaceButton::Shift), true);
             SurfaceEvent event;
             event.input.kind = SurfaceInput::Kind::Control; event.input.index = remote.index & 0x7f; event.input.value = uint8_t(remote.delta);
-            shell.surface(event, now_ms());
+            shell.surface(event, now);
             if (shifted) press(uint8_t(SurfaceButton::Shift), false);
             continue;
         }
@@ -397,7 +427,7 @@ void MelodeeApp::lights(SurfaceLights& lights, Clock::time_point) {
             event.pad = remote.index;
             event.timestamp_ns = remote_ns(); // timed as a hand's, to the frame
             event.midi = {uint8_t(down ? 0x99 : 0x89), surface_pad_notes[remote.index % 16], uint8_t(down ? 100 : 0)};
-            shell.surface(event, now_ms());
+            shell.surface(event, now);
             continue;
         }
         if (remote.kind == 2) { // a pad, struck and let go; delta - 1 is a button held around it (Shift, Erase, ...)
@@ -405,7 +435,7 @@ void MelodeeApp::lights(SurfaceLights& lights, Clock::time_point) {
             auto hold = [&](bool down) {
                 SurfaceEvent event;
                 event.input.kind = SurfaceInput::Kind::Button; event.input.index = uint8_t(held); event.input.pressed = down;
-                shell.surface(event, now_ms());
+                shell.surface(event, now);
             };
             bool holding = held >= 0;
             if (holding) hold(true);
@@ -414,7 +444,7 @@ void MelodeeApp::lights(SurfaceLights& lights, Clock::time_point) {
                 event.pad = remote.index;
                 event.midi = {uint8_t(down ? 0x99 : 0x89), surface_pad_notes[remote.index % 16], uint8_t(down ? 100 : 0)};
                 event.timestamp_ns = remote_ns();
-                shell.surface(event, now_ms());
+                shell.surface(event, now);
             }
             if (holding) hold(false);
             continue;
@@ -424,7 +454,7 @@ void MelodeeApp::lights(SurfaceLights& lights, Clock::time_point) {
         auto send = [&](uint8_t index, bool down) {
             SurfaceEvent event;
             event.input.kind = SurfaceInput::Kind::Button; event.input.index = index; event.input.pressed = down;
-            shell.surface(event, now_ms());
+            shell.surface(event, now);
         };
         bool shifted = button & 0x80;
         if (shifted) send(uint8_t(SurfaceButton::Shift), true);
@@ -746,9 +776,11 @@ MelodeeApp::Shows MelodeeApp::prepare_screen(uint32_t now) {
         const Bounce::State render = Bounce::State(frame->render_state);
         const bool busy = frame->playing || take == Take::Armed || take == Take::Recording || take == Take::Cued ||
                           render == Bounce::State::Cued || render == Bounce::State::Running || render == Bounce::State::Tail;
-        const bool shows = saver.shows(frame->ui.settings.screensaver, now, touched.load(std::memory_order_relaxed), busy);
-        saver_shows.store(shows, std::memory_order_relaxed); // the service thread dims the backlight
-        if (shows) {
+        const uint32_t activity_at = touched.load(std::memory_order_relaxed); // before the saver decision reads it
+        const bool shows = saver.shows(frame->ui.settings.screensaver, now, activity_at, busy);
+        saver_activity_stamp.store(activity_at, std::memory_order_relaxed); // published with the flag: the service thread's sleep request carries this stamp
+        saver_shows.store(shows, std::memory_order_release); // the service thread times the auto-sleep from it; release: the stamp above is seen with the flag
+        if (shows && !frame->ui.settings.sleep_after) { // Auto sleep on: no saver visual, the MPC sleeps instead
             ui::use_palette(frame->ui.settings.palette);
             // Screensaver art on Cover: the selected track's cover, found from its first sample or instrument.
             saver_cover.clear();
@@ -765,7 +797,9 @@ MelodeeApp::Shows MelodeeApp::prepare_screen(uint32_t now) {
     }
     frame->audio_rate = session().audio.rate.load(std::memory_order_relaxed);
     frame->audio_periods = session().audio.periods.load(std::memory_order_relaxed);
-    frame->audio_xruns = session().audio.xruns.load(std::memory_order_relaxed);
+    const unsigned xruns_base_now = xruns_base.load(std::memory_order_acquire); // pairs with the wake's release store
+    const unsigned xruns_now = session().audio.xruns.load(std::memory_order_relaxed);
+    frame->audio_xruns = xruns_now > xruns_base_now ? xruns_now - xruns_base_now : 0; // since the start or the last wake; clamped, a stale read cannot wrap
     frame->mirror_state = session().mirror.state.load(std::memory_order_relaxed);
     frame->mirror_width = session().mirror.width.load(std::memory_order_relaxed);
     frame->mirror_height = session().mirror.height.load(std::memory_order_relaxed);
@@ -943,19 +977,26 @@ void MelodeeApp::service(Hardware& hardware) {
     const uint32_t now = now_ms();
     const uint32_t boot = boot_ms();
     if (service_prev_at && boot - service_prev_boot > now - service_prev_at + 500) {
+        suspend_was_pending = sleep_asked; // before clearing: a power press queued during the suspend is absorbed below
         if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; } // a leftover ask must not suspend later
-        // Cancel any queued systemd suspend job too - the child may have submitted it before being killed,
-        // and it must not suspend the MPC now that it is awake and the user is working again.
-        spawn_detached("/bin/systemctl list-jobs --no-legend --no-pager 2>/dev/null | while read -r j u rest; do [ \"$u\" = suspend.target ] && /bin/systemctl cancel \"$j\" 2>/dev/null; done");
+        cancel_suspend_job(); // the child may have submitted the job before being killed; it must not fire now
         sleep_asked = false;
         suspend_at = now; // the wake press lands within 2 s of this: swallowed, so the Exit sheet does not reopen
         touched.store(now, std::memory_order_relaxed); // waking counts as activity: the screensaver timeout cleared -> no auto-sleep right away
         saver_since = 0; saver_stamp = 0; // ... and a saver that was already showing before the sleep does not count either
         shell.resumed();
-        restore_usb_power(); // autosuspend off on every wake, whatever the USB role was
+        // The suspend/resume transition itself can cost the stream a dropout, landing before or after this
+        // pass; absorb those for a moment so the AUDIO row counts dropouts since the wake settled, not across sleeps.
+        wake_grace_at = now; wake_grace = true;
+        const unsigned xruns_now = session().audio.xruns.load(std::memory_order_relaxed);
+        xruns_base.store(xruns_now, std::memory_order_release);
+        xruns_seen = xruns_now; // note_dropout() must not read the transition's jump as a new dropout
+        // One recovery child only: both helpers clear autosuspend, and a second would overwrite the first's pid.
         if (usb_host_saved == 1) { // the USB port was a host before the sleep: back to host, bus awake
             restore_usb_host();
             shell.context().usb_port().want(true);
+        } else {
+            restore_usb_power(); // autosuspend off on every wake, whatever the USB role was
         }
         usb_host_saved = -1;
     }
@@ -964,14 +1005,19 @@ void MelodeeApp::service(Hardware& hardware) {
     // Auto-sleep (Settings > SCREEN's Auto sleep): once the screensaver has shown for the chosen time - Off, same
     // time with the saver, or N minutes after it - the MPC suspends. Controls and MIDI both reset the saver, so
     // they keep the MPC awake.
-    const bool shows = saver_shows.load(std::memory_order_relaxed);
-    if (shows && !saver_since) { saver_since = now; saver_stamp = shell.activity(); } // the stamp the sleep request will carry
+    const bool shows = saver_shows.load(std::memory_order_acquire); // acquire: pairs with the release store, so the stamp below is the flag's own
+    if (shows && !saver_since) { saver_since = now; saver_stamp = saver_activity_stamp.load(std::memory_order_relaxed); } // the stamp the screen thread published with the flag
     if (!shows) { saver_since = 0; saver_stamp = 0; }
     const unsigned sleep_choice = shell.sleep_after(); // 0 Off, else index into screensaver::sleep_after + 1
     const uint32_t delay_ms = sleep_choice ? uint32_t(melodee::screensaver::sleep_after[(sleep_choice - 1) % melodee::screensaver::sleep_after.size()]) * 60000u : 0xFFFFFFFFu;
     if (saver_since && !sleep_asked && now - saver_since > delay_ms) { saver_since = 0; shell.ask_sleep(saver_stamp); }
 
     keep_rest_off();
+    if (wake_grace) { // the wake's first moments: absorb dropouts the transition itself costs, whenever they land
+        const unsigned raw = session().audio.xruns.load(std::memory_order_relaxed);
+        if (now - wake_grace_at < 2000) { xruns_base.store(raw, std::memory_order_release); xruns_seen = raw; } // unsigned: wrap-safe
+        else wake_grace = false;
+    }
     note_dropout();
     read_machine(hardware);
     // Settings' USB HOST row or `melodee-usb-host`: the port switched here, up to a few seconds, never on the MIDI thread.
@@ -1003,9 +1049,8 @@ void MelodeeApp::service(Hardware& hardware) {
         sleep_asked = true;
         suspend_at = now_ms();
         usb_host_saved = shell.context().usb_port().host() ? 1 : 0; // the suspend child puts the port back to a device
-        if (!request_suspend()) { // not the MPC, or the ask could not be started: re-arm, so SLEEP can be picked again
-            restore_usb_power(); // the child may have set autosuspend before failing
-            if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); usb_host_saved = -1; }
+        if (!request_suspend()) { // not the MPC, a cancel or USB recovery still running, or no child started: re-arm; nothing ran, so no USB restore
+            usb_host_saved = -1;
             shell.resumed();
             sleep_asked = false;
         } // the press that wakes is swallowed below, by suspend_at
@@ -1016,11 +1061,10 @@ void MelodeeApp::service(Hardware& hardware) {
     if (sleep_asked && (!shell.sleeping() || now_ms() - suspend_at > 30000)) {
         const bool withdrawn = !shell.sleeping(); // STAY: the sheet already cleared its own state, no resume to report
         if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; }
-        // Cancel the queued suspend by its numeric job ID - systemctl cancel takes IDs, not unit names - looked up
-        // in list-jobs, so the job cannot suspend the MPC later while the user is working again.
-        spawn_detached("/bin/systemctl list-jobs --no-legend --no-pager 2>/dev/null | while read -r j u rest; do [ \"$u\" = suspend.target ] && /bin/systemctl cancel \"$j\" 2>/dev/null; done");
-        restore_usb_power(); // autosuspend off on every recovery, whatever the USB role was
+        cancel_suspend_job(); // by numeric job ID, so the job cannot suspend the MPC later while the user works
+        // One recovery child only: both helpers clear autosuspend, and a second would overwrite the first's pid.
         if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); }
+        else restore_usb_power(); // autosuspend off on every recovery, whatever the USB role was
         usb_host_saved = -1;
         if (!withdrawn) shell.resumed();
         sleep_asked = false;
@@ -1032,13 +1076,16 @@ void MelodeeApp::service(Hardware& hardware) {
     if (!power_known) { power_presses = presses; power_known = true; }
     else if (presses > power_presses) {
         power_presses = presses;
-        touched.store(now_ms(), std::memory_order_relaxed); // any power press is activity: the screensaver goes
-        shell.note_activity(now_ms()); // ... and invalidates a pending auto-sleep ask, so it cannot fire under the sheet
+        const uint32_t pressed_at = now_ms();
+        touched.store(pressed_at, std::memory_order_relaxed); // any power press is activity: the screensaver goes
+        shell.note_activity(pressed_at); // ... and invalidates a pending auto-sleep ask, so it cannot fire under the sheet
         // A press while a suspend is pending is absorbed here (counted above, never sent to the shell): it must not
-        // open the Exit sheet when the 30 s timeout re-arms. suspend_at 0 = never asked.
-        if (!sleep_asked && (!suspend_at || now_ms() - suspend_at > 2000))
+        // open the Exit sheet when the 30 s timeout re-arms. suspend_at 0 = never asked. suspend_was_pending
+        // covers a press queued during the suspend, before the wake recovery cleared sleep_asked.
+        if (!sleep_asked && !suspend_was_pending && (!suspend_at || now_ms() - suspend_at > 2000))
             shell.power_pressed(hardware.power.asks() && hardware.power.asking());
     }
+    suspend_was_pending = false; // one recovery cycle only: cleared every pass, not just on a press edge, so a wake from another button cannot leave it stale and swallow the next Power press
     // The sheet let go without POWER OFF while the device still asks: no, it stays on.
     const bool sheet = shell.exit_shown();
     if (power_sheet_seen && !sheet && hardware.power.asking() && !shell.powering_off() && !shell.leaving()) {
@@ -1049,7 +1096,7 @@ void MelodeeApp::service(Hardware& hardware) {
     // Settings' Screen row: the backlight, as a share of its range (0: as the MPC had it). While the screensaver
     // shows, its second step, if that is lower (shell/screensaver.h).
     const unsigned screen = shell.screen();
-    const bool dim = saver_shows.load(std::memory_order_relaxed);
+    const bool dim = saver_shows.load(std::memory_order_relaxed) && !sleep_choice; // Auto sleep on: no saver, so no saver dim either
     if ((screen && screen != screen_applied) || dim != screen_dimmed) {
         auto backlight = hardware.platform.backlight();
         if (backlight.maximum > 0) {

@@ -221,8 +221,8 @@ struct Settings {
     // Screensaver art: what bounces, the Melodee logo or the selected track's cover (ui/covers.h: its kit's or
     // keygroup's expansion picture); a track without one shows the logo.
     bool saver_cover = false;
-    // Auto sleep: if > 0, auto suspend is on: 1 suspend when the screensaver shows, other values define, how long time
-    // to wait after the screensaver shows before suspending.
+    // Auto sleep: if > 0, auto suspend is on: 1 suspend when the screensaver would show, other values define how long
+    // to wait after that before suspending. The screensaver itself is not drawn while Auto sleep is on.
     uint8_t sleep_after = 0;
     // The Expansions folder's order (and any folder listed as it, shell/packs.h): 0 Track type (packs holding the
     // track's kind first, then by name; by name until every pack was read once), 1 Name, 2 Maker (Expansion.xml's

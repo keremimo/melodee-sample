@@ -384,13 +384,18 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             leave_after_save = -1;
             off_after_save = false;
             sleep_after_save = false;
+            exit_auto_ = false;
         }
     }
     overview_tick(context_);  // the Set Overview's Play: the project it opened played once it is in
     if (ui_.exit_saved && now - off_saved_at >= 1000) { // a second to read the outcome
-        if (sleep_after_save) sleep.store(true); // the MPC suspends
+        // Auto-sleep only: input after the ask cancels the suspend. The manual path (shell.cpp) has the user
+        // present, so it does not recheck.
+        const bool active_since_save = exit_auto_ && activity_stamp.load(std::memory_order_acquire) != sleep_saved_activity;
+        if (sleep_after_save && !active_since_save) sleep.store(true); // the MPC suspends
         else if (off_after_save) power_off.store(true);
-        else leave.store(true); // MPC APP, the save refused: away all the same, as its tile warns
+        else if (!sleep_after_save) leave.store(true); // MPC APP, the save refused: away all the same, as its tile warns
+        // auto-sleep with input since the ask: stay awake, the sheet closes on the next input
     }
     context_.note_key_tick(); // SCALE (MIDI FX) on the project's key
     keep_note_fx_view(*project_, ui_); // what is open on Stage's MIDI FX goes with its page or its effect
@@ -521,7 +526,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     unsigned presses = power.load(std::memory_order_relaxed);
     if (presses != power_seen) { // a second press while it is open closes it, as B1 STAY does
         power_seen = presses;
-        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
+        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; exit_auto_ = false; sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
         else { // the wheel starts on STAY; where the device asked to shut down (Ableton Move), on POWER OFF
             ui_.exit_asked = power_asked.load(std::memory_order_relaxed);
             ui_.exit_pick = ui_.exit_asked ? 2 : 0; // POWER OFF is the third of four picks now
@@ -538,13 +543,16 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         ui_.exit_pick = 1;
         ui_.exit_sleep = true;
         sleep_after_save = true;
+        exit_auto_ = true; // opened by the ask, not by a hand: the next control closes it (Shell::surface)
+        sleep_saved_activity = activity_stamp.load(std::memory_order_acquire); // input after the ask cancels the suspend
         context_.send({Command::Type::Stop});
         context_.send({Command::Type::AllNotesOff, 255});
         ProjectStore::View v;
         if (store_) store_->view(v);
         if (!v.root.empty() && !saves_by_hand(ui_.settings.autosave, context_.project_path)) {
             if (const uint32_t n = context_.save_project()) leave_after_save = int(n); // accepted: wait for it
-            else { ui_.exit_saved = ui_.exit_save_refused = true; off_saved_at = now; } // none asked (no free name): do not wait for a save
+            // No free name: suspend anyway — auto-sleep has no user present to choose again (the manual path stays open, shell.cpp).
+            else { ui_.exit_saved = ui_.exit_save_refused = true; off_saved_at = now; }
         }
         else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp());
         else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out); // a save already running: wait for it, as the sheet's own SLEEP does

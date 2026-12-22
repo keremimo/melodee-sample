@@ -289,6 +289,7 @@ private:
     // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it). MIDI
     // thread acts on it in lights(): save, then suspend, as the Exit sheet's SLEEP.
     std::atomic<bool> sleep_ask {false};
+    bool exit_auto_ = false; // the Exit sheet was opened by the auto-sleep ask, not by a hand: any control closes it, as STAY does
     SampleLibrary* library_ = nullptr;
     unsigned library_seen = ~0u;
     std::array<int16_t, track_count> keyed_roots_sent = [] { std::array<int16_t, track_count> a {}; a.fill(60); return a; }(); // as the sampler starts
@@ -330,6 +331,7 @@ private:
     bool off_after_save = false; // and then turn the MPC off instead of starting the stock app
     bool sleep_after_save = false; // or suspend it (the Exit sheet's SLEEP): wake on a button press
     uint32_t off_saved_at = 0;   // when the save to turn off after landed (ms): the MPC turns off a second later
+    uint32_t sleep_saved_activity = 0; // activity stamp when the auto-sleep ask fired: input since then cancels the suspend
     std::atomic<uint32_t> page_track {0}, pad_sample {0}, pad_frames {0}, tempo_now {0}; // copies for summary()
     std::atomic<uint32_t> stage_bits {0};
     std::string stage_key_text; // under text_lock
