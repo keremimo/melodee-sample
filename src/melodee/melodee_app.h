@@ -69,6 +69,7 @@ public:
 
 private:
     uint32_t now_ms() const;
+    uint32_t boot_ms() const;             // CLOCK_BOOTTIME in ms: advances while suspended, unlike now_ms()
     void card_access(Hardware& hardware); // service thread: SD card access (parity phase 10b)
     Clock::time_point started = Clock::now();
     melodee::EngineHost host;
@@ -127,6 +128,8 @@ private:
     uint32_t pinned_at = 0; // service thread: the last sweep
     // Roadmap P2: at each dropout the busiest track then (0 none, else 1-16) and its share of a block, for status.
     unsigned xruns_seen = 0; // service thread
+    std::atomic<unsigned> xruns_base {0}; // service thread sets at a wake; the screen thread subtracts it (dropouts since the start or the last wake)
+    uint32_t wake_grace_at = 0; bool wake_grace = false; // service thread: the wake's moment, while its transition dropouts are absorbed
     std::atomic<unsigned> dropout_track {0}, dropout_load {0}; // tenths of a percent
     void note_dropout();     // service thread
     // Screen thread: the 320 x 240 screen, as the MPC shows it: what it shows (its snapshot taken), then painted.
@@ -164,9 +167,18 @@ private:
     bool power_known = false;
     melodee::ScreenReader reader;                 // screen thread: what a device's voice says (speak())
     std::atomic<uint32_t> move_now_seen {0};      // the Move's controls the audio thread handed over (move_now())
-    bool power_sheet_seen = false;           // service thread: the Exit sheet was open at the last pass
+    bool power_sheet_seen = false;            // service thread: the Exit sheet was open at the last pass
     bool power_off_asked = false;             // service thread: systemd asked to turn the MPC off
     std::atomic<bool> power_off_failed {false}; // it could not be asked (or this is not the MPC): leave for the stock app
+    bool sleep_asked = false;                 // service thread: the MPC was asked to suspend (the Exit sheet's SLEEP)
+    bool suspend_was_pending = false;         // service thread: sleep_asked before the wake recovery cleared it (a queued power press is absorbed)
+    uint32_t suspend_at = 0;                  // service thread: when the MPC was suspended; the power button press within 2 s is ignored
+    uint32_t service_prev_at = 0;             // service thread: the previous run's now_ms() (not increasing while suspended)
+    uint32_t service_prev_boot = 0;           // service thread: the previous run's boot_ms() (advances while suspended)
+    uint32_t saver_since = 0;                 // service thread: when the screensaver began showing (auto-sleep), 0 while it does not
+    uint32_t saver_stamp = 0;                 // service thread: the activity stamp when the saver was seen (the sleep request carries it)
+    std::atomic<uint32_t> saver_activity_stamp {0}; // screen thread: the saver observation's activity stamp, published as it comes on (with the flag)
+    int8_t usb_host_saved = -1;               // service thread: the USB port was a host (1) when the MPC suspended; -1 not saved
     melodee::CardNote card_note = melodee::CardNote::None; // service thread: why the last lend did not start
     uint64_t card_returns = 0;
     // The card's folders read ahead of the kernel's driver (shell/card_warm.h): once when the card is found and again

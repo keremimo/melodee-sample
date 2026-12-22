@@ -30,6 +30,7 @@ enum class Icon : uint8_t {
     // Notices (N9-A): what cannot be done now, a redo, a job that runs (the header's job pill).
     Ban, Redo, Progress,
     Endless,  // LOOP at Quantum: the tail held
+    Moon,     // the Exit sheet's SLEEP: suspend the MPC
     Count
 };
 

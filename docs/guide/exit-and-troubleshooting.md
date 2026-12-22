@@ -12,6 +12,8 @@ Press **POWER** briefly. The Exit screen opens.
 - **B2** (**POWER OFF**): save the project and switch the MPC off.
 - **B3** (**MPC APP**): save the project and run the stock app until the
   next time the MPC is switched on.
+- **SLEEP** (encoder + Push, no button): suspend to RAM. Press **POWER**
+  to wake up.
 
 Or turn the encoder to pick one and push it. **STAY** is picked when the
 screen opens. The header shows **UNSAVED** while the project has changes,
@@ -74,6 +76,10 @@ the USB-C cable, wait a few seconds and plug it back in.
 Ogg, AIFF and SoundFont samples, and long MP3, FLAC, Ogg and AIFF samples,
 are decoded into `Melodee/Cache` the first time. Later loads are fast. WAV
 samples need no decoding.
+
+**SLEEP saves the project but the MPC does not sleep.** A wake-up source
+or a suspend inhibitor can abort the attempt. Say what you pressed and
+what you saw when you report the problem.
 
 When you report a problem, say what you pressed, what you saw, and the
 version (press **B3** on the **SYSTEM** page).

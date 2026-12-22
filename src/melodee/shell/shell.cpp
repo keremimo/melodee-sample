@@ -137,6 +137,7 @@ void Shell::midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t no
     ++context_.heavy_serial;
     context_.now = now;
     if (packet.size && packet.bytes[0] < 0xF8) last_input_ = now; // notes and controllers, not the clock: the background save waits
+    if (packet.size && packet.bytes[0] < 0xF8) activity_stamp.store(now, std::memory_order_relaxed); // MIDI is activity too: it cancels a pending auto-sleep
     HitStamp stamp(context_, packet.timestamp_ns);
     midi_io.receive(context_, port, packet);
 }
@@ -185,9 +186,23 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
 
 void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
+    if (ui_.exit_open && exit_auto_ && !event.syncing) { // the auto-sleep sheet, opened under the screensaver where a hand cannot see it: the first control closes it, as STAY does (a syncing position reply is not a control)
+        ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
+        leave_after_save = -1;
+        off_after_save = sleep_after_save = false;
+        exit_auto_ = false;
+        activity_stamp.store(now, std::memory_order_relaxed); // the press counts as activity all the same
+        sleep.store(false, std::memory_order_relaxed); // no suspend left pending; the service thread's withdrawal path stops a child already spawned
+        // A press only dismisses the sheet; a held control's release still falls through, so Loop, Mute and
+        // Note Repeat do not stay held (their cleanup lives in the normal path below).
+        const bool release = event.pad >= 0 ? !((event.midi.status & 0xf0) == 0x90 && event.midi.value > 0)
+                                            : event.input.kind == SurfaceInput::Kind::Button && !event.input.pressed;
+        if (!release) return;
+    }
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now; // a hand on the controls: the background save waits (shell/autosave.h)
+    if (!event.syncing) activity_stamp.store(now, std::memory_order_relaxed); // a position reply is not activity: MelodeeApp::surface skips touched for it too
     HitStamp stamp(context_, event.timestamp_ns);
     const auto& input = event.input;
     { // the crash report's last presses (melodee/crash_log.h), with the page and track they were made on
@@ -348,6 +363,7 @@ bool Shell::console_knob_turn(unsigned n, int steps, bool fine, uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now;
+    activity_stamp.store(now, std::memory_order_relaxed); // as console_turn: a console knob cancels a pending auto-sleep
     if (!steps || ui_.loading || ui_.update.phase != 0 || card_owns_controls(ui_)) return true;
     if (ui_.menu || ui_.history || ui_.options != UiState::Options::None || ui_.ask != UiState::Ask::None) return true; // a sheet over it
     const auto& b = play.knobs[n];
@@ -365,6 +381,7 @@ void Shell::console_turn(unsigned n, bool shift, int steps, bool fine, uint32_t 
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now;
+    activity_stamp.store(now, std::memory_order_relaxed);
     if (n > 3 || !steps || ui_.loading || ui_.update.phase != 0 || card_owns_controls(ui_)) return;
     if (ui_.menu || ui_.history || ui_.options != UiState::Options::None || ui_.ask != UiState::Ask::None) return; // a sheet over the cards: they wait
     if (n == 3) { // the fader's job here (shell/fader_job.h), as fader_move() applies it, its position let go
@@ -619,11 +636,16 @@ void Shell::press(Button b, bool pressed) {
 
     if (ui.exit_open) {
         // Only the soft keys answer: B1 stays (even while a save to leave after is on its way), B2 turns
-        // the MPC off, B3 leaves for the stock app. Push presses the key the wheel highlights.
-        if (b == Button::WheelPush && !ui.exit_off) b = ui.exit_pick == 2 ? Button::TopRight : ui.exit_pick == 1 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = false; }
-        if ((b == Button::TopMiddle || b == Button::TopRight) && leave_after_save < 0) {
+        // the MPC off, B3 leaves for the stock app. Push presses the key the wheel highlights; SLEEP, the
+        // fourth pick, has no key of its own: wheel + Push.
+        const uint8_t pick = ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
+        if (b == Button::WheelPush && !ui.exit_off && !ui.exit_sleep && pick != 1)
+            b = pick == 3 ? Button::TopRight : pick == 2 ? Button::TopMiddle : Button::TopLeft;
+        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_save_refused = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; exit_auto_ = false; sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
+        const bool want_sleep = b == Button::WheelPush && pick == 1 && !ui.exit_sleep; // once chosen, Push does not ask it again (as POWER OFF)
+        if ((b == Button::TopMiddle || b == Button::TopRight || want_sleep) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
+            sleep_after_save = ui.exit_sleep = want_sleep;
             context_.send({Command::Type::Stop});
             context_.send({Command::Type::AllNotesOff, 255});
             context_.held_leave = {}; // a way out of the project waiting for its save: leaving Melodee instead
@@ -633,12 +655,20 @@ void Shell::press(Button b, bool pressed) {
             ProjectStore::View v;
             if (store_) store_->view(v);
             if (!ui.exit_unsaved) { // its save refused (said so): now leaves without it
-                if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) leave_after_save = int(context_.save_project());
+                if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) {
+                    if (const uint32_t n = context_.save_project()) leave_after_save = int(n); // accepted: wait for it
+                    else { // no free name: stay open — the user is present and chooses again (auto-sleep suspends anyway, lights.cpp)
+                        ui.exit_unsaved = true;
+                        ui.exit_off = ui.exit_sleep = false;
+                        off_after_save = sleep_after_save = false;
+                        return; // stay open: do not fall through to the completion dispatch below
+                    }
+                }
                 else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp()); // the stock app's temp project, as it leaves it
                 else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out);
             }
-            if (leave_after_save < 0) {
-                if (off_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off
+            if (leave_after_save < 0 && !ui.exit_saved) {
+                if (off_after_save || sleep_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off / sleep
                 else leave.store(true);
             }
         }
@@ -916,7 +946,7 @@ void Shell::pot(unsigned n, int position, bool syncing) {
 
 void Shell::wheel(int delta) {
     if (ui_.erase) ui_.erase_used = true; // Erase + the wheel: its release erases nothing
-    if (ui_.exit_open) { if (!ui_.exit_off) ui_.exit_pick = key_pick_turn(ui_.exit_pick, delta); return; } // STAY, POWER OFF, MPC APP
+    if (ui_.exit_open) { if (!ui_.exit_off && !ui_.exit_sleep) ui_.exit_pick = key_pick_turn(ui_.exit_pick, delta, 0b1111, 4); return; } // STAY, SLEEP, POWER, MPC APP
     if (ui_.ask == UiState::Ask::Flatten) { ui_.ask_target = std::clamp<int32_t>(ui_.ask_target + delta, 0, flatten_tail_max); return; } // the tail
     if (ui_.ask != UiState::Ask::None) { ui_.ask_pick = key_pick_turn(ui_.ask_pick, delta, 0b101); return; } // CANCEL or the verb
     if (ui_.name.target == NameTarget::ProjectFind) { context_.find_move(delta); return; } // FIND: what is found

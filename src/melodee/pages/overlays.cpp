@@ -322,10 +322,12 @@ void draw_loading_sheet(Paint& p, const Snapshot& s) {
 void draw_exit_sheet(Paint& p, const Snapshot& s) {
     p.fill(0, 0, zone::width, zone::knobs_y, colour::bg);
     p.dim_zone(zone::knobs_y, zone::knobs_h);
-    // Soft keys: STAY under B1, POWER OFF under B2, the MPC app under B3; a tile under each says it again. The wheel
-    // moves the highlight from tile to tile (STAY first), Push presses that key.
+    // Soft keys: STAY under B1, POWER OFF under B2, the MPC app under B3; a tile under each says it again, and a
+    // fourth (SLEEP, no key: wheel + Push). The wheel moves the highlight from tile to tile (STAY first), Push
+    // presses that key.
+    const unsigned pick = s.ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
     SoftKeys keys {{"STAY", "POWER OFF", "MPC APP"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
-    keys.bright = uint8_t(1u << (s.ui.exit_off ? 1 : s.ui.exit_pick % 3));
+    keys.bright = uint8_t(s.ui.exit_sleep || pick == 1 ? 0 : 1u << (s.ui.exit_off || pick == 2 ? 1 : pick == 3 ? 2 : 0)); // SLEEP has no key: none lit while it is under way or highlighted
     keys.glyphs = {Icon::None, Icon::Power, Icon::Mpc};
     soft_keys(p, keys);
 
@@ -336,19 +338,32 @@ void draw_exit_sheet(Paint& p, const Snapshot& s) {
     h.playing = false; h.recording = false;
     if (!card) h.left.push_back(pill(Icon::Card, "NO CARD", colour::amber));
     else if (lost) h.left.push_back(pill(Icon::Rec, "UNSAVED", colour::amber));
-    else if (s.ui.exit_off && !s.ui.exit_saved) h.left.push_back(pill(Icon::Rec, "SAVING", colour::amber));
-    else if (!s.ui.exit_off && s.dirty) h.left.push_back(pill(Icon::Rec, "UNSAVED", colour::amber)); // as Project says it: OFF and MPC APP save it first
+    else if ((s.ui.exit_off || s.ui.exit_sleep) && !s.ui.exit_saved) h.left.push_back(pill(Icon::Rec, "SAVING", colour::amber));
+    else if (s.ui.exit_save_refused) h.left.push_back(pill(Icon::Rec, "NOT SAVED", colour::amber)); // no free name: going on without the save
+    else if (!s.ui.exit_off && !s.ui.exit_sleep && s.dirty) h.left.push_back(pill(Icon::Rec, "UNSAVED", colour::amber)); // as Project says it: OFF and MPC APP save it first
     else h.left.push_back(pill(Icon::Check, s.project_path.empty() ? "SAVED AS NEW" : "SAVED", colour::play));
     h.right.push_back(label(s.project.name));
     header(p, h);
-    if (s.ui.exit_off) { // POWER OFF chosen: the save on its way, then the MPC goes dark
-        key_tiles(p, {KeyTile {}, word_tile(Icon::Power, s.ui.exit_saved || !card || !s.ui.settings.autosave ? "TURNING OFF" : "SAVING", true), KeyTile {}});
+    if (s.ui.exit_off || s.ui.exit_sleep) { // POWER OFF or SLEEP chosen: the save on its way, then the MPC goes dark / suspends
+        const bool sleeping = s.ui.exit_sleep;
+        key_tiles(p, {KeyTile {}, word_tile(sleeping ? Icon::Moon : Icon::Power,
+            s.ui.exit_saved || !card || !s.ui.settings.autosave ? (sleeping ? "SLEEPING" : "TURNING OFF") : "SAVING", true),
+                KeyTile {}});
         return;
     }
-    unsigned pick = s.ui.exit_pick % 3; // the wheel's tile, raised; Push presses its key
-    if (lost) { key_tiles(p, {word_tile(Icon::Back, "STAY", pick == 0), word_sub_tile(Icon::Power, "POWER OFF", "DISCARDS", pick == 1),
-                              word_sub_tile(Icon::Mpc, "MPC APP", "DISCARDS", pick == 2)}); return; }
-    key_tiles(p, {word_tile(Icon::Back, "STAY", pick == 0), word_tile(Icon::Power, "POWER OFF", pick == 1), word_tile(Icon::Mpc, "MPC APP", pick == 2)});
+    // the wheel's tile, raised; Push presses its key (SLEEP has none: wheel + Push)
+    if (lost) {
+        KeyTile sleep_t = word_tile(Icon::Moon, "SLEEP", pick == 1); sleep_t.caret = false; // SLEEP keeps the project in RAM: no DISCARDS
+        key_tiles4(p, {word_tile(Icon::Back, "STAY", pick == 0), sleep_t,
+                      word_sub_tile(Icon::Power, "POWER", "DISCARDS", pick == 2),
+                      word_sub_tile(Icon::Mpc, "MPC APP", "DISCARDS", pick == 3)});
+        return;
+    }
+    {
+        KeyTile sleep_t = word_tile(Icon::Moon, "SLEEP", pick == 1); sleep_t.caret = false;
+        key_tiles4(p, {word_tile(Icon::Back, "STAY", pick == 0), sleep_t,
+                      word_tile(Icon::Power, "POWER", pick == 2), word_tile(Icon::Mpc, "MPC APP", pick == 3)});
+    }
 }
 
 } // namespace melodee

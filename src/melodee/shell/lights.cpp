@@ -82,7 +82,10 @@ void follow_moved_sample(Project& project, unsigned slot, const SampleLibrary& l
 // control has been used for a moment, it goes to its file. A held control counts as in use.
 void Shell::autosave_tick(uint32_t now) {
     const auto& ui = ui_;
-    if (ui.held_pads || ui.shift || ui.seq_held || ui.pad_bank || ui.sample_held || ui.erase || tap.down) last_input_ = now;
+    if (ui.held_pads || ui.shift || ui.seq_held || ui.pad_bank || ui.sample_held || ui.erase || tap.down) { // held controls are activity: no save, no auto-sleep
+        last_input_ = now;
+        activity_stamp.store(now, std::memory_order_relaxed);
+    }
     const auto& host = context_.host;
     AutosaveFacts f;
     f.enabled = ui.settings.autosave;
@@ -215,6 +218,10 @@ bool Shell::light_show_pass(SurfaceLights& lights, uint32_t now) {
 
 void Shell::lights(SurfaceLights& lights, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock); // the screen thread may be copying the state
+    if (sleep.load(std::memory_order_relaxed)) { // SLEEP chosen and saved: every panel light off while the MPC sleeps
+        lights.all_off();
+        return;
+    }
     struct OwnLights { // an app's own lights over Melodee's, however this ends (shell/app_profile.h lights)
         Context& context; SurfaceLights& lights; uint32_t now;
         ~OwnLights() { if (const auto own = app_profile().lights) own(context, lights, now); }
@@ -353,17 +360,49 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (leave_after_save >= 0 && exit_save == Context::SaveState::Refused) { // said why: Melodee stays, the sheet open
             leave_after_save = -1;
             off_after_save = ui_.exit_off = false;
-            ui_.exit_unsaved = true; // POWER OFF or MPC APP again leaves without it
+            sleep_after_save = ui_.exit_sleep = false;
+            ui_.exit_unsaved = true; // POWER OFF, SLEEP or MPC APP again leaves without it
         }
         if (leave_after_save >= 0 && exit_save == Context::SaveState::Written && !(library_ && library_->loops_busy())) { // loop files too
-            if (!off_after_save) leave.store(true);
-            else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off
+            if (!off_after_save && !sleep_after_save) leave.store(true);
+            else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off / sleep
         }
     }
     context_.now = now;
     context_.reload_tick(); // a project parked for: built once the audio thread is still; the Loading sheet till it is in
+
+    // MPC woke up from sleep: clear the Exit sheet's sleep state
+    if (resume_ask.exchange(0)) {
+        if (ui_.exit_open) {
+            ui_.exit_open = false;
+            ui_.exit_off = false;
+            ui_.exit_sleep = false;
+            ui_.exit_saved = false;
+            ui_.exit_save_refused = false;
+            ui_.exit_asked = false;
+            ui_.exit_unsaved = false; // a stale refusal from before the sleep must not skip a later Exit's save
+            leave_after_save = -1;
+            off_after_save = false;
+            sleep_after_save = false;
+            exit_auto_ = false;
+        }
+    }
     overview_tick(context_);  // the Set Overview's Play: the project it opened played once it is in
-    if (ui_.exit_saved && now - off_saved_at >= 1000) power_off.store(true); // a second to read that it is saved
+    if (ui_.exit_saved && now - off_saved_at >= 1000) { // a second to read the outcome
+        // Auto-sleep only: input after the ask cancels the suspend. The manual path (shell.cpp) has the user
+        // present, so it does not recheck.
+        const bool active_since_save = exit_auto_ && activity_stamp.load(std::memory_order_acquire) != sleep_saved_activity;
+        if (sleep_after_save && !active_since_save) sleep.store(true); // the MPC suspends
+        else if (off_after_save) power_off.store(true);
+        else if (!sleep_after_save) leave.store(true); // MPC APP, the save refused: away all the same, as its tile warns
+        else { // auto-sleep cancelled by input since the ask: close the sheet as STAY does, so no suspend or save wait is left pending
+            ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
+            leave_after_save = -1;
+            off_after_save = sleep_after_save = false;
+            exit_auto_ = false;
+            sleep.store(false, std::memory_order_relaxed); // withdraw a suspend the recheck already asked, if any
+        }
+    }
     context_.note_key_tick(); // SCALE (MIDI FX) on the project's key
     keep_note_fx_view(*project_, ui_); // what is open on Stage's MIDI FX goes with its page or its effect
     context_.song_tick();
@@ -411,6 +450,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     }
     // The backlight stays as the stock app left it until Screen asks for less (and then follows it).
     if (ui_.settings.screen != 100 || screen_wanted.load(std::memory_order_relaxed)) screen_wanted.store(ui_.settings.screen, std::memory_order_relaxed);
+    sleep_wanted.store(ui_.settings.sleep_after ? ui_.settings.sleep_after + 1 : 0, std::memory_order_relaxed); // 0 Off; enabled: index + 1, as the service maps it
     want_audio_format();
     // The Project page's row count, for K2's range.
     if (store_ && ui_.page == PageId::Project && store_->generation() != store_seen) {
@@ -492,12 +532,38 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     unsigned presses = power.load(std::memory_order_relaxed);
     if (presses != power_seen) { // a second press while it is open closes it, as B1 STAY does
         power_seen = presses;
-        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_saved = ui_.exit_asked = ui_.exit_unsaved = false; leave_after_save = -1; off_after_save = false; }
+        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; exit_auto_ = false; sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
         else { // the wheel starts on STAY; where the device asked to shut down (Ableton Move), on POWER OFF
             ui_.exit_asked = power_asked.load(std::memory_order_relaxed);
-            ui_.exit_pick = ui_.exit_asked ? 1 : 0;
+            ui_.exit_pick = ui_.exit_asked ? 2 : 0; // POWER OFF is the third of four picks now
             ui_.exit_open = true;
         }
+    }
+
+    // Auto-sleep
+    { const bool asked = sleep_ask.exchange(false, std::memory_order_acq_rel); // input after the request invalidates it
+      const bool fresh = activity_stamp.load(std::memory_order_acquire) == sleep_ask_stamp.load(std::memory_order_acquire);
+      if (asked && fresh && !ui_.exit_open && leave_after_save < 0
+          && ui_.ask == UiState::Ask::None && !ui_.name.open()) { // not over a question or the Name sheet: they own the controls
+        ui_.exit_open = true;
+        ui_.exit_pick = 1;
+        ui_.exit_sleep = true;
+        sleep_after_save = true;
+        exit_auto_ = true; // opened by the ask, not by a hand: the next control closes it (Shell::surface)
+        sleep_saved_activity = activity_stamp.load(std::memory_order_acquire); // input after the ask cancels the suspend
+        context_.send({Command::Type::Stop});
+        context_.send({Command::Type::AllNotesOff, 255});
+        ProjectStore::View v;
+        if (store_) store_->view(v);
+        if (!v.root.empty() && !saves_by_hand(ui_.settings.autosave, context_.project_path)) {
+            if (const uint32_t n = context_.save_project()) leave_after_save = int(n); // accepted: wait for it
+            // No free name: suspend anyway — auto-sleep has no user present to choose again (the manual path stays open, shell.cpp).
+            else { ui_.exit_saved = ui_.exit_save_refused = true; off_saved_at = now; }
+        }
+        else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp());
+        else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out); // a save already running: wait for it, as the sheet's own SLEEP does
+        else { ui_.exit_saved = true; off_saved_at = now; }
+      }
     }
     exit_now.store(ui_.exit_open, std::memory_order_relaxed);
 
