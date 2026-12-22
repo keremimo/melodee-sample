@@ -17,6 +17,7 @@
 #include "melodee/plugin/plugin_runner.h"
 #include "melodee/plugin/plugin_support.h"
 #include "melodee/plugin/rate_bridge.h"
+#include "melodee/plugin/timed_state.h"
 #include "melodee/plugin/nam.h"
 #include "melodee/plugin/vst2_bridge_instance.h"
 #include "melodee/plugin/vst2_instance.h"
@@ -48,6 +49,36 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr int bridge_block_ms = 40; // a 32-bit plug-in that has not answered by then counts as crashed
+constexpr std::chrono::milliseconds state_wait {200}; // a state read (all of a project's at once) waits this long at most
+// A sleep or an opening again put off is tried again (Entry::put_off()) without waiting for a thread that holds the
+// plug-in, and gives one that is not held this long to answer (a few of a module's blocks): the shell, which waits for
+// the rack's lock, waits no longer than that for a retry.
+constexpr std::chrono::milliseconds retry_answer {10};
+
+// A state read's time, with `left` still to read by `until` (this one among them): an equal share of what is left, so
+// that one that does not answer does not use up the time of those after it.
+std::chrono::steady_clock::time_point share_of(std::chrono::steady_clock::time_point until, size_t left) {
+    const auto now = std::chrono::steady_clock::now();
+    if (left <= 1 || now >= until) return until;
+    return now + (until - now) / long(left);
+}
+
+// A plug-in's state into `out`, any call into it given up at `until` where it can be asked so (plugin/timed_state.h: a
+// Schwung module's, the last it kept with its values as they are now past that, said Late; `wait` false: Held, nothing
+// written, while another thread holds it); any other as JUCE reads it.
+StateRead read_state(juce::AudioPluginInstance& instance, std::vector<uint8_t>& out, std::chrono::steady_clock::time_point until,
+                     bool wait = true) {
+    juce::MemoryBlock block;
+    StateRead read = StateRead::Whole;
+    if (auto* timed = dynamic_cast<TimedState*>(&instance)) {
+        read = timed->stateBy(block, until, wait);
+        if (read == StateRead::Held) return read;
+    } else {
+        instance.getStateInformation(block);
+    }
+    out.assign(static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize());
+    return read;
+}
 
 // JUCE's message thread, for VST3 plug-ins: made and torn down on it.
 class MessageThread {
@@ -432,17 +463,39 @@ bool under(const fs::path& folder, const fs::path& inside) {
     return !rel.empty() && *rel.begin() != "..";
 }
 
-// A device's own plug-in folders (plugin/plugin_kinds.h) that are there, {path, name as listed}.
-std::vector<std::pair<std::string, std::string>> device_folders() {
+// A device's own plug-in folders (plugin/plugin_kinds.h) that are there, {path, name as listed}: with `in` empty those
+// at the top of the Plugins folder (one with a catalog on this device even before it is made: its Get more row), else
+// the rows that one of them (as it was given) shows.
+std::vector<std::pair<std::string, std::string>> device_folders(const std::string& in = {}) {
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& kind : plugin_kinds()) {
         if (!kind.folders) continue;
-        for (auto& folder : kind.folders()) {
+        for (auto& folder : kind.folders(in)) {
             std::error_code e;
-            if (fs::is_directory(folder.first, e)) out.push_back(std::move(folder));
+            if (fs::is_directory(folder.first, e) || (in.empty() && kind_has_more(kind))) out.push_back(std::move(folder));
         }
     }
     return out;
+}
+// Whether a device's folder at the top of Plugins (as its kind gave it) ends with its catalog's Get more row.
+bool has_more(const std::string& top) {
+    for (const auto& kind : plugin_kinds())
+        if (kind.folders && kind_has_more(kind))
+            for (const auto& folder : kind.folders({}))
+                if (folder.first == top) return true;
+    return false;
+}
+// That row (PluginFile::more): `why` without a card.
+PluginFile more_row(const std::string& top, const char* why = "") {
+    PluginFile f;
+    f.path = top; f.name = "Get more"; f.folder = true; f.more = true; f.why = why;
+    return f;
+}
+// Ellic Studio's list's (PluginFile::store), ending the Plugins folder `plugins`.
+PluginFile store_row(const std::string& plugins, const char* why = "") {
+    PluginFile f = more_row(plugins, why);
+    f.store = true;
+    return f;
 }
 
 } // namespace
@@ -476,8 +529,10 @@ public:
         clap = dynamic_cast<ClapInstance*>(instance.get());
         screen_source = waker = dynamic_cast<ScreenSource*>(instance.get());
         has_screen = screen_source && screen_source->hasScreen();
-        // Design: MIDI FX, Formats. VST3 and LV2 are not tested and a 32-bit VST2's notes stay in its bridge.
-        sends_notes = note_fx && (clap || dynamic_cast<Vst2Instance*>(instance.get()));
+        // Design: MIDI FX, Formats. VST3 and LV2 are not tested and a 32-bit VST2's notes stay in its bridge: asked of
+        // the instance (CLAP, VST2, a Schwung MIDI effect say yes).
+        const auto* sender = dynamic_cast<const NoteSender*>(instance.get());
+        sends_notes = note_fx && sender && sender->sendsNotes();
     }
     // A companion screen in place of a screen of its own (rack's thread, before it is offered).
     void use_companion(std::unique_ptr<CompanionScreen> screen) {
@@ -815,9 +870,16 @@ bool PluginRack::asleep(unsigned entry) const {
     return entry < max_plugins && entries[entry].asleep;
 }
 
+bool PluginRack::idle(unsigned entry) const {
+    std::lock_guard<std::mutex> held(lock);
+    return entry < max_plugins && entries[entry].live && entries[entry].live->asleep.load(std::memory_order_relaxed);
+}
+
 void PluginRack::sync(const Project& project, uint32_t asleep, uint32_t senders) {
     double rate = dsp::sample_rate();
+    const auto state_by = std::chrono::steady_clock::now() + state_wait; // a rate change reads them all: by one time
     std::vector<Job> wanted;
+    std::vector<unsigned> rerated;
     bool moved = false;
     {
         std::lock_guard<std::mutex> held(lock);
@@ -832,23 +894,42 @@ void PluginRack::sync(const Project& project, uint32_t asleep, uint32_t senders)
             // Freeze plan F2d: used only by deep-frozen tracks, it sleeps (plugin/plugin_sleep.h).
             bool only_asleep = !want.empty() && asleep && !plugin_used_awake(project, e, asleep, senders);
             const bool note_fx = !want.empty() && plugin_plays_notes(project, e);
+            // Its sleep not taken yet (put off, its state not read whole) and wanted awake again: it plays on as it is,
+            // the sleep dropped, rather than opened again from the state it had before.
+            if (entry.sleeping && !only_asleep && !want.empty() && want == entry.path && id == entry.id && !entry.reload) {
+                entry.sleeping = entry.sleep_put_off = false;
+                entry.asleep = false;
+                entry.status = PluginStatus::Ready;
+                entry.generation = entry.live->generation; // the generation it plays as (the sleep's dropped)
+                jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [e](const Job& j) { return j.kind == Job::Kind::Sleep && j.entry == e; }),
+                           jobs.end());
+                moved = true;
+            }
+            const bool working = entry.live && entry.status == PluginStatus::Ready;
             auto step = plan_plugin(entry, want, id, only_asleep, rate, entry.live != nullptr, note_fx);
             if (step == PluginStep::Keep) continue;
             moved = true;
             entry.error.clear();
+            entry.sleeping = step == PluginStep::Sleep && working;
+            entry.sleep_put_off = false;
             switch (step) {
             case PluginStep::Keep: case PluginStep::Changed: break;
-            case PluginStep::Sleep: wanted.push_back({Job::Kind::Sleep, e, entry.generation, {}, 0}); break;
-            case PluginStep::Unload: wanted.push_back({Job::Kind::Unload, e, entry.generation, {}, 0}); break;
-            case PluginStep::Rerate: { // keep what it is now through the reload
-                juce::MemoryBlock block;
-                entry.live->instance->getStateInformation(block);
-                entry.state.assign(static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize());
-                [[fallthrough]];
+            case PluginStep::Sleep: {
+                Job sleep {Job::Kind::Sleep, e, entry.generation, {}, 0};
+                sleep.until = state_by; // those this sync() puts to sleep: by one time
+                wanted.push_back(std::move(sleep));
+                break;
             }
+            case PluginStep::Unload: wanted.push_back({Job::Kind::Unload, e, entry.generation, {}, 0}); break;
+            case PluginStep::Rerate: rerated.push_back(e); [[fallthrough]]; // its state read below, before it opens again
             case PluginStep::Load: wanted.push_back({Job::Kind::Load, e, entry.generation, want, rate, id, {}, note_fx}); break;
             }
         }
+        // Kept through the reload: what it is now. Not put off (the plug-in in place is opened for the rate before, or
+        // the slot before, and would play wrongly meanwhile): one that cannot be read whole in its share of the time
+        // gives its last state with its values as they are now (plugin/timed_state.h).
+        for (size_t n = 0; n < rerated.size(); ++n)
+            read_state(*entries[rerated[n]].live->instance, entries[rerated[n]].state, share_of(state_by, rerated.size() - n));
     }
     if (!moved) return;
     changed();
@@ -863,19 +944,39 @@ void PluginRack::set_states(PluginStates states) {
     }
 }
 
-PluginStates PluginRack::states() const {
+// Under the rack's lock, which the shell waits on: by one time for them all (plugin/timed_state.h), each timed one its
+// share of what is left, those another thread holds last, so that one held, or one that does not answer, does not use
+// up the time of those that do.
+PluginStates PluginRack::states(uint32_t* late) const {
+    static_assert(max_plugins <= 32, "a bit an entry in `late`");
     PluginStates out;
+    uint32_t not_whole = 0;
     std::lock_guard<std::mutex> held(lock);
+    const auto until = std::chrono::steady_clock::now() + state_wait;
+    std::array<bool, max_plugins> later {};
+    size_t left = 0; // timed reads not done yet
+    for (const auto& entry : entries)
+        if (entry.readable() && dynamic_cast<TimedState*>(entry.live->instance.get())) ++left;
     for (unsigned e = 0; e < max_plugins; ++e) {
         const auto& entry = entries[e];
-        if (entry.live && entry.status == PluginStatus::Ready) {
+        if (!entry.readable()) { out[e] = entry.state; continue; }
+        if (auto* timed = dynamic_cast<TimedState*>(entry.live->instance.get())) {
             juce::MemoryBlock block;
-            entry.live->instance->getStateInformation(block);
+            const auto read = timed->stateBy(block, share_of(until, left), false);
+            if (read == StateRead::Held) { later[e] = true; continue; }
+            --left;
+            if (read != StateRead::Whole) not_whole |= 1u << e;
             out[e].assign(static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize());
         } else {
-            out[e] = entry.state;
+            read_state(*entry.live->instance, out[e], until);
         }
     }
+    for (unsigned e = 0; e < max_plugins; ++e)
+        if (later[e]) {
+            if (read_state(*entries[e].live->instance, out[e], share_of(until, left)) != StateRead::Whole) not_whole |= 1u << e;
+            --left;
+        }
+    if (late) *late = not_whole;
     return out;
 }
 
@@ -884,11 +985,7 @@ void PluginRack::clone(unsigned entry, unsigned copy) {
     std::lock_guard<std::mutex> held(lock);
     auto& from = entries[entry];
     std::vector<uint8_t> state = from.state;
-    if (from.live && from.status == PluginStatus::Ready) {
-        juce::MemoryBlock block;
-        from.live->instance->getStateInformation(block);
-        state.assign(static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize());
-    }
+    if (from.readable()) read_state(*from.live->instance, state, std::chrono::steady_clock::now() + state_wait);
     entries[copy].state = std::move(state);
 }
 
@@ -929,21 +1026,54 @@ PluginRack::Usage PluginRack::usage() const {
     return out;
 }
 
-void PluginRack::keep_state(Entry& e) {
-    if (!e.live || e.status != PluginStatus::Ready) return;
+// For it to open again with. False where it could not be read whole (another thread holds it, or a Schwung module's own
+// state not answered in time): `state` left as it was and the opening again put off, tried again later
+// (retry_put_off()), so that it never opens again from an older state.
+bool PluginRack::keep_state(Entry& e, std::chrono::steady_clock::time_point until, bool wait) {
+    if (!e.live || e.status != PluginStatus::Ready) return true;
     auto* bridged = dynamic_cast<Vst2BridgeInstance*>(e.live->instance.get());
-    if (bridged && bridged->bridgeDied()) return; // a working one keeps what it is now; a dead bridge has nothing to say
-    juce::MemoryBlock block;
-    e.live->instance->getStateInformation(block);
-    e.state.assign(static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize());
+    if (bridged && bridged->bridgeDied()) return true; // a working one keeps what it is now; a dead bridge has nothing to say
+    std::vector<uint8_t> now;
+    if (read_state(*e.live->instance, now, until, wait) != StateRead::Whole) {
+        e.put_off(false, std::chrono::steady_clock::now());
+        return false;
+    }
+    e.state = std::move(now);
+    e.reopen_put_off = false;
+    return true;
+}
+
+// The rack's thread, while it has nothing else to do: a sleep put off (sleep()) asked again, and an opening again put
+// off (keep_state()) tried again, when its time comes; dropped where the entry changed since. A sleep put off whose
+// entry was given a state since (a project opened, an undo) goes now: that state is the one it keeps. One entry a hold
+// of the lock, a module another thread holds not waited for, one that is not given retry_answer: the shell, waiting
+// for the lock meanwhile, waits that long at most.
+void PluginRack::retry_put_off() {
+    for (unsigned n = 0; n < max_plugins; ++n) {
+        uint32_t generation = 0;
+        {
+            std::lock_guard<std::mutex> held(lock);
+            auto& e = entries[n];
+            if (!e.sleep_put_off && !e.reopen_put_off) continue;
+            if (e.generation != e.put_off_generation || !e.live) { e.sleep_put_off = e.reopen_put_off = false; continue; }
+            const auto now = std::chrono::steady_clock::now();
+            if (!e.sleep_put_off) {
+                if (e.reload || e.status != PluginStatus::Ready) e.reopen_put_off = false;
+                else if (now >= e.retry_at && keep_state(e, now + retry_answer, false)) e.reload = true; // the next sync() opens it again
+                continue;
+            }
+            if (now < e.retry_at && !e.reload) continue;
+            generation = e.generation;
+        }
+        sleep(n, generation, std::chrono::steady_clock::now() + retry_answer, false); // takes the lock again itself
+    }
 }
 
 void PluginRack::reload(unsigned entry) {
     if (entry >= max_plugins) return;
     std::lock_guard<std::mutex> held(lock);
     auto& e = entries[entry];
-    keep_state(e);
-    e.reload = true;
+    if (keep_state(e, std::chrono::steady_clock::now() + state_wait)) e.reload = true; // else once its state is read whole
 }
 
 std::string PluginRack::reload_notice() {
@@ -982,12 +1112,16 @@ void PluginRack::watch_files() {
     if (looks.empty()) return;
     for (auto& l : looks) l.stamp = stamp_of(l.path);
     std::lock_guard<std::mutex> held(lock);
+    std::vector<unsigned> moved;
     for (const auto& l : looks) {
         auto& entry = entries[l.entry];
         if (entry.generation != l.generation) continue; // replaced or opened again meanwhile
-        if (!watch_look(entry.watch, l.stamp, now)) continue;
-        keep_state(entry);
-        entry.reload = true; // the next sync() opens it again
+        if (watch_look(entry.watch, l.stamp, now)) moved.push_back(l.entry);
+    }
+    const auto until = std::chrono::steady_clock::now() + state_wait; // their states by one time, each its share
+    for (size_t n = 0; n < moved.size(); ++n) {
+        auto& entry = entries[moved[n]];
+        if (keep_state(entry, share_of(until, moved.size() - n))) entry.reload = true; // the next sync() opens it again (else once its state is read whole)
         const std::string& said = entry.file.name; // (once for tracks that share it)
         if (std::find(reload_notices.begin(), reload_notices.end(), said) == reload_notices.end())
             reload_notices.push_back(said);
@@ -999,10 +1133,10 @@ std::vector<uint8_t> PluginRack::state(unsigned entry) const {
     if (entry >= max_plugins) return {};
     std::lock_guard<std::mutex> held(lock);
     const auto& e = entries[entry];
-    if (!e.live || e.status != PluginStatus::Ready) return e.state;
-    juce::MemoryBlock block;
-    e.live->instance->getStateInformation(block);
-    return {static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize()};
+    if (!e.readable()) return e.state;
+    std::vector<uint8_t> out;
+    read_state(*e.live->instance, out, std::chrono::steady_clock::now() + state_wait);
+    return out;
 }
 
 bool PluginRack::holds(unsigned entry) const {
@@ -1123,6 +1257,7 @@ void PluginRack::panel(unsigned entry, unsigned row, PluginPanel& out) const {
     if (h->has_screen && h->screen_drawn && in_view) {
         out.screen = true;
         out.screen_keys = uint8_t(h->screen_source ? h->screen_source->screenKeys() : 0u);
+        if (h->screen_source && !h->screen_source->screenKnobs(out.screen_set)) out.screen_set = {}; // its knobs a set at a time
         if (h->screen_source) { // its page's own lights and words (a Schwung module's), for the device's lights and voice
             ScreenLights lights;
             if (h->screen_source->screenLights(lights)) {
@@ -1376,15 +1511,16 @@ void PluginRack::set_card(const std::string& top) {
     browse("");
 }
 
-void PluginRack::browse(const std::string& where, const std::string& row, int32_t row_id) {
-    ask_list({Job::Kind::Browse, 0, 0, where, 0, row_id, row}, where);
+uint32_t PluginRack::browse(const std::string& where, const std::string& row, int32_t row_id) {
+    return ask_list({Job::Kind::Browse, 0, 0, where, 0, row_id, row}, where);
 }
 
-void PluginRack::ask_list(Job job, std::string at) {
+uint32_t PluginRack::ask_list(Job job, std::string at) {
     const bool note_fx = job.kind == Job::Kind::NoteFxList;
+    uint32_t asked = 0;
     {
         std::lock_guard<std::mutex> held(lock);
-        job.generation = ++listing;
+        asked = job.generation = ++listing;
         if (at.empty()) at = listed_root.empty() ? root : listed_root;
         if (shown.root != root || shown.note_fx != note_fx || (!note_fx && shown.folder != at)) {
             View v;
@@ -1396,10 +1532,12 @@ void PluginRack::ask_list(Job job, std::string at) {
             v.looking = !root.empty();
             shown = std::move(v);
         }
+        shown.came_from = -1; // the row asked for is the new listing's to say, not the last one's
         jobs.push_back(std::move(job));
     }
     wake.notify_one();
     changed();
+    return asked;
 }
 
 void PluginRack::card_changed() {
@@ -1431,13 +1569,14 @@ void PluginRack::picker_shown(bool on) {
 }
 
 void PluginRack::browse_up() {
-    std::string out_of;
+    std::string out_of, up;
     {
         std::lock_guard<std::mutex> held(lock);
         if (shown.top) return;
         out_of = shown.folder;
+        up = shown.up;
     }
-    browse(fs::path(out_of).parent_path().string(), out_of);
+    browse(up.empty() ? fs::path(out_of).parent_path().string() : up, out_of);
 }
 
 void PluginRack::browse_note_fx(bool from_all) {
@@ -1478,6 +1617,7 @@ void PluginRack::run() {
                 free_retired();
                 idle_plugins();
                 watch_files();
+                retry_put_off();
                 continue;
             }
             job = std::move(jobs.front());
@@ -1486,7 +1626,9 @@ void PluginRack::run() {
         switch (job.kind) {
         case Job::Kind::Load: load(job); break;
         case Job::Kind::Unload: unload(job.entry, job.generation); break;
-        case Job::Kind::Sleep: sleep(job.entry, job.generation); break;
+        case Job::Kind::Sleep: // by the time its sync() gave them, or a few blocks where that has gone by
+            sleep(job.entry, job.generation, std::max(job.until, std::chrono::steady_clock::now() + retry_answer), true);
+            break;
         case Job::Kind::Browse:
         case Job::Kind::NoteFxList: {
             std::string at;
@@ -1524,6 +1666,7 @@ void PluginRack::list(const std::string& at, const std::string& row, int32_t row
         card = card_top;
     }
     load_index();
+    const bool with_store = offers_store.load(std::memory_order_acquire);
     View v;
     v.root = top;
     std::string found_root, found_top;
@@ -1534,13 +1677,32 @@ void PluginRack::list(const std::string& at, const std::string& row, int32_t row
              canonical_at = fs::weakly_canonical(at.empty() ? top : at, e);
         bool there = fs::exists(canonical_at, e); // deleted from the web page while it was listed
         bool device_folder = false;                // in a device's own plug-in folder (plugin/plugin_kinds.h)
-        for (const auto& [path, name] : device_folders()) device_folder = device_folder || under(fs::weakly_canonical(path, e), canonical_at);
+        const auto tops = device_folders();
+        for (const auto& [path, name] : tops) {
+            device_folder = device_folder || under(fs::weakly_canonical(path, e), canonical_at);
+            there = there || fs::weakly_canonical(path, e) == canonical_at; // one not made yet: its Get more row
+        }
         v.folder = (there && (under(canonical_card, canonical_at) || device_folder) ? canonical_at : canonical_top).string();
         v.top = v.folder == canonical_card.string();
         v.home = v.folder == canonical_top.string();
+        v.up = fs::path(v.folder).parent_path().string();
+        std::string device_top; // the device's folder at the top of Plugins listed now, as it gave it
+        for (const auto& [path, name] : tops)
+            if (fs::weakly_canonical(path, e).string() == v.folder) { device_top = path; v.name = name; v.up = canonical_top.string(); }
+        if (device_top.empty()) // a folder in one of them: as that one lists it
+            for (const auto& [path, name] : tops)
+                for (const auto& [inner, inner_name] : device_folders(path))
+                    if (fs::weakly_canonical(inner, e).string() == v.folder) v.name = inner_name;
         found_root = canonical_top.string(); found_top = canonical_card.string();
         auto here = describe_plugin(v.folder);
-        if (!here.folder && here.loadable()) { // a bundle of several, opened: a row for each plug-in in it
+        if (!device_top.empty()) { // Schwung's: a folder for each kind of module there is one of, then Get more
+            for (const auto& [path, name] : device_folders(device_top)) {
+                PluginFile f;
+                f.path = path; f.name = name; f.folder = true;
+                v.files.push_back(f);
+            }
+            if (has_more(device_top)) v.files.push_back(more_row(device_top));
+        } else if (!here.folder && here.loadable()) { // a bundle of several, opened: a row for each plug-in in it
             check_known({here});
             Known found;
             {
@@ -1576,7 +1738,12 @@ void PluginRack::list(const std::string& at, const std::string& row, int32_t row
                     auto name = fs::path(f.path).filename().string();
                     return name == "autorun" || name == "sample-base";
                 }), v.files.end());
+            if (v.home && with_store) v.files.push_back(store_row(top));
         }
+    } else { // no card: one Get more row alone, for every catalog there is, saying it needs one
+        for (const auto& kind : plugin_kinds())
+            if (kind_has_more(kind) && v.files.empty()) v.files.push_back(more_row("", "Needs a card"));
+        if (with_store && v.files.empty()) v.files.push_back(store_row("", "Needs a card"));
     }
     if (!row.empty())
         for (size_t n = 0; n < v.files.size(); ++n)
@@ -1594,6 +1761,7 @@ void PluginRack::list(const std::string& at, const std::string& row, int32_t row
                         f.note_fx = k.note_fx; f.plugins = unsigned(k.classes.size());
                         if (!k.name.empty() && f.plugins <= 1) f.name = k.name;
                     }
+        v.listing = listing_job;
         shown = std::move(v);
     }
     changed();
@@ -1746,7 +1914,8 @@ void PluginRack::write_note_fx_mark(const PluginFile& file, bool on) {
     if (!write_whole(path, text.data(), text.size(), true)) mark_failed = true;
 }
 
-// Every plug-in in the Plugins folder and the folders in it.
+// Every plug-in in the Plugins folder and the folders in it, and a device's own MIDI FX (in its folders at the top of
+// Plugins: Schwung's MIDI effects), each of which says it is one.
 void PluginRack::list_note_fx(const std::string& row, int32_t row_id) {
     load_index();
     std::string plugins;
@@ -1767,6 +1936,10 @@ void PluginRack::list_note_fx(const std::string& row, int32_t row_id) {
             }
         };
         walk(fs::weakly_canonical(plugins, e).string(), 0);
+        for (const auto& top : device_folders())
+            for (const auto& kind : device_folders(top.first))
+                for (auto& f : list_plugins(kind.first, false))
+                    if (!f.folder && f.note_fx == 1 && note_fx_why(f).empty()) note_fx_found.push_back(std::move(f));
         check_known(note_fx_found);
     }
     show_note_fx(row, row_id);
@@ -1801,6 +1974,7 @@ void PluginRack::show_note_fx(const std::string& row, int32_t row_id) {
         if (!row.empty())
             for (size_t n = 0; n < v.files.size(); ++n)
                 if (v.files[n].path == row && v.files[n].id == row_id) v.came_from = int(n);
+        v.listing = listing_job;
         shown = std::move(v);
     }
     changed();
@@ -1924,13 +2098,20 @@ void PluginRack::load(const Job& job) {
         changed();
     };
     std::error_code missing;
-    if (!fs::exists(path, missing)) { fail("Not on the card"); return; }
+    if (!fs::exists(path, missing)) { fail(plugin_not_on_card); return; }
     if (!file.loadable()) { fail(file.folder ? "Not a plug-in" : file.why); return; }
+    if (!job.note_fx && !insert_why(file).empty()) { fail(insert_why(file)); return; } // a device's MIDI FX, in a chain
+    // And the other way: a device's synth or audio effect (its kind says it is no MIDI FX), in a MIDI FX slot. One whose
+    // kind says neither opens, and its notes go past it (PluginHandle::sends_notes).
+    if (job.note_fx && file.format == PluginFormat::Device && file.note_fx == 0) { fail(note_fx_why(file)); return; }
+    double device_rate = job.rate > 0 ? job.rate : 44100.0;
+    // What the plug-in itself runs at: in a MIDI FX slot the device's, as its notes' frames are the block's.
+    double rate = file.fixed_rate && !job.note_fx ? double(file.fixed_rate) : device_rate;
     std::unique_ptr<juce::AudioPluginInstance> device_made; // a device's own kind (plugin/plugin_kinds.h): opened where it is
     if (file.format == PluginFormat::Device) {
         const PluginKind* kind = plugin_kind(file.kind);
         std::string why;
-        if (kind && kind->open) device_made = kind->open(file, job.rate > 0 ? job.rate : 44100.0, int(EngineHost::block), why);
+        if (kind && kind->open) device_made = kind->open(file, rate, int(EngineHost::block), why);
         if (!device_made) { fail(why.empty() ? "Could not open it" : why); return; }
     }
     if (!device_made && !ensure_plugin_support()) { fail("Plug-in support missing"); return; }
@@ -1942,9 +2123,6 @@ void PluginRack::load(const Job& job) {
 
     std::unique_ptr<juce::AudioPluginInstance> instance;
     juce::String why;
-    double device_rate = job.rate > 0 ? job.rate : 44100.0;
-    // What the plug-in itself runs at: in a MIDI FX slot the device's, as its notes' frames are the block's.
-    double rate = file.fixed_rate && !job.note_fx ? double(file.fixed_rate) : device_rate;
     int block = int(EngineHost::block);
     bool nam = false;      // Neural Amp Modeler: its folders made (plugin/nam.h); its pages are the library's (page_library.h)
     if (device_made) {
@@ -2100,22 +2278,29 @@ void PluginRack::unload(unsigned entry, uint32_t generation) {
 }
 
 // Freeze plan F2d: the plug-in's state as it is now kept for when it wakes (one still opening keeps the state it was
-// to open with), then let go. The audio thread hands it back and free_retired() frees it here, never on the MIDI or
-// audio thread.
-void PluginRack::sleep(unsigned entry, uint32_t generation) {
+// to open with; an entry given a state since, by a project opened or an undo, that one), then let go. A working one
+// whose state cannot be read whole (another thread holds it, or a Schwung module's own state not answered in time)
+// plays on, its sleep put off and asked again later (retry_put_off()): it never sleeps with an older state. The audio
+// thread hands it back and free_retired() frees it here, never on the MIDI or audio thread.
+void PluginRack::sleep(unsigned entry, uint32_t generation, std::chrono::steady_clock::time_point until, bool wait) {
     PluginHandle* old = nullptr;
     {
         std::lock_guard<std::mutex> held(lock);
         auto& e = entries[entry];
         if (e.generation != generation || !e.asleep) return;
+        if (e.live && !e.reload) {
+            std::vector<uint8_t> now;
+            const auto read = read_state(*e.live->instance, now, until, wait);
+            if (read != StateRead::Whole && (e.sleeping || read == StateRead::Held)) {
+                e.put_off(true, std::chrono::steady_clock::now());
+                return;
+            }
+            e.state = std::move(now);
+        }
         old = e.live;
         e.live = nullptr;
-        if (old) {
-            juce::MemoryBlock block;
-            old->instance->getStateInformation(block);
-            e.state.assign(static_cast<const uint8_t*>(block.getData()), static_cast<const uint8_t*>(block.getData()) + block.getSize());
-            retiring.push_back(old);
-        }
+        e.sleeping = e.sleep_put_off = false;
+        if (old) retiring.push_back(old);
     }
     if (old && !offer(entry, nullptr)) {
         std::lock_guard<std::mutex> held(lock);
@@ -2299,8 +2484,7 @@ void PluginRack::restart(PluginHandle* handle) {
             std::fprintf(stderr, "plugins: %s asked to restart as it opened, left as it is\n", entry.file.name.c_str());
             return;
         }
-        keep_state(entry);
-        entry.reload = true; // the next sync() opens it again
+        if (keep_state(entry, std::chrono::steady_clock::now() + state_wait)) entry.reload = true; // the next sync() opens it again (else once its state is read whole)
         const std::string& said = entry.file.name;
         if (std::find(reload_notices.begin(), reload_notices.end(), said) == reload_notices.end())
             reload_notices.push_back(said);
@@ -2318,6 +2502,7 @@ void PluginRack::screen_view(const ScreenView& view) {
         if (screen_stop) return;
         if (view.entry != no_plugin && !screen_thread.joinable()) screen_thread = std::thread([this] { screen_run(); });
         poke = view != screen_now;
+        if (view.entry != screen_now.entry || view.area != screen_now.area || view.rows != screen_now.rows) ++screen_page;
         screen_now = view;
         screen_poked = screen_poked || poke;
     }
@@ -2329,7 +2514,7 @@ uint8_t PluginRack::screen_keys(unsigned entry) const {
     std::lock_guard<std::mutex> held(lock);
     const auto& e = entries[entry];
     if (!e.live || e.status != PluginStatus::Ready || !e.live->has_screen || !e.live->screen_source) return 0;
-    return uint8_t(e.live->screen_source->screenKeys() & (screen_key_mute | screen_key_erase | screen_key_back | screen_key_knobs | screen_key_pads));
+    return uint8_t(e.live->screen_source->screenKeys() & (screen_key_mute | screen_key_erase | screen_key_back | screen_key_knobs | screen_key_pads | screen_key_up | screen_key_sets));
 }
 
 void PluginRack::set_unheard(unsigned entry, bool on) {
@@ -2365,13 +2550,31 @@ bool PluginRack::screen_pads(unsigned entry, std::array<uint32_t, 16>& out) cons
     return e.live->waker->screenPads(out); // the plug-in's own (a companion screen sets none)
 }
 
-void PluginRack::screen_input(unsigned entry, const ScreenInput& input) {
+bool PluginRack::screen_input(unsigned entry, const ScreenInput& input) {
     {
         std::lock_guard<std::mutex> held(screen_lock);
-        if (entry != screen_now.entry || screen_inputs.size() >= 64) return; // not the page in view; a flood: dropped
-        screen_inputs.emplace_back(entry, input);
+        // Not the page in view; a flood (64 on their way, held for a frame or not yet handed on): not taken.
+        if (entry >= max_plugins || entry != screen_now.entry || screen_sent - screen_done.load(std::memory_order_acquire) >= 64) return false;
+        screen_inputs.push_back({screen_page, entry, input});
+        ++screen_sent;
     }
     screen_wake.notify_one();
+    return true;
+}
+
+void PluginRack::screen_text(unsigned entry, const std::string& text, bool cancelled) {
+    {
+        std::lock_guard<std::mutex> held(screen_lock);
+        if (screen_texts.size() >= 4) { screen_texts.pop_front(); screen_done.fetch_add(1, std::memory_order_acq_rel); }
+        screen_texts.push_back({entry, text, cancelled});
+        ++screen_sent;
+    }
+    screen_wake.notify_one();
+}
+
+bool PluginRack::screen_settled() const {
+    std::lock_guard<std::mutex> held(screen_lock);
+    return screen_done.load(std::memory_order_acquire) == screen_sent;
 }
 
 ScreenPicturePtr PluginRack::screen_picture() const {
@@ -2391,11 +2594,18 @@ void PluginRack::screen_run() {
     const auto start = Clock::now();
     std::vector<uint32_t> canvas(size_t(picture_width) * picture_rows_most, 0);
     std::array<std::shared_ptr<ScreenPicture>, 3> pool {};
-    std::deque<std::pair<unsigned, ScreenInput>> inputs;
+    std::deque<QueuedInput> inputs;
+    std::deque<ScreenText> texts;
     const PluginHandle* drawn = nullptr;
+    uint32_t drawn_generation = 0;
     unsigned drawn_entry = no_plugin;
     uint8_t drawn_area = 0;
     uint16_t drawn_rows = 0;
+    uint32_t page = 0, drawn_page = 0;
+    // Inputs and names handed to the plug-in since its last frame: done once a frame is drawn after them. Dropped
+    // ones are done at once.
+    uint64_t handed = 0;
+    auto done_with = [&](uint64_t n) { if (n) screen_done.fetch_add(n, std::memory_order_acq_rel); };
     uint32_t serial = 0;
     bool whole = true, owed = false, ask_controls = false;
     Clock::time_point last = start - std::chrono::seconds(1);
@@ -2411,16 +2621,24 @@ void PluginRack::screen_run() {
         ScreenView view;
         {
             std::unique_lock<std::mutex> held(screen_lock);
-            screen_wake.wait_for(held, wait, [&] { return screen_stop || screen_poked || !screen_inputs.empty(); });
+            screen_wake.wait_for(held, wait, [&] { return screen_stop || screen_poked || !screen_inputs.empty() || !screen_texts.empty(); });
             if (screen_stop) return;
             owed = owed || screen_poked;
             screen_poked = false;
             view = screen_now;
+            page = screen_page;
             for (auto& in : screen_inputs) inputs.push_back(in);
             screen_inputs.clear();
+            for (auto& t : screen_texts) texts.push_back(std::move(t));
+            screen_texts.clear();
         }
-        inputs.erase(std::remove_if(inputs.begin(), inputs.end(), [&](const auto& in) { return in.first != view.entry; }), inputs.end());
-        if (view.entry >= max_plugins) { wait = rest; drawn = nullptr; companions_idle(); continue; }
+        // An input made on another page than the one in view now (left before it was drawn, or gone): dropped, never
+        // handed to this one; names likewise, by their entry.
+        const size_t queued = inputs.size() + texts.size();
+        inputs.erase(std::remove_if(inputs.begin(), inputs.end(), [&](const auto& in) { return in.page != page || in.entry != view.entry; }), inputs.end());
+        texts.erase(std::remove_if(texts.begin(), texts.end(), [&](const auto& t) { return t.entry != view.entry; }), texts.end());
+        done_with(queued - inputs.size() - texts.size());
+        if (view.entry >= max_plugins) { wait = rest; drawn = nullptr; done_with(std::exchange(handed, 0)); companions_idle(); continue; }
         wait = tick;
         PluginHandle* h = nullptr;
         bool companion = false;
@@ -2438,7 +2656,10 @@ void PluginRack::screen_run() {
             const auto& e = entries[view.entry];
             if (e.live != h || !h->has_screen) h = nullptr;
         }
-        if (!h || !h->screen_source) { wait = missing; continue; }
+        auto drop_all = [&] { done_with(inputs.size() + texts.size() + std::exchange(handed, 0)); inputs.clear(); texts.clear(); };
+        // The entry loading, emptied, or with nothing to draw: what was held for its page is dropped, never handed to
+        // whatever opens there next.
+        if (!h || !h->screen_source) { wait = missing; drop_all(); continue; }
         auto* source = h->screen_source;
         // A companion that crashed, hung or misbehaved (plugin/companion_screen.h): its plug-in's pages again, the
         // shell says whose once, the log why.
@@ -2456,14 +2677,26 @@ void PluginRack::screen_run() {
             }
             return true;
         };
-        if (stopped()) { drawn = nullptr; wait = missing; continue; }
-        if (h != drawn || view.entry != drawn_entry || view.area != drawn_area || view.rows != drawn_rows) {
-            drawn = h; drawn_entry = view.entry; drawn_area = view.area; drawn_rows = view.rows;
+        if (stopped()) { drawn = nullptr; wait = missing; drop_all(); continue; }
+        const bool other = h != drawn || h->generation != drawn_generation;
+        if (other || view.entry != drawn_entry || view.area != drawn_area || view.rows != drawn_rows || page != drawn_page) {
+            // Another plug-in in the entry, under the same page (replaced, opened again between two looks): what was
+            // held was for the one last drawn.
+            if (other && drawn && view.entry == drawn_entry && page == drawn_page) drop_all();
+            drawn = h; drawn_generation = h->generation;
+            drawn_entry = view.entry; drawn_area = view.area; drawn_rows = view.rows; drawn_page = page;
             whole = owed = ask_controls = true;
         }
         if (source->takeRedraw()) owed = true;
-        while (!inputs.empty()) {
-            const auto& in = inputs.front().second;
+        // Inputs and names wait for the page's first whole frame: drawing it may start the page over (a Schwung
+        // module's pages do), which would undo what they did.
+        while (!whole && !texts.empty() && source->screenText(texts.front().text, texts.front().cancelled)) { // a name it asked for
+            texts.pop_front();
+            ++handed;
+            owed = ask_controls = true;
+        }
+        while (!whole && !inputs.empty()) {
+            const auto& in = inputs.front().input;
             static_assert(uint32_t(ScreenKey::Mute) == SAMPLE_SCREEN_MUTE && uint32_t(ScreenKey::Erase) == SAMPLE_SCREEN_ERASE
                           && screen_key_mute == SAMPLE_SCREEN_KEY_MUTE && screen_key_erase == SAMPLE_SCREEN_KEY_ERASE);
             bool used = false;
@@ -2473,6 +2706,7 @@ void PluginRack::screen_run() {
                 screen_left |= 1u << view.entry;
             }
             inputs.pop_front();
+            ++handed;
             owed = ask_controls = true;
         }
         auto take_actions = [&] { // what the page asked of the host: the shell's to do (take_screen_actions())
@@ -2484,7 +2718,7 @@ void PluginRack::screen_run() {
             }
         };
         take_actions();
-        if (stopped()) { drawn = nullptr; wait = missing; inputs.clear(); continue; }
+        if (stopped()) { drawn = nullptr; wait = missing; drop_all(); continue; }
         const auto now = Clock::now();
         if (owed && now - last < gap) {
             wait = std::chrono::duration_cast<milliseconds>(gap - (now - last)) + milliseconds(1);
@@ -2509,13 +2743,14 @@ void PluginRack::screen_run() {
             for (unsigned k = 0; k < 3; ++k) { frame.pots[k] = view.pots[k]; frame.pots_live[k] = view.live[k]; }
             bool changed = false;
             const bool done = source->screenDraw(frame, changed);
-            if (stopped()) { drawn = nullptr; wait = missing; continue; }
+            if (stopped()) { drawn = nullptr; wait = missing; drop_all(); continue; }
             if (done && source->screenLeft()) { // out by itself (Back at its top, seen on this frame)
                 std::lock_guard<std::mutex> held(screen_lock);
                 screen_left |= 1u << view.entry;
             }
             if (done) take_actions();
             if (done) {
+                screen_frames_drawn.fetch_add(1, std::memory_order_acq_rel);
                 last = now;
                 owed = false;
                 ask_controls = true;
@@ -2540,6 +2775,8 @@ void PluginRack::screen_run() {
                     h->screen_drawn = true;
                 }
                 whole = false;
+                done_with(std::exchange(handed, 0)); // what was handed on before it, shown
+                if (!inputs.empty() || !texts.empty()) wait = milliseconds(1); // held for this frame: on now
             }
         }
         if (ask_controls) {

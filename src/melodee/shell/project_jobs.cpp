@@ -27,24 +27,35 @@
 namespace melodee {
 
 void Context::ask_new_project() {
-    // Autosave Off (issue 18): a project with a file is not saved first either, its changes are left behind (3)
-    ask(*this, UiState::Ask::NewProject, !dirty ? 0 : project_path.empty() ? 2 : !saves_by_hand(ui.settings.autosave, project_path) ? 1 : 3);
+    // Asked once no save of the open project is on its way (shell/ask.h leave_saved(), fix round 1), the target as
+    // things are then: 0 nothing unsaved, 1 saved first, 2 never saved, 3 left as last saved (Autosave Off, issue 18:
+    // a project with a file is not saved first either).
+    HeldLeave leave;
+    leave.kind = UiState::Ask::NewProject;
+    leave.asks = HeldLeave::Asks::Always;
+    leave_saved(*this, leave);
 }
 
-void Context::start_new_project(bool kit) {
-    if (saves_before_leaving(ui.settings.autosave, dirty, project_path)) save_project(); // Autosave Off: left as it was saved
+bool Context::start_new_project(bool kit, bool save) {
+    if (save) { // saved first: the new project once the file is written (task 8F); late or refused, asked again
+        HeldLeave leave;
+        leave.kind = UiState::Ask::NewProject;
+        leave.kit = kit;
+        if (!leave_saved(*this, leave)) return false;
+    }
     if (app_profile().stock_projects && app_profile().blank_project && store) { // the MPC's blank project, unsaved (app_profile.h)
         store->new_stock();
         notice(ui::Icon::Check, "New project");
-        return;
+        return true;
     }
     // KIT: the MPC's factory kit on track 1 (shell/lesson.h), onto an empty kit while it loads. Not there (another
     // firmware): no tracks, as NEW.
     const bool factory = kit && store && std::filesystem::exists(factory_kit_path);
     new_project(factory);
     notice(ui::Icon::Check, "New project");
-    if (factory) { open(PageId::Stage); load_kit_file(factory_kit_path, factory_kit_name); return; }
+    if (factory) { open(PageId::Stage); load_kit_file(factory_kit_path, factory_kit_name); return true; }
     offer_new_track(*this); // no tracks: the track types on track 1 at once
+    return true;
 }
 
 // The name is not used: load_kit() names the kit by its file. The header's job pill shows the load while it runs
@@ -266,8 +277,8 @@ void Context::card_access() {
     if (!card || card_away(ui.card)) return;
     ui.sheet_open = false; ui.move_open = false;
     if (card_hold != CardHold::None) { open(PageId::CardAccess); return; } // asked already
-    if (audio_take_track >= 0 || (audio_tracks && audio_tracks->writing()) || (printer && printer->busy())) {
-        notice(ui::Icon::Ban, "Still writing"); // a take or a print on its way to the card
+    if (audio_take_track >= 0 || (audio_tracks && audio_tracks->writing()) || (printer && printer->busy()) || latest_save_out()) {
+        notice(ui::Icon::Ban, "Still writing"); // a take, a print or the project on its way to the card
         return;
     }
     card_hold = CardHold::PuttingDown;

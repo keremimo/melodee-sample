@@ -2,6 +2,80 @@
 
 Changes in Melodee for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
 
+## 1.0.1 (2026-12-18)
+
+### Fixed
+
+- **Schwung modules use only the card.** Modules have `/data/UserData` written into their code, which is the MPC's internal storage. Melodee now rewrites those paths in the module's copy in RAM, so everything a module reads and writes is in `Melodee/Schwung` on the card. Anything that still names `/data/UserData` is refused. Nothing of `/data` is covered, linked or used for modules any more.
+- Modules no longer stay unloaded with **Schwung's folder is not set up**.
+
+## 1.0.0 (2026-12-17)
+
+### Added
+
+- **Get more plug-ins.** Melodee installs plug-ins from Ellic Studio's signed list: the Melodee synths, MPC Plaits, Neural Amp Modeler and GreasyCratez's effects with their panels.
+  - On the MPC: **Get more**, at the end of the plug-in picker's main list. **B3** installs, updates and loads, **B2** removes.
+  - In the browser: the **Get more** tab of **http://melodee.local**. It holds Schwung's modules too.
+  - It needs a card and the internet, through your computer, a USB Ethernet adapter or an iPhone. Files you added to a plug-in's folder stay when it is updated.
+  - A plug-in that a track uses opens again after its update, with its settings. The track is silent for a moment.
+- **Schwung modules.** Synths, audio effects and MIDI effects made for [Schwung](https://github.com/charlesvestal/schwung) on Ableton Move play in Melodee.
+  - Install, update and remove them on the web page's new **Get more** tab, under **Schwung**. Share your computer's internet with the MPC first: the page shows how on macOS, Windows and Linux. **Install from a file** takes a module's archive without the internet.
+  - Or on the MPC itself: **Get more**, at the end of the plug-in picker's **Schwung** folder, lists the modules for the slot you opened the picker for. **B3** installs one while the song plays, its row showing how far it is, then loads it into that slot. **B2** removes one, once you confirm. Without the internet it lists the catalog it last read and says how to share your computer's internet.
+  - They are in the plug-in picker's **Schwung** folder: synths as instruments, audio effects in effect chains, MIDI effects in the MIDI FX list.
+  - Their own pages and **My Presets** work with the MPC's controls. The project keeps each module's settings.
+  - Modules and everything they save are in `Melodee/Schwung` on the card.
+  - Tools and overtake modules are Move only, and the page says which few others cannot run on the MPC, and why: Structor, StreamRTSP and AirPlay. Radio Garden runs, with the computer's internet.
+  - Webstream searches and plays: installing it installs a Python of its own with it, into its folder on the card (about 26 MB more to download, 41 MB on the card). A Webstream installed before says so on its row: **Install again**.
+  - A module's keys and tokens are typed in its settings on that page (**Details**, **Settings**) and kept on the card; one saved is used from the next time the module is loaded. Webstream's Crate Dig needs a free Discogs token, and its Freesound source a free Freesound key.
+  - A module that listens to the input hears the source chosen on Record (Mic, Rear or USB) at its gain, at 44.1 kHz only. With Resample or a track as the source it hears silence.
+  - A slot whose module is no longer on the card says **NOT INSTALLED**; **WON'T OPEN** is for a module that is there but does not open. Install it again and load the project again.
+  - The plug-in picker opens where you last left it for instruments, effects and MIDI FX, each with its own folder. After a restart it starts at the top.
+  - A module that starts a program of its own, such as Radio Garden, no longer makes the sound drop out.
+  - A Mac can be left without an address on the cable when it stops sharing its internet. When nothing on the cable answers the MPC after sharing stops, Melodee turns the MPC's USB network off for five seconds and on again, once, as unplugging the cable would, within about half a minute and with nothing to press. If melodee.local still does not open, unplug the USB-C cable and plug it back in.
+- **Record to notes.** **SAMPLE RECORD** on a plug-in, keygroup or MIDI track records what you play or sing and writes it as notes into a clip of that track.
+  - **SHIFT** + **B1** (**NOTES**) sets what plays (**Voice**, **Guitar**, **Bass**, **Piano** or **Other**), **Mono** or **Poly**, and what happens to bends.
+  - After a take, **SENSITIVITY**, **PLAY** and **BENDS** change the clip it made.
+  - **BENDS**: **Off**, **Steps** (each semitone a bend holds is its own note) or **Bend** (one note, with the bend in the clip's pitch bend lane).
+  - **SHIFT** + **SAMPLE RECORD** (Audio Recall) does the same with the last phrase you played.
+  - Chords in **Poly** are a draft: expect to correct some notes on Roll.
+  - With **Guitar** and **Piano**, a network trained on that instrument finds the notes, on the MPC itself. It gets more chord notes right and takes about as long as the take. You can go on working meanwhile, and push the encoder to stop it.
+  - **LIVE**: **SHIFT** + **B3** on Record plays the track from a guitar or a bass as you play it, one note at a time. **SEQ RECORD** keeps the notes. It works with **SOUND** on **Guitar** or **Bass**.
+- **USB Ethernet.** A USB Ethernet adapter in a powered hub puts the MPC online, with **USB HOST** On.
+  - Plug-ins and modules download without a computer.
+  - Any device on the network can open **http://melodee.local** with the PIN the MPC shows: **Settings** > **SYSTEM** > **NETWORK**. **B3** (**NEW PIN**) signs every browser out.
+- **An iPhone's internet.** An iPhone in a powered hub puts the MPC online through its Personal Hotspot, with **USB HOST** On. Tap **Trust** on the phone the first time. It uses the phone's mobile data.
+- **Two more loops for kit pads.** **LOOP** now goes through On, Ping-pong, Quantum and Off.
+  - **Ping-pong** plays to the end, back to the loop point and up again (issue 167).
+  - **Quantum** holds the tail of the sound at its level, so a bass note, a chord or a cymbal sustains for as long as the pad plays. **END** sets where it is held.
+- **Light pad response.** **Pad response** in Settings' **PADS** has a fifth choice, **Light**, before **Soft**: gentle taps play louder and the faintest is still heard.
+
+### Changed
+
+- **Save Sample keeps the pad's settings.** **SHIFT** + **SAMPLE SELECT** on a kit asks for a name and saves the pad as a new sample, with its tune, warp, envelopes, filter and effects in the file, for use in any project (issue 203). The pad does not change. Before, it saved the sample without its settings under its own name.
+- **A project opens in SEQ or SAMPLE**, whichever it was saved in (issue 201). A project saved before this opens in SAMPLE.
+- **Roll shows where the cursor is** on its ruler at every zoom, as bar, beat and step (issue 198).
+- **Type names without T9.** Pad 8 (**T9**) on the Name sheet switches T9 off. Tap a key again to go through its letters, as on a phone; letters typed this way are never changed to a word.
+- **The PRINT sheet on a plug-in or keygroup track is on Record's B3.** Before, **SAMPLE RECORD** opened it at once.
+- **File sharing is off until you turn it on**, in **SETTINGS** > **SYSTEM** > **FILE SHARING** (firmware 1.3.0.12). While it is on, anyone on the connected computer can change every file on the card. It is off after this update too, even if you used it before.
+
+### Fixed
+
+- The web page refuses a change sent by another website open in the computer's browser, by the page it names (`Origin`). It already needed a header that only Melodee's page sends.
+- **USB HOST** on firmware 1.3: the MPC no longer restarts by itself while USB HOST is On (issue 170).
+- A save the card refuses (card full, locked or taken out) no longer loses your changes. The project stays open and **UNSAVED**, a notice says why (**Unsaved · card full**), and the background save tries again. **NEW**, **LOAD**, **REVERT** and the Exit screen wait until the project is saved, or until a **SAVE** still on its way has ended, even with Autosave off; if the card refuses, they ask, so you can leave without saving or stay. A project with no changes stays saved as it was.
+- **POWER OFF** and **MPC APP** on the Exit screen work over an empty track's track types and its plug-in list. Before, only **STAY** answered there.
+- A track that is the input's source, with **MONITOR** on, can be muted. Before, it kept playing through the input with **Mute** on **Audio**, and with another track soloed. A take still records it while it is muted (issue 199).
+- **FOLLOW** set to Next, Previous or Any no longer skips an empty clip that has a follow action of its own: the clip stays silent for as long as its **AFTER** says. Putting the follow action on all tracks includes the empty clips that the scene keeps (issue 190).
+- The pad of the scene that plays blinks when you launch it again, until it restarts (issue 195).
+- Roll's header shows how many notes are selected, and **SELECT**, **COPY** and **LOOP** (issue 198).
+- Roll's rows have a line between them, and the groups of four pads on a kit can be told apart, in every palette (issue 198).
+
+## 0.18.1 (2026-12-17)
+
+### Fixed
+
+- A zip with a companion screen installs in the right place, from the web page or copied into `Melodee/Plugins`. Before, MoodRing Panel's zips left a folder in **Plugins** that did not open as a plug-in.
+
 ## 0.18.0 (2026-12-15)
 
 ### Added

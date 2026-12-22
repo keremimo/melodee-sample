@@ -39,6 +39,7 @@
 #include "melodee/model/project_file.h"
 #include "melodee/model/scene_links.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/shell/print_engine.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/record_place.h"
 #include "melodee/shell/roll.h"
@@ -100,8 +101,15 @@ void Context::send(const Command& command) {
     }
 }
 
-bool Context::save_project_to(const std::string& path, bool replace) {
-    if (!store || path.empty()) return false;
+uint32_t Context::save_project_to(const std::string& path, bool replace) {
+    if (!store || path.empty()) return 0;
+    // A REVERT waiting for the save on its way (shell/ask.h leave_saved()): nothing more is written until it is asked,
+    // so its yes brings back that save's file, not the changes it is to drop.
+    if (held_leave.kind == UiState::Ask::RevertProject) { notice(ui::Icon::Ban, "Still saving"); return 0; }
+    const bool changed = dirty; // refused, changed again only if it was (fix round 1)
+    if (!file_save_out()) // what is surely on the card, as this save is asked for (task 8F): back to it if it is refused
+        save_anchor = {project_path, project.name, audio_sent_path, import_unsaved, ui.overview_new, changed};
+    else save_anchor.changed = save_anchor.changed || changed;
     const int new_pad = project_path.empty() ? ui.overview_new : -1; // the Set Overview's empty pad, at its first save
     if (project_path.empty()) ui.overview_new = -1;
     auto name = std::filesystem::path(path).stem().string();
@@ -110,13 +118,15 @@ bool Context::save_project_to(const std::string& path, bool replace) {
     keep_chop();                  // Chop's slices into their WAV files (and older projects' chops)
     free_unused_samples();        // and no slot nothing uses (roadmap P3)
     PluginStates states;
-    if (plugins) states = plugins->states(); // each plug-in's state as it is now, beside the project
+    uint32_t late = 0;
+    if (plugins) states = plugins->states(&late); // each plug-in's state as it is now, beside the project
     // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3)
     const std::string from = project_path.empty() ? audio_staging_from : project_path;
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
-    write_selected_track(bytes, ui.track); // issue 187: it opens on this track again
-    if (app_profile().stock_projects) store->save(path, bytes, from);
+    write_selected_track(bytes, ui.track, in_seq_mode(ui)); // issues 187, 201: it opens on this track and mode again
+    uint32_t number = 0;
+    if (app_profile().stock_projects) number = store->save(path, bytes, from);
     else { // issue 90: the file names the project's own copies of its samples (shell/project_samples.h), made first
         auto plan = plan_collect(project, path, [this](unsigned slot) {
             for (const auto& f : pending_files) if (f.slot == int(slot)) return true; // still being written: the next save
@@ -136,15 +146,101 @@ bool Context::save_project_to(const std::string& path, bool replace) {
         give_back(project, left);
         name_copies(project, plan, true); // the open project plays on from the files it has
         write_jams(collected, jams);
-        write_selected_track(collected, ui.track);
-        store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
+        write_selected_track(collected, ui.track, in_seq_mode(ui));
+        number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
     }
-    if (new_pad >= 0) store->claim_pad(path, new_pad);
+    if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
     if (project_path.empty() && !audio_staging_from.empty()) audio_sent_path = path; // its takes play on from where they are
     project_path = path;
-    dirty = false;
+    plugins_late = late != 0;
+    dirty = plugins_late; // a plug-in not read whole: still changed, until a save reads it
     import_unsaved = false;
-    return true;
+    // Counted saved as the header shows it while it writes; refused, save_ends() makes it changed again if it was. An
+    // edit made meanwhile sets `dirty` again and stays a change whichever way it ends.
+    saves_out.push_back({number, path, project.name, audio_sent_path, false, false, false, changed});
+    last_save = number;
+    return number;
+}
+
+unsigned Context::save_ends() {
+    if (!store) return 0;
+    unsigned out = 0;
+    for (const auto& end : store->take_save_ends()) {
+        saves_ended.push_back(end);
+        if (saves_ended.size() > 32) saves_ended.erase(saves_ended.begin());
+        auto it = std::find_if(saves_out.begin(), saves_out.end(), [&](const SaveOut& s) { return s.number == end.number; });
+        if (it == saves_out.end()) continue;
+        const SaveOut s = std::move(*it);
+        saves_out.erase(it);
+        if (s.other) continue; // a project no longer open
+        const bool written = end.refused == SaveRefusal::None;
+        if (s.temp) { // the stock app's temp project: the project's own file and `dirty` are not its
+            if (!written && end.number == last_temp) { out |= TempRefused; say_refused(end.refused, true); }
+            continue;
+        }
+        if (written) {
+            if (!s.gone) { // the card's file now; what saves still on their way carry is not in it
+                bool after = false;
+                for (const auto& o : saves_out) after = after || (!o.other && !o.temp && o.changed);
+                save_anchor = {s.path, s.name, s.audio_sent, false, -1, after};
+            }
+            if (end.number == last_save) save_refused = false;
+            continue;
+        }
+        if (end.number != last_save) continue; // a later save carries the same changes: its end says
+        save_refused = true;
+        dirty = dirty || save_anchor.changed; // as before it: changed (UNSAVED, the background save tries again, leaving asks), or clean
+        project_path = save_anchor.path; // a first save refused: never saved, no file, no pad
+        std::snprintf(project.name, sizeof(project.name), "%s", save_anchor.name.c_str());
+        audio_sent_path = save_anchor.audio_sent;
+        import_unsaved = save_anchor.import_unsaved;
+        if (project_path.empty()) ui.overview_new = save_anchor.overview_new;
+        say_refused(end.refused, dirty);
+        out |= FileRefused;
+    }
+    return out;
+}
+
+Context::SaveState Context::save_state(uint32_t number) const {
+    if (!number) return SaveState::Written;
+    for (const auto& s : saves_out) if (s.number == number) return SaveState::Out;
+    for (const auto& e : saves_ended) if (e.number == number) return e.refused == SaveRefusal::None ? SaveState::Written : SaveState::Refused;
+    return SaveState::Written;
+}
+
+bool Context::file_save_out() const {
+    for (const auto& s : saves_out) if (!s.other && !s.temp) return true;
+    return false;
+}
+
+uint32_t Context::latest_save_out() const {
+    uint32_t latest = 0;
+    for (const auto& s : saves_out) if (!s.other) latest = std::max(latest, s.number);
+    return latest;
+}
+
+void Context::say_refused(SaveRefusal why, bool unsaved) {
+    if (!unsaved) { // nothing changed (the header says SAVED): only that this save failed, and why
+        switch (why) {
+        case SaveRefusal::Full: notice(ui::Icon::Save, "Failed \xc2\xb7 card full"); break;
+        case SaveRefusal::NoCard: notice(ui::Icon::Save, "Failed \xc2\xb7 no card"); break;
+        case SaveRefusal::ReadOnly: notice(ui::Icon::Save, "Failed \xc2\xb7 read only"); break;
+        default: notice(ui::Icon::Warn, "Could not save"); break;
+        }
+        return;
+    }
+    switch (why) { // the Project page says it in full ("Could not save: card full")
+    case SaveRefusal::Full: notice(ui::Icon::Warn, "Unsaved \xc2\xb7 card full"); break;
+    case SaveRefusal::NoCard: notice(ui::Icon::Card, "Unsaved \xc2\xb7 no card"); break;
+    case SaveRefusal::ReadOnly: notice(ui::Icon::Warn, "Unsaved \xc2\xb7 read only"); break;
+    default: notice(ui::Icon::Warn, "Could not save"); break;
+    }
+}
+
+void Context::file_gone() {
+    if (project_path == save_anchor.path) save_anchor.path.clear();
+    for (auto& s : saves_out) if (s.path == project_path) s.gone = true;
+    project_path.clear(); // still open, but no longer on the card
 }
 
 // Roadmap P3: a sample slot no pad's layer plays, no undo or redo could bring back onto one, no file being made
@@ -166,7 +262,13 @@ unsigned Context::free_unused_samples() {
     return freed;
 }
 
-bool Context::save_project() { return save_project_to(project_path.empty() && store ? store->free_path("") : project_path); }
+uint32_t Context::save_project() { return save_project_to(project_path.empty() && store ? store->free_path("") : project_path); }
+
+void Context::save_and_say() {
+    if (!save_project()) return; // none asked for (no card, or a REVERT waiting: said)
+    if (plugins_late) notice(ui::Icon::Warn, "Plug-in was busy"); // saved, one not as it is now: SAVE again
+    else notice(ui::Icon::Save, project.name[0] ? notice_name(project.name) : std::string("Saved"));
+}
 
 // Background save (shell/autosave.h): into its own file; with none yet, a new one named after the project
 // (an imported project keeps its name), else Project N. False when there is no card to save to.
@@ -184,12 +286,20 @@ bool Context::autosave() {
 
 // stock_projects (shell/app_profile.h): the background save goes into the stock app's temp project, as the stock
 // app keeps one; the project's own file is written only by SAVE.
-void Context::autosave_temp() {
-    if (!store) return;
+uint32_t Context::autosave_temp() {
+    if (!store) return 0;
     keep_chop(); // the stock app writes Chop's slices into the temp project's copy of the sample as it goes
     PluginStates states;
-    if (plugins) states = plugins->states();
-    store->save_temp(melodee::save_project(project, patterns, &states, &prints), temp_serial);
+    uint32_t late = 0;
+    if (plugins) states = plugins->states(&late);
+    plugins_late = late != 0;
+    const uint32_t number = store->save_temp(melodee::save_project(project, patterns, &states, &prints), temp_serial);
+    SaveOut out;
+    out.number = number;
+    out.temp = true;
+    saves_out.push_back(out);
+    last_temp = number;
+    return number;
 }
 
 void Context::new_project(bool kit) {
@@ -232,7 +342,13 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     const auto files_cursor = ui.files_cursor, files_count = ui.files_count;
     const auto files_drive = ui.files_drive;
     const auto project_cursor = ui.project_cursor, project_rows = ui.project_rows; // the Project list's, as it was left
+    // The Set Overview's Play (shell/set_overview.h): the project it opened comes in under the Overview, the pad still
+    // picked, and is played once it is in (overview_tick). Left meanwhile: as any load.
+    const bool overview_waits = overview_load > load_ended && ui.page == PageId::Overview;
+    const auto overview_page = ui.overview_page;
+    const auto overview_pick = ui.overview_pick;
     ui = UiState {};
+    if (overview_waits) { ui.page = PageId::Overview; ui.overview_page = overview_page; ui.overview_pick = overview_pick; }
     ui.pots = keep;
     ui.held_pads = pads_down;
     ui.settings = settings;
@@ -244,6 +360,8 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     chain_lead = -1;                          // and its chain of sequences
     take_edit.reset(); take_track = -1;
     free_take = {}; // a Free pattern growing in the project before
+    if (host_recording() && host.recorder().slot() == TakeRecorder::note_slot) send({Type::RecordStop});
+    note_take_drop(); // a take's notes would go into the project before
     audio_free_edit.reset(); loop_take = {}; // and an audio take or a loop's commit on its way to it (D13)
     for (auto& h : held_notes) h.key = -1;
     ui.lead_pattern = project.tracks[0].pattern; // as the audio thread starts it
@@ -270,6 +388,11 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     project_path = path;
     if (store) store->opened(path); // a file of its own: the one the next start resumes
     dirty = false;
+    for (auto& s : saves_out) s.other = true; // the last project's saves end as they end, nothing here hangs on them
+    save_anchor = {path, project.name, {}, false, -1};
+    last_save = last_temp = 0;
+    save_refused = false;
+    held_leave = {}; // a way out waiting for the last project's save: this one is open now
     samples_to_load = 0; // every sample slot again, a few each tick
     slots_waiting.clear();
     load_loop_files(*this, path); // its loops, from beside its file (docs/LOOPER.md)
@@ -423,7 +546,7 @@ void Context::open(PageId page) {
         chop_visit = {true, false, chop_of(ui), ui.chop_sample < sample_slots ? project.chops[ui.chop_sample] : SampleChop {}};
     if (page != PageId::Stage && page != PageId::Chop) ui.chop_held = false; // the stock app's Chop mode ends with Sample mode
     if (page == PageId::Tracks || page == PageId::Sends) page = PageId::Mixer; // gone with the mixer (docs/MIXER_PLAN.md step 6)
-    if (page != PageId::Stage && page != PageId::Plugins && page != PageId::Samples && page != PageId::Record)
+    if (page != PageId::Stage && page != PageId::Plugins && page != PageId::Modules && page != PageId::Samples && page != PageId::Record)
         ui.new_for = -1; // an empty track's Stage left: no going back to where it was picked
     if (page != PageId::Samples) ui.new_kit = -1;
     ui.sheet_open = false;
@@ -433,7 +556,7 @@ void Context::open(PageId page) {
     ui.layer_load = -1; // Layers' LOAD sets it after opening Samples
     // FX Select on a loop track is set by its caller after this, and on a submix (Shift + Knob FX on the mixer). The
     // chain's own side pages (the plug-in picker, a plug-in's presets) keep it, so coming back lands on that chain.
-    auto chain_side = [](PageId p) { return p == PageId::Rack || p == PageId::Plugins || p == PageId::PluginPresets; };
+    auto chain_side = [](PageId p) { return p == PageId::Rack || p == PageId::Plugins || p == PageId::Modules || p == PageId::PluginPresets; };
     if (!(chain_side(page) && chain_side(ui.page))) { ui.fx_loop = -1; ui.fx_sub = -1; ui.picker_door = UiState::PickerDoor::None; }
     ui.picker_open = false;
     ui.fx_panel = ui.fx_panel_device = false; // an effect's full page closes with the page
@@ -475,6 +598,7 @@ void Context::back() {
 void Context::select_track(unsigned t) {
     if (ui.page == PageId::Sounds) audition(-1);
     stage_tick(UINT32_MAX); // a sound still waiting to load lands on the track it was turned on
+    if (t % track_count != ui.track) ui.note_knobs = 0; // Record's knobs are the input's again
     if (t % track_count != ui.track) close_note_fx(ui); // a MIDI FX's full page, sheet or picker is its track's
     ui.track = uint8_t(t % track_count);
     ui.held_step = -1;
@@ -1048,6 +1172,7 @@ void Context::apply(const Binding& b, int value) {
     case Kind::ModAttack: case Kind::ModRelease: case Kind::ModDepth: case Kind::MacroPick: case Kind::MacroValue: case Kind::MacroLow:
     case Kind::MacroHigh: case Kind::MidiPort: case Kind::MidiSysexFile: break; // roadmap P4: mod_binding() and midi_binding() took them, above
     case Kind::PluginParam: set_plugin_param(b.id, value); break;
+    case Kind::PluginTurn: break; // turned by detents, never set (Shell::pot)
     case Kind::SendBus: ui.sends_bus = uint8_t(unsigned(value) % bus_count); break; // the bus in view on Sends
     case Kind::BusReturn: set_return(unsigned(b.id), value); record_motion(int(motion_return(unsigned(b.id))), value); break; // roadmap P4
     case Kind::PadPitch: pad().pitch = int8_t(value); send_pad(ui.track, t.last_pad); record_pad_motion(PadParam::Pitch, value); break;
@@ -1101,7 +1226,14 @@ void Context::apply(const Binding& b, int value) {
         trim_moved(was);
         break;
     }
-    case Kind::PadLoop: pad().loop = value != 0; send_pad(ui.track, t.last_pad); break;
+    case Kind::PadLoop:
+        if (b.id == 1) { // every way it loops; On from Off, Loop Lock on, as the LOOP key
+            const LoopWay was = pad().loop_way(), way = LoopWay(std::clamp(value, 0, int(LoopWay::Quantum)));
+            if (was == LoopWay::Off && way != was) pad().loop_lock = true;
+            pad().set_loop(way);
+        } else if (pad().loop != (value != 0)) pad().set_loop(value ? LoopWay::On : LoopWay::Off);
+        send_pad(ui.track, t.last_pad);
+        break;
     case Kind::PadMono: pad().mono = value != 0; send_pad(ui.track, t.last_pad); break;
     case Kind::PadLink: pad().link = uint8_t(value); send_pad(ui.track, t.last_pad); break;
     case Kind::PadDecayFrom: pad().decay_from_start = value == 0; send_pad(ui.track, t.last_pad); break;
@@ -1319,6 +1451,7 @@ void Context::apply(const Binding& b, int value) {
         break;
     }
     case Kind::RecTap: set_input_tap(value != 0); break;
+    case Kind::NoteSound: case Kind::NotePlay: case Kind::NoteBends: case Kind::NoteRange: case Kind::NoteSensitivity: note_set(b.kind, value); break;
     case Kind::AudioSource: t.audio.source = audio_sources[unsigned(value) % audio_source_count]; dirty = true; break; // freeze plan F3
     case Kind::AudioMonitorMode: t.audio.monitor = TrackMonitor(unsigned(value) % unsigned(TrackMonitor::Count)); dirty = true; break;
     case Kind::KnobParam: knob_fx_param(unsigned(b.id), value); break;
@@ -1585,8 +1718,11 @@ void Context::rename_project(const std::string& path, const std::string& name) {
 // The open project's file was renamed or moved on the card: its path, name and samples folder (issue 90) go with it.
 void Context::file_moved(const std::string& path) {
     samples_follow_project(project, project_path, path);
+    const std::string name = std::filesystem::path(path).stem().string();
+    for (auto& s : saves_out) if (!s.other && s.path == project_path) { s.path = path; s.name = name; } // the store follows it too
+    if (save_anchor.path == project_path) { save_anchor.path = path; save_anchor.name = name; }
     project_path = path;
-    std::snprintf(project.name, sizeof(project.name), "%s", std::filesystem::path(path).stem().string().c_str());
+    std::snprintf(project.name, sizeof(project.name), "%s", name.c_str());
 }
 
 void Context::name_marker(unsigned bar) {
@@ -1602,10 +1738,6 @@ void Context::save_sound() {
     open_name(NameTarget::Sound, t.name, name_length - 1, true);
 }
 
-// Shift + Sample Select on a sampler track: the last pad's region as a WAV
-// file under the card's Samples, named after the pad's sample as Trim Sample
-// names its file (D10-A; " 2" when taken), no Name sheet; RENAME in the
-// browser after. The stock app's asks for a name on its Name sheet.
 // Jobs that cut or read one region of one file have nothing to do on an instrument. The notice leaves the job's
 // name out: the key just pressed names it.
 bool Context::refuse_instrument() {
@@ -1616,6 +1748,10 @@ bool Context::refuse_instrument() {
 }
 
 
+// Shift + Sample Select on a sampler track (issue 203): the last pad as a new
+// WAV file under the card's Samples, its settings and effects in it, named on
+// the Name sheet (its sample's name ready; " 2" when taken); finish_name()
+// renders it (flatten_pad()). The stock app's saves the region as it is.
 void Context::save_sample() {
     auto& t = track();
     const auto& sound = pad();
@@ -1630,7 +1766,9 @@ void Context::save_sample() {
         ui.name.cursor = 0;
         return;
     }
-    save_sample_as(ref.name[0] ? std::string(ref.name) : std::string("SAMPLE"));
+    if (!library || library->root().empty()) { notice(ui::Icon::Card, "No card"); return; }
+    if (printer && printer->busy()) { notice(ui::Icon::Ban, "Print busy"); return; } // before a name is typed for nothing
+    open_name(NameTarget::SampleAs, ref.name[0] ? std::string(ref.name) : std::string("SAMPLE"), sizeof(ref.name) - 1, false);
 }
 
 // Shift + Sample Select on the Samples browser: the SAVE BANK sheet, the
@@ -1690,9 +1828,22 @@ void Context::save_kit() {
     open_name(NameTarget::Kit, t.name[0] ? t.name : "KIT", name_length - 1, true);
 }
 
+void Context::cancel_name() {
+    if (ui.name.target == NameTarget::Plugin && plugins && name_plugin_entry != no_plugin) // its page told: cancelled
+        plugins->screen_text(name_plugin_entry, {}, true);
+    ui.name.target = NameTarget::None;
+    name_plugin_entry = no_plugin;
+}
+
 void Context::finish_name() {
     auto& e = ui.name;
     if (e.target == NameTarget::ProjectFind) { if (find_go()) cancel_name(); return; } // nothing found: the sheet stays
+    if (e.target == NameTarget::Plugin) { // its page has the name as typed, empty or not
+        e.target = NameTarget::None;
+        if (plugins && name_plugin_entry != no_plugin) plugins->screen_text(name_plugin_entry, std::string(e.text, e.length), false);
+        name_plugin_entry = no_plugin;
+        return;
+    }
     std::string text(e.text, e.length);
     while (!text.empty() && text.back() == ' ') text.pop_back();
     while (!text.empty() && text.front() == ' ') text.erase(text.begin());
@@ -1728,7 +1879,7 @@ void Context::finish_name() {
         save_named({folder, name_project_text, true, target});
         break;
     }
-    case NameTarget::ProjectFind: break; // above
+    case NameTarget::ProjectFind: case NameTarget::Plugin: break; // above
     case NameTarget::ProjectRename:
         if (name_path.empty()) std::snprintf(project.name, sizeof(project.name), "%s", text.c_str());
         else if (store) {
@@ -1757,6 +1908,7 @@ void Context::finish_name() {
         if (stock_record()) save_sample_internal = e.internal; // the stock app's Save Sample: the place kept for the next
         save_sample_as(text);
         break;
+    case NameTarget::SampleAs: flatten_pad(text); break;
     case NameTarget::Bank: { // one bank as a build from before writes it; several in one file (model/project_file.h)
         auto& t = track();
         if (!library || t.engine != EngineKind::Sampler) break;

@@ -329,6 +329,11 @@ void bindings() {
     UiState ui;
     Pattern pattern;
     ui.stage_sub[0] = 2; // a MIDI track's Stage B1 CC: its three controllers
+    for (PageId page : {PageId::System, PageId::Network}) { // pages with no cards: a knob turned there changes nothing
+        UiState none;
+        none.page = page;
+        for (const auto& binding : page_bindings(project, none, pattern)) CHECK(binding.kind == Binding::Kind::None);
+    }
     auto stage = page_bindings(project, ui, pattern);
     CHECK(stage[0].kind == Binding::Kind::Param && stage[0].id == midi_track::Cc1);
     CHECK(stage[0].at(0) == 0 && stage[0].at(127) == 127 && stage[0].at(64) == 64);
@@ -1162,6 +1167,65 @@ void progressions() {
     CHECK(b.layout == PadLayout::Prog && b.prog == t.prog && b.prog_shift == -2 && b.prog_voicing == 3);
     CHECK(back->tracks[1].prog.empty());
 }
+void note_settings() { // Record to notes: kept with the input settings
+    Settings a;
+    CHECK(a.input.notes.sound == NoteSound::Guitar && !a.input.notes.poly && a.input.notes.bends == NoteBends::Off && a.input.notes.range == 0 && a.input.notes.sensitivity == 50);
+    a.input.notes.sound = NoteSound::Bass; a.input.notes.poly = true; a.input.notes.bends = NoteBends::Steps; a.input.notes.range = 3; a.input.notes.sensitivity = 71;
+    Settings b;
+    b.read(a.text());
+    CHECK(b.input.notes.sound == NoteSound::Bass && b.input.notes.poly && b.input.notes.bends == NoteBends::Steps && b.input.notes.range == 3 && b.input.notes.sensitivity == 71);
+    b.read("note_sound=99\nnote_poly=7\nnote_bends=99\nnote_range=99\nnote_sensitivity=900\n");
+    CHECK(b.input.notes.sound == NoteSound::Other && b.input.notes.poly && b.input.notes.bends == NoteBends::Bend && b.input.notes.range == 3 && b.input.notes.sensitivity == 100);
+    b.read("note_sound=-4\nnote_bends=-1\nnote_range=-9\nnote_sensitivity=-5\n");
+    CHECK(b.input.notes.sound == NoteSound::Voice && b.input.notes.bends == NoteBends::Off && b.input.notes.range == 0 && b.input.notes.sensitivity == 0);
+}
+void note_cards() { // Record to notes: what K1 to K3 are on Record
+    using K = Binding::Kind;
+    Project p;
+    for (auto& t : p.tracks) t.engine = EngineKind::None;
+    p.tracks[0].engine = EngineKind::Plugin; p.tracks[1].engine = EngineKind::Keygroup; p.tracks[2].engine = EngineKind::Midi; p.tracks[3].engine = EngineKind::Sampler;
+    UiState ui;
+    ui.page = PageId::Record;
+    const Pattern none;
+    auto kinds = [&](K a, K b, K c) { const auto k = page_bindings(p, ui, none); return k[0].kind == a && k[1].kind == b && k[2].kind == c; };
+    auto shifted = [&](K a, K b, K c) { const auto k = shift_bindings(p, ui, none); return k[0].kind == a && k[1].kind == b && k[2].kind == c; };
+    for (unsigned t = 0; t < 3; ++t) {
+        ui.track = uint8_t(t);
+        const K range = t == 1 ? K::None : K::NoteRange; // a keygroup bends 2 semitones, no more
+        ui.note_knobs = 0;
+        CHECK(kinds(K::RecSource, K::RecLength, K::RecThreshold) && shifted(K::None, K::None, K::RecGain));
+        ui.note_knobs = 1;
+        CHECK(kinds(K::NoteSound, K::NotePlay, K::NoteBends) && shifted(K::None, K::None, range));
+        ui.note_knobs = 2;
+        CHECK(kinds(K::NoteSensitivity, K::NotePlay, K::NoteBends) && shifted(K::None, K::None, range));
+        CHECK(note_bend_range(p.tracks[t], ui.settings.input.notes) == 2);
+    }
+    ui.settings.input.notes.range = 3;
+    CHECK(note_bend_range(p.tracks[0], ui.settings.input.notes) == 12 && note_bend_range(p.tracks[1], ui.settings.input.notes) == 2);
+    ui.track = 3; // a kit keeps its own
+    CHECK(kinds(K::RecSource, K::RecLength, K::RecThreshold));
+    // Voice is one note at a time: PLAY stays at Mono and the setting is kept for the others.
+    ui.track = 0; ui.note_knobs = 1;
+    ui.settings.input.notes.poly = true;
+    ui.settings.input.notes.sound = NoteSound::Voice;
+    auto play = page_bindings(p, ui, none)[1];
+    CHECK(play.bound() && play.value == 0);
+    ui.settings.input.notes.sound = NoteSound::Bass;
+    play = page_bindings(p, ui, none)[1];
+    CHECK(play.bound() && play.value == 1);
+    // A piano's keys do not bend: BENDS stays at Off there.
+    ui.settings.input.notes.bends = NoteBends::Steps;
+    CHECK(page_bindings(p, ui, none)[2].value == int(NoteBends::Steps));
+    ui.settings.input.notes.sound = NoteSound::Piano;
+    CHECK(page_bindings(p, ui, none)[2].bound() && page_bindings(p, ui, none)[2].value == int(NoteBends::Off) && page_bindings(p, ui, none)[1].value == 1);
+    ui.settings.input.notes.sound = NoteSound::Bass; ui.settings.input.notes.bends = NoteBends::Off;
+    // Shift + B1 is NOTES there, and nothing of the sort on a kit; the track itself is no source.
+    CHECK(button_has_shift_job(p, ui, SurfaceButton::TopLeft, false, true));
+    const auto own = input_choices(p, 0, ui.settings.input), other = input_choices(p, 1, ui.settings.input);
+    CHECK(own.index_of(input_track_code) == 0 && other.index_of(input_track_code) != 0);
+    ui.track = 3;
+    CHECK(!button_has_shift_job(p, ui, SurfaceButton::TopLeft, true, false));
+}
 void settings() {
     // Settings survive their text, ignore what they do not know and keep values in range.
     Settings a;
@@ -1176,6 +1240,31 @@ void settings() {
     soft.pad_response = 0; hard.pad_response = 2; fixed.pad_response = 3;
     CHECK(soft.velocity(40) > 40 && hard.velocity(40) < 40 && medium.velocity(40) == 40 && fixed.velocity(7) == 127);
     CHECK(soft.velocity(127) == 127 && hard.velocity(127) == 127 && hard.velocity(1) >= 1);
+    // Light: louder than soft at every light hit, the faintest tap heard, harder never quieter, full at the top; 0 stays 0.
+    {
+        Settings light;
+        light.pad_response = 4;
+        CHECK(light.velocity(0) == 0 && light.velocity(1) >= 30 && light.velocity(127) == 127);
+        for (unsigned v = 1; v < 127; ++v)
+            CHECK(light.velocity(uint8_t(v)) >= soft.velocity(uint8_t(v)) && light.velocity(uint8_t(v + 1)) >= light.velocity(uint8_t(v)));
+        // First in the list though kept as 4, so the numbers in older files mean what they did.
+        Settings list;
+        CHECK(list.value_text(Settings::PadResponse) == "Medium" && list.choices(Settings::PadResponse) == 5);
+        const char* names[] {"Light", "Soft", "Medium", "Hard", "Full level"};
+        const uint8_t kept_as[] {4, 0, 1, 2, 3};
+        for (unsigned n = 0; n < 5; ++n) {
+            list.set_choice(Settings::PadResponse, n);
+            CHECK(list.pad_response == kept_as[n] && list.choice(Settings::PadResponse) == n && list.value_text(Settings::PadResponse) == names[n]);
+        }
+        list.step(Settings::PadResponse, 1); CHECK(list.pad_response == 4); // round to the first
+        list.step(Settings::PadResponse, -1); CHECK(list.full_level());
+        // Kept in the text, and gone back to after Full Level, across a restart too.
+        light.toggle_full_level();
+        Settings back; back.read(light.text());
+        CHECK(back.full_level());
+        back.toggle_full_level(); CHECK(back.pad_response == 4);
+        Settings again; again.read(back.text()); CHECK(again.pad_response == 4);
+    }
     // Rows step and wrap; the screen stays between 20 and 100.
     Settings c;
     c.step(Settings::Screen, 1); CHECK(c.screen == 100);
@@ -1292,7 +1381,7 @@ void typing() {
         CHECK(is(std::string(2, NameEntry::pad_digit(key.pad)).c_str()));
     }
     for (const char* c = NameEntry::charset; *c; ++c) CHECK(reached.find(*c) != std::string::npos);
-    begin("Kick"); tap(3); tap(7); CHECK(is("Kick")); // no job there
+    begin("Kick"); tap(3); CHECK(is("Kick")); // no job there
     // Any name can be typed, in no list: at each letter the right one is a few readings away, and what was picked stays.
     for (const char* name : {"WUBBY", "SKANKY", "YAGMUR", "QXZJ", "AAA", "BOOMBAP", "FEED"}) {
         begin(); e.letter_case = LetterCase::Capitals;
@@ -1341,12 +1430,45 @@ void typing() {
     begin("Kck"); e.move(-2); type("I"); CHECK(e.length == 4 && !e.word && e.text[0] == 'K' && e.text[2] == 'c');
     // A character changed another way closes the word.
     begin(); type("DRUM"); e.set_char(1); CHECK(!e.readings && !e.choices); tap(NameEntry::next_pad); CHECK(is("DruA"));
+    // Pad 8: ABC, as a phone without T9. A key tapped again goes through its letters, then its digit, and round.
+    begin(); tap(NameEntry::mode_pad); CHECK(e.abc && typer.abc && is(""));
+    for (const char* want : {"A", "B", "C", "2", "A"}) { tap(13); CHECK(is(want) && !e.choices); }
+    auto wait = [&] { now += NameTyper::multitap_ms; typer.tick(e, now); };
+    auto multitap = [&](std::string_view word) {
+        for (char c : word) {
+            const unsigned pad = NameEntry::pad_of(c);
+            if (e.tapping == int(pad)) wait();
+            for (const char* k = NameEntry::keys[pad]; *k; ++k) { tap(pad); if (*k == c) break; }
+        }
+    };
+    for (const char* name : {"WUBBY", "SKANKY", "QXZJ", "AAA", "DRUM", "FEED 22"}) {
+        begin(); e.abc = true; e.letter_case = LetterCase::Capitals; multitap(name); CHECK(is(name));
+    }
+    begin("", 11, true); e.abc = true; multitap("ESTN"); CHECK(is("ESTN")); // not read as DRUM
+    begin(); e.abc = true; tap(13); now += NameTyper::multitap_ms; tap(13); CHECK(is("Aa")); // the wait counts without a tick
+    begin(); e.abc = true; tap(13); tap(NameEntry::next_pad); tap(13); CHECK(is("Aa"));      // pad 3 ends it
+    tap(NameEntry::before_pad); CHECK(e.cursor == 1 && is("Aa"));                            // then the pads move the cursor
+    tap(NameEntry::next_pad); CHECK(e.cursor == 2);
+    begin("", 2); e.abc = true; tap(13); tap(14); tap(14); CHECK(is("Ae")); tap(13); CHECK(is("Ae")); // full: the last one still turns
+    begin(); e.abc = true; tap(13); tap(13); typer.next_case(e); CHECK(is("B")); typer.next_case(e); CHECK(is("b"));
+    begin(); e.abc = true; typer.press(e, 13, now); typer.tick(e, now + NameTyper::hold_ms); now += 600; CHECK(is("2"));
+    tap(13); CHECK(is("2a")); // held: its digit, then a new character
+    tap(NameEntry::delete_pad); tap(13); CHECK(is("2a"));
+    // Between the two in a name: what ABC typed stays as it is.
+    begin(); type("DRUM"); tap(1); tap(NameEntry::mode_pad); multitap("WUB"); tap(NameEntry::mode_pad); CHECK(!e.abc && is("Drum Wub"));
+    tap(1); type("KICK"); CHECK(is("Drum Wub Kick"));
+    tap(NameEntry::mode_pad); tap(NameEntry::delete_pad); CHECK(is("Drum Wub Kic") && !e.choices);
+    tap(NameEntry::digits_pad); tap(13); CHECK(is("Drum Wub Kic2")); tap(13); CHECK(is("Drum Wub Kic22"));
+    e.start(NameTarget::ProjectFind, "", 31, true); e.abc = true; tap(13); tap(13); CHECK(e.length == 2 && e.by[0]); // FIND by key, as before
+    tap(NameEntry::mode_pad); CHECK(e.abc && !e.pad_on(NameEntry::mode_pad));
+    typer.abc = false;
     // The words kept: the last last, once each, the oldest gone when there is no room.
     CHECK(kept_words("", "Dusty Drum 2", 99) == "DUSTY DRUM" && kept_words("DUSTY DRUM KICK", "dusty a", 99) == "DRUM KICK DUSTY");
     CHECK(kept_words("AAAA BBBB", "CCCC", 9) == "BBBB CCCC" && kept_words("", "12 a", 9).empty());
     Settings set, back;
     std::string("DUSTY DRUM").copy(set.name_words.data(), set.name_words.size() - 1);
-    back.read(set.text()); CHECK(std::string(back.name_words.data()) == "DUSTY DRUM");
+    back.read(set.text()); CHECK(std::string(back.name_words.data()) == "DUSTY DRUM" && !back.name_abc);
+    set.name_abc = true; back.read(set.text()); CHECK(back.name_abc);
 }
 
 void names() {
@@ -1366,6 +1488,20 @@ void names() {
     NameEntry m;
     m.start(NameTarget::Marker, "verse/two:", 11, true);
     CHECK(std::string(m.text) == "VERSETWO");
+    // A module page's text (NameTarget::Plugin): every printable ASCII character kept, so that opening and confirming
+    // never changes it; a card's name still the file-name characters; the character step walks all 95.
+    const std::string wide = " a/b: c?[]~#@!\"$%^&*+=<>{}|\\`; ";
+    m.start(NameTarget::Plugin, wide.c_str(), 31, false);
+    CHECK(std::string(m.text) == wide && m.chars_size() == 95);
+    m.start(NameTarget::ProjectSave, wide.c_str(), 31, false);
+    CHECK(std::string(m.text) == " ab c& " && !m.insert('~'));
+    m.start(NameTarget::Plugin, "", 31, false);
+    CHECK(m.insert('~') && std::string(m.text) == "~");
+    m.move(-1);
+    m.step_char(1);
+    CHECK(m.text[0] == ' ');
+    m.step_char(-1);
+    CHECK(m.text[0] == '~');
     typing();
     // K1's ready names: the marker list after the marker's own.
     std::array<const char*, max_suggestions> names {};
@@ -1577,7 +1713,7 @@ void shift_pads() {
     using B = SurfaceButton;
     CHECK(button_has_shift_job(*project, ui, B::Sample, false) && button_has_shift_job(*project, ui, B::Minus, false));
     CHECK(!button_has_shift_job(*project, ui, B::Loop, false) && !button_has_shift_job(*project, ui, B::Erase, false));
-    CHECK(!button_has_shift_job(*project, ui, B::SampleRecord, false) && !button_has_shift_job(*project, ui, B::Chop, false));
+    CHECK(button_has_shift_job(*project, ui, B::SampleRecord, false) && !button_has_shift_job(*project, ui, B::Chop, false));
     project->tracks[0].engine = EngineKind::Sampler;
     CHECK(button_has_shift_job(*project, ui, B::Loop, true) && button_has_shift_job(*project, ui, B::Erase, true));
     ui.name.start(NameTarget::Marker, "A", 11, true);
@@ -1734,6 +1870,13 @@ void button_remap() {
         p->tracks[0].pattern = 4; CHECK(sequence_playing(*p, *b, 0) == -1);  // half way: none
         p->tracks[1].pattern = 4; CHECK(sequence_playing(*p, *b, 0) == 4);   // NEXT on both: SEQ 5
         p->tracks[1].in_scene[4] = scene_off; CHECK(sequence_playing(*p, *b, 0) == -1 && sequence_playing(*p, *b, 2) == 4); // kept off: stopped
+        { // issue 190: FOLLOW TO ALL takes a clip with notes, and a silent one the scene in hand keeps
+            auto q = std::make_unique<Project>(*p);
+            q->scene = 4; q->tracks[0].pattern = 4; q->tracks[1].pattern = 6; q->tracks[1].in_scene[4] = 7; // clip 7, silent
+            CHECK(follow_lands(*q, *b, 0, true) && follow_lands(*q, *b, 1, true) && !follow_lands(*q, *b, 1, false));
+            q->tracks[1].in_scene[4] = 6; CHECK(!follow_lands(*q, *b, 1, true)); // silent, and not the scene's
+            q->tracks[0].off = true; CHECK(!follow_lands(*q, *b, 0, true) && !follow_lands(*q, *b, 2, true)); // off; not used
+        }
         // Issue 186: track 1 empty, with no follow action: it stays on P4 and does not hold SEQ 4 in hand.
         p->tracks[1].in_scene[4] = 5; p->tracks[1].pattern = 3; b->at[1][4] = Pattern {};
         CHECK(b->at[1][3].empty() && sequence_playing(*p, *b, 0) == 4);
@@ -2677,6 +2820,17 @@ void button_remap() {
         CHECK(back_target(m) == PageId::Mixer);
         to(PageId::Mixer); to(PageId::Rack); to(PageId::Bus);
         CHECK(back_target(m) == PageId::Patterns);
+    }
+    { // Issue 201: the mode a project is saved in, SEQ or SAMPLE: the page open, or the one under the Project page.
+        UiState m;
+        auto to = [&](PageId page) { push_back_stack(m, page); m.page = page; };
+        CHECK(!in_seq_mode(m));
+        for (PageId page : {PageId::Patterns, PageId::Scenes, PageId::Roll, PageId::Motion, PageId::ModPage, PageId::StepEdit}) { m.page = page; CHECK(in_seq_mode(m)); }
+        to(PageId::Project); CHECK(in_seq_mode(m));        // saved from the Project page
+        to(PageId::SettingsPage); CHECK(in_seq_mode(m));
+        m = UiState {}; to(PageId::Project); CHECK(!in_seq_mode(m));
+        m = UiState {}; to(PageId::Patterns); to(PageId::PadMix); CHECK(!in_seq_mode(m)); // the last of the two
+        to(PageId::Mixer); CHECK(!in_seq_mode(m));
     }
     // Seq, the SEQUENCE hub (docs/HUBS_PLAN.md): a tap opens the hub's page last open on the track (Patterns until
     // another is), per track; inside the hub home, Patterns; Step Edit goes back to the page under it.
@@ -6850,17 +7004,17 @@ void device_rates() {
         b.mirror = true; b.mirror_fps = 60; b.reset_factory();
         CHECK(!b.mirror && b.mirror_size == 3 && b.mirror_fps == 30);
     }
-    // File sharing: on until turned off, kept and read back; a file from before the row reads as on.
+    // File sharing: off until turned on, kept and read back; the line from before 1.0.0 is not read, so it starts off.
     {
         Settings a;
-        CHECK(a.file_sharing && a.value_text(Settings::FileSharingRow) == "On" && std::string(Settings::row_name(Settings::FileSharingRow)) == "File sharing");
+        CHECK(!a.file_sharing && a.value_text(Settings::FileSharingRow) == "Off" && std::string(Settings::row_name(Settings::FileSharingRow)) == "File sharing");
         a.step(Settings::FileSharingRow, 1);
-        CHECK(!a.file_sharing && a.value_text(Settings::FileSharingRow) == "Off" && a.text().find("\nfile_sharing=0\n") != std::string::npos);
+        CHECK(a.file_sharing && a.value_text(Settings::FileSharingRow) == "On" && a.text().find("\nfile_sharing_on=1\n") != std::string::npos);
         Settings b;
-        b.read(a.text()); CHECK(!b.file_sharing);
+        b.read(a.text()); CHECK(b.file_sharing);
         Settings c;
-        c.read("screen_mirror=1\n"); CHECK(c.file_sharing);
-        b.reset_factory(); CHECK(b.file_sharing);
+        c.read("screen_mirror=1\nfile_sharing=1\n"); CHECK(!c.file_sharing);
+        b.reset_factory(); CHECK(!b.file_sharing);
     }
     // Screensaver (shell/screensaver.h): Off until picked, kept and read back; it waits the minutes after the last
     // control and never while busy; the logo stays on the screen and counts its bounces.
@@ -7070,7 +7224,8 @@ void track_source() {
         auto choices = input_choices(p, 3, in);
         CHECK(choices.count == 8 + 3 && choices.codes[8] == input_track_code + 0 && choices.codes[9] == input_track_code + 2
               && choices.codes[10] == input_track_code + 5);
-        CHECK(input_choices(p, 0, in).count == 8 + 4); // a synth in view is a source too
+        CHECK(input_choices(p, 0, in).count == 8 + 3); // a synth in view takes notes (note_take_track): not its own source
+        CHECK(input_choices(p, 1, in).count == 8 + 4); // a track that takes nothing: every one that sounds
         in.source = InputSource::Track; in.track = 7; // gone quiet: still listed while chosen
         auto kept = input_choices(p, 3, in);
         CHECK(kept.count == 12 && kept.codes[kept.index_of(input_code(in))] == input_track_code + 7);
@@ -10475,7 +10630,10 @@ void pad_lights() {
     // The Name sheet: keys white, delete red, the one just typed bright for the retap window; a pad with no key dark.
     ui.name.start(NameTarget::ProjectSave, "", 12, false); ui.name.last_pad = 6; ui.name.last_at = 900; light({}, 1000);
     CHECK(is(1, Hue::White, 2) && is(11, Hue::White, 2) && is(15, Hue::Red, 2) && is(6, Hue::White, 4));
-    CHECK(is(0, Hue::White, 2) && is(2, Hue::White, 2) && !looks[3].lit() && !looks[7].lit());
+    CHECK(is(0, Hue::White, 2) && is(2, Hue::White, 2) && !looks[3].lit() && is(7, Hue::White, 4)); // pad 8: T9, on
+    ui.name.abc = true; light({}, 1000); CHECK(is(7, Hue::White, 2));
+    ui.name.target = NameTarget::ProjectFind; light({}, 1000); CHECK(!looks[7].lit()); // FIND has no T9 to switch
+    ui.name.target = NameTarget::ProjectSave;
     ui.name.digits = true; light({}, 1000); CHECK(is(11, Hue::White, 4));
     ui.name = NameEntry {};
     // A question: what it is about flashes red, the rest dark; Exit: every pad dark.
@@ -12859,6 +13017,11 @@ void loop_seams() {
     std::string text(file.begin(), file.end());
     file[text.find("PXFD")] = 'X';
     CHECK(load_project(file, *loaded, *loaded_bank).empty() && loaded->tracks[2].pads[5].loop_xfade == 0);
+    // On Quantum a pad's crossfade is its own: no XFADE to set.
+    project->tracks[2].pads[5].set_loop(LoopWay::Quantum);
+    CHECK(!shift_bindings(*project, ui, none)[2].bound());
+    project->tracks[2].pads[5].set_loop(LoopWay::On);
+    CHECK(shift_bindings(*project, ui, none)[2].bound());
 }
 
 // A SoundFont made here: one preset, its instrument two sounds panned apart (a stereo pair), looped.
@@ -13628,6 +13791,31 @@ void scenes_p5() {
             r.launch(50); r.bars(1); r.launch(51); r.bars(1); CHECK(r.host->pattern_of(0) == 51);
             r.bars(1); CHECK(r.host->pattern_of(0) == 9);
             r.bars(2); CHECK(r.host->pattern_of(0) == 9);
+        }
+        { // issue 190: NEXT stops at a silent pattern with a follow action of its own, for as long as that says; one without is passed over
+            Rig r;
+            for (int p : {0, 1, 3}) r.bank->at[0][size_t(p)].follow.action = uint8_t(FollowAction::Next);
+            r.bank->at[0][1].follow.count = 2; // P2 and P4 silent, P3 and P5 to P9 silent with no follow action
+            r.start(); r.bars(1); CHECK(r.host->pattern_of(0) == 1 && !r.stopped());
+            r.bars(1); CHECK(r.host->pattern_of(0) == 1);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 3);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 9);
+        }
+        { // issue 195: a pattern launched again waits for its bar as any other, and the scene's pad blinks till then
+            Rig r; r.start(); CHECK(!r.host->launches_waiting());
+            UiState ui; ui.page = PageId::Scenes;
+            r.project->tracks[0].in_scene[0] = 1; // scene 1 keeps P1
+            TrackTaps taps;
+            auto level = [&](uint32_t now) {
+                std::array<pad_light::Look, 16> looks;
+                pad_looks(PadScene {ui, *r.project, *r.bank, *r.host, taps, PadFacts {}, now, nullptr, 0}, looks);
+                return looks[0].level;
+            };
+            CHECK(level(0) == level(150));
+            r.launch(0); r.bars(0.01);
+            CHECK(r.host->pattern_of(0) == 0 && r.host->launches_waiting() == 1 && level(0) != level(150));
+            r.bars(1); CHECK(!r.host->launches_waiting() && level(0) == level(150));
+            r.launch(0); r.bars(0.01); r.host->send({Command::Type::Stop}); r.bars(0.01); CHECK(!r.host->launches_waiting());
         }
         { // nothing before it: it plays on. Stopped in a fill: Play goes on to the pattern before it
             Rig r; r.project->tracks[0].pattern = 50; r.start();
@@ -15233,9 +15421,14 @@ void pad_colours() {
         auto clips = std::make_unique<PatternBank>();
         auto file = save_project(*saved, *clips);
         CHECK(read_selected_track(file) == 0); // a file without it
-        write_selected_track(file, 9);
-        CHECK(read_selected_track(file) == 9 && load_project(file, *again, *clips).empty());
-        file.pop_back(); CHECK(read_selected_track(file) == 0 && read_selected_track({}) == 0); // cut short
+        CHECK(!read_seq_mode(file));
+        auto seq = file; write_selected_track(seq, 9, true); // issue 201: and whether SEQ was open
+        CHECK(read_selected_track(seq) == 9 && read_seq_mode(seq) && load_project(seq, *again, *clips).empty());
+        write_selected_track(file, 9, false);
+        CHECK(read_selected_track(file) == 9 && !read_seq_mode(file) && load_project(file, *again, *clips).empty());
+        auto before = file; before.pop_back(); before[before.size() - 5] = 1; // a file of 0.18: the track alone
+        CHECK(read_selected_track(before) == 9 && !read_seq_mode(before));
+        file.pop_back(); CHECK(read_selected_track(file) == 0 && read_selected_track({}) == 0 && !read_seq_mode({})); // cut short
     }
     CHECK(pad_light::track(0, pad_light::full).rgb.g == 29 && pad_light::track(2, pad_light::full).rgb.g == 127);
 
@@ -18007,6 +18200,8 @@ int main() {
     history();
     names();
     settings();
+    note_settings();
+    note_cards();
     sampler_kit();
     bindings();
     mpc_chop_hits();

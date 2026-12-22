@@ -139,7 +139,7 @@ void draw(Paint& p, const Snapshot& s) {
         const unsigned last = s.track().last_pad % sampler_pads;
         const auto& sound = s.track().pads[last];
         const bool flattening = s.ui.flatten_track == int8_t(s.ui.track % track_count) && s.ui.flatten_pad == last;
-        if (s.ui.flatten_track >= 0) h.left.push_back(pill(Icon::Wav, flattening ? "FLATTEN" : "FLATTEN T" + juce::String(s.ui.flatten_track + 1), colour::amber));
+        if (s.ui.flatten_track >= 0) h.left.push_back(pill(Icon::Wav, s.ui.flatten_saves ? juce::String("SAVE") : flattening ? juce::String("FLATTEN") : "FLATTEN T" + juce::String(s.ui.flatten_track + 1), colour::amber));
         auto shift_b1 = [&](const char* job) { // B3 steps FX with Shift held too: it stays
             shift = own_marks() ? keys : SoftKeys {{"", "", ""}, -1, c};
             shift->labels[0] = job;
@@ -168,9 +168,10 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(pill("SLOT " + juce::String(cursor + 1), c));
         keys.glyphs = {}; keys.after = {};
     }
-    if (s.ui.fx_panel && plugin_screen_shown(s)) { // the plug-in's full page under the hub's keys
+    if (s.ui.fx_panel && plugin_screen_shown(s)) { // the plug-in's full page under the hub's keys (below its top: B1 BACK)
+        plugin_up_key(keys, s);
         frame_keys(p, s, keys);
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
+        draw_plugin_screen(p, s);
         return;
     }
     frame(p, s, keys, h);
@@ -303,6 +304,7 @@ void soft(Context& c, int key) {
         if (key == 0) ui.sheet_open = false;
         return;
     }
+    if (ui.fx_panel && key == 0 && !ui.shift && c.plugin_screen_up()) return; // a module's page below its top: B1 BACK, up a level
     if (key == 0 && ui.shift && ui.page == PageId::PadFx && c.track().engine == EngineKind::Sampler) { // Shift + B1 FLATTEN
         c.flatten_pad();
         return;

@@ -6,6 +6,7 @@
 // for a loss or a recording; Faint, Dim, Mid and Full for how much; a blink
 // for a wait, a flare for a sound, a pulse for the count.
 #include "melodee/shell/pad_lights.h"
+#include "melodee/shell/input_choices.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/chain_notes.h"
 #include "melodee/shell/empty_pad.h"
@@ -398,7 +399,8 @@ Look scenes_look(const PadScene& s, unsigned pad) {
         kept |= target != scene_plays_on;
         if (target < 0) continue;
         with += !s.patterns.at[t][unsigned(target)].empty();
-        waiting += hand && rolling && !tr.off && tr.pattern == unsigned(target) && int(s.host.pattern_of(t)) != target;
+        waiting += hand && rolling && !tr.off && tr.pattern == unsigned(target) &&
+                   (int(s.host.pattern_of(t)) != target || (s.host.launches_waiting() >> t & 1)); // or the same again (issue 195)
     }
     if (s.ui.erase) return s.project.scenes[n].plain() && !kept ? Look {} : red(dim);
     if (s.ui.copying == UiState::Copying::Scenes) { // Shift + Erase on Sequences: the one to copy, then where
@@ -848,8 +850,8 @@ Look key_erase_look(const PadScene& s, const Heard& snd, const std::array<bool, 
 }
 Look name_look(const PadScene& s, unsigned pad) {
     const auto& n = s.ui.name;
-    if (!NameEntry::pad_used(pad)) return {};
-    Look base = pad == NameEntry::delete_pad ? red(dim) : pad == NameEntry::digits_pad && n.digits ? white(full) : white(dim);
+    if (!n.pad_on(pad)) return {};
+    Look base = pad == NameEntry::delete_pad ? red(dim) : (pad == NameEntry::digits_pad && n.digits) || (pad == NameEntry::mode_pad && !n.abc) ? white(full) : white(dim);
     if (n.last_pad == int(pad) && s.now - n.last_at < NameEntry::lit_ms) // just typed
         base = blend(base, white(full), 1 - float(s.now - n.last_at) / NameEntry::lit_ms);
     return base;
@@ -943,7 +945,7 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
             case PageId::Roll: look = roll_look(s, snd, roll, keys, pad); break;
             case PageId::Motion: look = motion_look(s, snd, moving, hand, pad); break;
             case PageId::Chop: look = chop_look(s, slices, pad); break;
-            case PageId::Record: look = record_look(s, pad); break;
+            case PageId::Record: look = note_take_track(selected(s)) ? play_look(s, snd, pad) : record_look(s, pad); break; // its pads play there
             case PageId::Print: look = print_look(s, pad); break; // freeze plan F2c
             case PageId::Compressor: look = compressor_look(s, snd, pad); break;
             case PageId::KnobFx: look = knob_fx_look(s, pad); break;

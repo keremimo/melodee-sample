@@ -8,8 +8,10 @@
 #include "melodee/plugin/plugin_screen.h"
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/plugin/plugin_watch.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -85,12 +87,18 @@ public:
     // plug-ins stay awake.
     void sync(const Project& project, uint32_t asleep = 0, uint32_t senders = 0);
     bool asleep(unsigned entry) const;
+    // Whether the plug-in of `entry` slept through its last render (plugin/idle_gate.h): not run at all. Any thread.
+    bool idle(unsigned entry) const;
     // A project's file was read: the states it carried, each used the next
     // time its entry loads (sync() right after).
     void set_states(PluginStates states);
     // Saving: each entry's state as it is now (a plug-in still loading: what
-    // it will load with). Any thread but audio.
-    PluginStates states() const;
+    // it will load with). Any thread but audio; 200 ms at most, each plug-in
+    // its share of what is left, so that one that does not answer does not
+    // use up the others' time. `late`, where given: a bit for each entry whose
+    // state could not be read whole in time, given as its last with its values
+    // as they are now (plugin/timed_state.h): to be read again.
+    PluginStates states(uint32_t* late = nullptr) const;
     // A copy of `entry` onto `copy` (a track copy): the same plug-in and state.
     void clone(unsigned entry, unsigned copy);
     // The same plug-in opened again at the next sync() (picked again after it failed or stopped working), with the
@@ -113,13 +121,23 @@ public:
     void panel(unsigned entry, unsigned row, PluginPanel& out) const;
     void set_param(unsigned entry, unsigned shown, int value);
     // A plug-in's own screen (plugin/plugin_screen.h). MIDI thread: screen_view() each tick, the page in view (entry
-    // no_plugin: none); screen_input() an input on that page, handed to the plug-in by the screen thread;
+    // no_plugin: none); screen_input() an input on that page (told first with screen_view()), handed to the plug-in by
+    // the screen thread once that page's first whole frame is drawn, in order, and dropped if another page comes into
+    // view first; false when not taken (not the page in view, or a flood), so the shell may use it.
     // set_screen_param() a value for the parameter its screen puts on K`k`. screen_picture(): the newest picture of
     // the screen in view, null none (any thread). panel() gives `screen` once the plug-in has drawn and named K1-K3.
+    // screen_settled(): every input and name handed on (or dropped) and a frame drawn after them; screen_frames():
+    // the frames drawn so far, changed or not (any thread; for tests, to know a page has gone on).
     void screen_view(const ScreenView& view);
-    void screen_input(unsigned entry, const ScreenInput& input);
+    bool screen_input(unsigned entry, const ScreenInput& input);
+    bool screen_settled() const;
+    uint64_t screen_frames() const { return screen_frames_drawn.load(std::memory_order_acquire); }
+    // The answer to the name `entry`'s page asked for (ScreenAction::Kind::Name): handed to it by the screen thread
+    // while its page is the one in view, else dropped.
+    void screen_text(unsigned entry, const std::string& text, bool cancelled);
     // The printed buttons the page of `entry`'s screen takes now (screen_key_mute, screen_key_erase), and whether it
-    // takes Back and the knobs (screen_key_back, screen_key_knobs); 0 none. Any thread.
+    // takes Back and the knobs (screen_key_back, screen_key_knobs) and is below its top (screen_key_up); 0 none. Any
+    // thread.
     uint8_t screen_keys(unsigned entry) const;
     // An instrument bypassed (the Move's Mute + push on its module, as Schwung's bypass): it still takes its notes and
     // plays, so a tail rings on and nothing jumps when it comes back, but none of it is heard. Not kept with the
@@ -170,8 +188,9 @@ public:
     void set_card(const std::string& top);
     // Another list than the one in view: its rows go at once, and view() is `looking` until the new ones are there.
     // "" the Plugins folder itself. With `row` (a listed plug-in's path, and its id in a bundle of several), the
-    // listing's came_from is where that row is now. A folder no longer there lists the Plugins folder.
-    void browse(const std::string& folder, const std::string& row = {}, int32_t row_id = 0);
+    // listing's came_from is where that row is now. A folder no longer there lists the Plugins folder. What it returns is
+    // this listing's number: the same folder's rows stay in view until View::listing is that one, or a later one.
+    uint32_t browse(const std::string& folder, const std::string& row = {}, int32_t row_id = 0);
     void browse_up();
     // The MIDI FX picker's list (plugin/note_fx_files.h): the plug-ins in the Plugins folder and the folders in it that
     // are MIDI FX or marked as one, filled in as each is opened once, and ALL PLUG-INS. `from_all`: came_from is its row.
@@ -187,6 +206,9 @@ public:
     // The app's own rack, once, before set_card(): what its looks find is kept on the card (plugin/plugin_index.h).
     // Any other (a print's beside it) neither reads nor writes those files.
     void keep_index() { keeps_index.store(true, std::memory_order_release); }
+    // Before browse(): whether the Plugins folder ends with Get more for Ellic Studio's list (PluginFile::store), the
+    // slot the picker opens for taking what it has. Off until told.
+    void offer_store(bool on) { offers_store.store(on, std::memory_order_release); }
     struct View {
         std::string root;   // the card's Melodee/Plugins folder; empty: no card
         std::string folder; // the folder listed
@@ -195,7 +217,10 @@ public:
         bool note_fx = false; // the MIDI FX list: `folder` is where the other lists were left
         bool looking = false; // asked for, not listed yet: no rows, the folder and where it is as asked
         int came_from = -1; // after going up: the row of the folder it came out of; after browse() with a row: that row
+        std::string name;   // a device's own folder (plugin/plugin_kinds.h): as it is listed ("Schwung"); else empty
+        std::string up;     // where BACK goes: the folder above, or from a device's folder at the top, Plugins
         std::vector<PluginFile> files;
+        uint32_t listing = 0; // the listing (browse()) its rows are of; 0: none yet
     };
     View view() const;
     unsigned changes() const { return change_count.load(std::memory_order_acquire); } // the view or a status moved
@@ -219,6 +244,26 @@ private:
         PluginFile file;
         FileWatch watch;                  // its file on the card, as it was opened (plugin/plugin_watch.h)
         uint32_t ready_at = 0;            // when it last opened (rack_ms()), for restart_allowed()
+        // Freeze plan F2d: put to sleep from working, the plug-in still in place until its state is read whole
+        // (sleep()): its state is read from it meanwhile, and wanted awake again it plays on as it is (sync()).
+        bool sleeping = false;
+        // Its sleep, or its opening again (keep_state()), put off: its state could not be read whole. Tried again at
+        // `retry_at` (retry_put_off()), while the entry is still at `put_off_generation`.
+        bool sleep_put_off = false, reopen_put_off = false;
+        uint32_t put_off_generation = 0;
+        std::chrono::steady_clock::time_point retry_at {};
+        uint8_t put_off_tries = 0;        // tries that failed in a row
+        // Put off, or tried again and put off again: the next try 1 s after the first, then twice as long after each
+        // that fails, 30 s at most; counted afresh once a read is whole (the put-off flags cleared).
+        void put_off(bool sleep, std::chrono::steady_clock::time_point now) {
+            if (!sleep_put_off && !reopen_put_off) put_off_tries = 0;
+            sleep_put_off = sleep;
+            reopen_put_off = !sleep;
+            put_off_generation = generation;
+            retry_at = now + std::chrono::milliseconds(std::min(30000, 1000 << put_off_tries));
+            if (put_off_tries < 5) ++put_off_tries;
+        }
+        bool readable() const { return live && (status == PluginStatus::Ready || sleeping); } // its state from the plug-in
     };
     struct Job {
         enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, NoteFxList, NoteFxMark } kind = Kind::Browse;
@@ -229,11 +274,14 @@ private:
         int32_t id = 0;
         std::string row {}; // Browse: the row to find again (browse())
         bool note_fx = false; // Load: for a MIDI FX slot (plugin_plays_notes()); NoteFxMark: marked, or no longer
+        std::chrono::steady_clock::time_point until {}; // Sleep: its state read by then, one time for those a sync() asks
     };
     void run();                                     // the rack's thread
     void load(const Job& job);
     void unload(unsigned entry, uint32_t generation);
-    void sleep(unsigned entry, uint32_t generation); // freeze plan F2d: its state taken, then let go as unload() does
+    // Freeze plan F2d: its state taken, then let go as unload() does. `wait` false: another thread holding it is not
+    // waited for (a retry: retry_put_off()).
+    void sleep(unsigned entry, uint32_t generation, std::chrono::steady_clock::time_point until, bool wait);
     void switch_program(unsigned entry, uint32_t generation, int program);
     void find_presets(unsigned entry, uint32_t generation); // a CLAP plug-in's, once it plays
     std::string use_plugin_home();                  // before a plug-in opens: $HOME on the card; it ("" no card)
@@ -246,7 +294,10 @@ private:
     void free_retired();                            // plug-ins the audio thread has handed back
     void watch_files();                             // plug-ins whose file changed: opened again (live rack only)
     void restart(PluginHandle* handle);             // a CLAP plug-in's request_restart(): opened again
-    void keep_state(Entry& entry);                  // a working plug-in's state now into `state` (under `lock`)
+    // A working plug-in's state now into `state` (under `lock`), read by `until`; `wait` false: another thread
+    // holding it is not waited for (a retry).
+    bool keep_state(Entry& entry, std::chrono::steady_clock::time_point until, bool wait = true);
+    void retry_put_off();                           // sleeps and openings again put off, when their time comes
     void idle_plugins();                            // CLAP plug-ins' main-thread requests
     void write_page_problems(const std::string& top); // the page files' problems on the card (plugin/page_file.h)
     void write_screen_problems(const std::string& top); // the companion screens' (plugin/companion_package.h)
@@ -255,7 +306,7 @@ private:
     void screen_run();                              // the screen thread: draws the screen in view
     bool offer(unsigned entry, PluginHandle* handle);
     void push(Job job);
-    void ask_list(Job job, std::string at);         // a listing (Browse, NoteFxList): the only one whose rows are shown
+    uint32_t ask_list(Job job, std::string at);         // a listing (Browse, NoteFxList): the only one whose rows are shown
     void changed() { change_count.fetch_add(1, std::memory_order_acq_rel); }
     bool referenced(const Project& project, unsigned entry) const;
 
@@ -280,7 +331,7 @@ private:
     struct Known : PluginKnown { std::filesystem::file_time_type time {}; bool checked = true, opened = true; };
     std::vector<Known> known;
     bool index_due = false;                         // another card: its index is to be read (under `lock`)
-    std::atomic<bool> picker_open {false}, mark_failed {false}, keeps_index {false};
+    std::atomic<bool> picker_open {false}, mark_failed {false}, keeps_index {false}, offers_store {false};
     // The rack's thread: the plug-in that stopped the app while the index could not be written: its name stays in
     // plug-in-opening.txt until it is. And whether that file went since its folder was last flushed.
     std::string opening_held;
@@ -310,7 +361,14 @@ private:
     std::condition_variable screen_wake;
     bool screen_stop = false, screen_poked = false;
     ScreenView screen_now;
-    std::deque<std::pair<unsigned, ScreenInput>> screen_inputs;
+    uint32_t screen_page = 0; // a new number each time another page comes into view (entry, area or rows)
+    struct QueuedInput { uint32_t page; unsigned entry; ScreenInput input; };
+    std::deque<QueuedInput> screen_inputs;
+    uint64_t screen_sent = 0;               // inputs and names taken, ever
+    std::atomic<uint64_t> screen_done {0};  // of them, handed on and drawn after, or dropped (the screen thread's)
+    std::atomic<uint64_t> screen_frames_drawn {0};
+    struct ScreenText { unsigned entry; std::string text; bool cancelled; };
+    std::deque<ScreenText> screen_texts; // names typed for the pages (screen_text())
     uint32_t screen_left = 0; // a bit an entry: Back unused at its page's top (take_screens_left())
     std::vector<std::pair<unsigned, ScreenAction>> screen_actions; // asked by the pages (take_screen_actions())
     ScreenPicturePtr screen_latest;

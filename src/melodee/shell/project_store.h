@@ -5,6 +5,7 @@
 #include "melodee/model/sound_file.h"
 #include "melodee/shell/mpc_project_save.h"
 #include "melodee/shell/project_samples.h"
+#include "melodee/shell/save_end.h"
 #include "melodee/shell/xpj_document.h"
 #include "melodee/shell/xpj_upgrade.h"
 #include "melodee/ui/icon.h"
@@ -93,6 +94,8 @@ struct LoadedProject {
     // stock: what a sample put on one of its empty pads starts from (Context::empty_pad).
     std::shared_ptr<const StockEmptyPads> empty_pads = {};
     ui::Icon note_glyph = ui::Icon::None; // the note's glyph (a notice, shell/notice.h)
+    // Which load() this is the end of (its number), held ones answered included; 0 none (the start's, a new one).
+    uint32_t load = 0;
 };
 
 // A notice the store has for the shell (an export's outcome): its glyph and one to three words (shell/notice.h).
@@ -109,22 +112,28 @@ public:
     // MIDI thread.
     void list(const std::string& folder);   // relative to the root; "" is the root
     // `from`: the file it was saved as before (Save As, freeze plan F2d): its Prints folder copied beside the new one.
-    void save(const std::string& path, std::vector<uint8_t> bytes, const std::string& from = "");
+    // save(), save_collected() and save_temp() give the save a number (from 1, in the order asked); take_save_ends()
+    // says how each ended, written or refused (task 8F). One the queue has no room for ends at once, refused.
+    uint32_t save(const std::string& path, std::vector<uint8_t> bytes, const std::string& from = "");
     // A file of project bytes that is not the open project (Save Kit): written as save() writes, not the one to resume.
     void save_copy(const std::string& path, std::vector<uint8_t> bytes);
     // Issue 90: a save that copies the samples in `collect` into the project's own folder (shell/project_samples.h)
     // first, `bytes` naming the copies. A copy that cannot be made: `linked` (the project naming the files where they
     // are) is written instead. `chops`: slices to write into a copy once made (Chop's, written this save). `replace`:
     // another project is there (SAVE AS's REPLACE, issue 183): no sample of its own is taken for a copy.
-    void save_collected(const std::string& path, std::vector<uint8_t> bytes, std::vector<uint8_t> linked, std::vector<CollectedSample> collect,
-                        std::vector<std::pair<std::string, SampleChop>> chops, const std::string& from = "", bool replace = false);
-    void load(const std::string& path);
+    uint32_t save_collected(const std::string& path, std::vector<uint8_t> bytes, std::vector<uint8_t> linked, std::vector<CollectedSample> collect,
+                            std::vector<std::pair<std::string, SampleChop>> chops, const std::string& from = "", bool replace = false);
+    // Its number (loads_asked() just after it): the LoadedProject it ends in carries it (LoadedProject::load). Loads
+    // are served in turn, so one ended ends every one before it too.
+    uint32_t load(const std::string& path);
     void new_stock(); // stock_projects: the MPC's blank project, unsaved (shell/app_profile.h)
     // stock_projects: the open project as it is now (save_project's bytes) into the stock app's temp project
     // (/data/TempProjects), as the stock app's background save keeps it. Its own file is not touched. `serial`: the
     // opening the project came from (LoadedProject::serial); a save made from another (the project in hand before
     // the one now open, such as the empty one while the start's is still loading) is left out.
-    void save_temp(std::vector<uint8_t> bytes, uint32_t serial);
+    uint32_t save_temp(std::vector<uint8_t> bytes, uint32_t serial);
+    // The numbered saves that have ended since last asked, in the order they ended.
+    std::vector<SaveEnd> take_save_ends();
     // Any thread: how many loads have been asked for. The app reads the card's folders ahead before it serves each
     // (shell/card_warm.h), so a project's plug-ins and samples never meet folders that have gone from memory.
     unsigned loads_asked() const { return load_count.load(std::memory_order_acquire); }
@@ -235,7 +244,8 @@ private:
         std::vector<uint8_t> bytes;
         std::string from = {}; // Save: the project's file before (Save As), whose prints come along; ExportMpc3, ExportLive: its file
         int pad = -1;          // Duplicate, Pad: the Set Overview's pad (shell/set_overview.h)
-        uint32_t serial = 0;   // SaveTemp: the opening the bytes were made from; Settle: 1 RESOLVE, 0 ABORT
+        uint32_t serial = 0;   // SaveTemp: the opening the bytes were made from; Settle: 1 RESOLVE, 0 ABORT; Load: its number
+        uint32_t number = 0;   // Save, SaveTemp: the save's number (save()), its end reported by it
         // Save (issue 90): the samples copied in first, the project naming the files where they are if they cannot
         // be, and slices for the copies (ProjectStore::save_collected).
         std::vector<CollectedSample> collect = {};
@@ -246,10 +256,17 @@ private:
         std::string makes = {};  // Save, Rename, Move: the project file it is about to make (taken())
         unsigned moves_seen = 0; // the moves take_moves() had handed over when it was asked
     };
-    // Issue 90: the copies a save's project names made in its folder, the files no slot names taken out; false (and
-    // nothing taken out) when a copy could not be made.
+    // Issue 90: the copies a save's project names made in its folder; false when a copy could not be made. The files no
+    // slot names are taken out by prune_samples(), only once the project's file is written.
     bool collect_samples(const Request& r);
-    void push(Request* request);
+    void prune_samples(const Request& r);
+    bool push(Request* request); // false: no room, the request gone (a numbered save ended, refused)
+    uint32_t save_number = 0;    // MIDI thread: the last save's number
+    std::vector<SaveEnd> save_ends; // under `lock`: for take_save_ends()
+    void end_save(uint32_t number, SaveRefusal refused); // any thread
+    SaveRefusal refusal_of(const std::string& path, size_t bytes) const; // service thread: a write to `path` failed
+    SaveRefusal refuse_save(const Request& r, size_t bytes); // service thread: said on the Project page, and why
+    SaveRefusal stock_refusal = SaveRefusal::Unknown;        // service thread: why save_stock() last returned false
     bool taken(const std::string& path) const;                   // there already, or about to be: not a free name
     void moved(const std::string& from, const std::string& to);  // service thread: a project's file has another path
     void follow_moves(Request& r);                               // service thread: asked before the shell knew of a move
@@ -272,13 +289,14 @@ private:
     // The name a WAV file put on a pad takes in the open MPC project (core mpc_sample_name), the same at each save.
     std::string stock_sample_name(const std::string& path);
     // A Load whose samples were not all found (LoadedProject::missing), until settle_missing() answers.
-    struct HeldLoad { std::string path; std::vector<uint8_t> bytes; std::vector<std::string> missing; };
+    struct HeldLoad { std::string path; std::vector<uint8_t> bytes; std::vector<std::string> missing; uint32_t load = 0; };
     HeldLoad held;
     // Load of an .xpj: read, the temp project made from it, handed to the app; `ask`: held first while samples are missing.
     void open_stock(LoadedProject* l, bool ask = true);
     // `document` gets the stock app's MIDI settings first, as the stock app writes them into every project. `copy`:
     // sample files put on pads since, each into the temp project's data folder under its name there.
-    void write_temp(xpj::Document& document, const std::string& copy_all_from, const std::vector<MpcSave::Copy>& copy, bool start_again = false);
+    // False when the temp project's file (or its link) could not be written.
+    bool write_temp(xpj::Document& document, const std::string& copy_all_from, const std::vector<MpcSave::Copy>& copy, bool start_again = false);
 
     MidiQueue<32, Request*> requests;           // MIDI thread produces
     MidiQueue<4, LoadedProject*> loaded;        // service thread produces

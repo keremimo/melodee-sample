@@ -9,14 +9,24 @@ The build embeds build/deps/rubik/Rubik-VF.ttf and build/deps/fonts/*/ in the bi
 The CLAP host (src/melodee/plugin/clap_instance.cpp) includes
 build/deps/clap/include. tools/stems/build.py builds the stem separator from
 build/deps/spleeterrt, build/deps/openblas and build/deps/spleeter-4stems.
+The note program's runtime and networks (tools/notes/build.py) are in build/deps/onnxruntime and build/deps/notes-model.
+The iPhone tethering programs (tools/iphone/build.py) are built from build/deps/iphone: usbmuxd (GPL-3.0), libimobiledevice,
+its helper libraries and libusb (LGPL-2.1-or-later).
+Schwung's modules (src/melodee/schwung/): QuickJS (MIT), the release Schwung builds (its libs/quickjs/quickjs-2025-04-26,
+identical file for file), so a module's page script runs on the same engine here as under Schwung, built into the
+binary from build/deps/quickjs; and Schwung's own screen code (MIT), build/deps/schwung, for the tests and the product
+that ships it.
 """
 from pathlib import Path
 import hashlib
 import importlib.util
+import json
 import shutil
+import struct
 import subprocess
 import tarfile
 import urllib.request
+import zlib
 
 REVISION = "5bb28733cec313b63fbd415b574b5ae35c8aa8b8"  # google/fonts
 BASE = f"https://raw.githubusercontent.com/google/fonts/{REVISION}/ofl/rubik/"
@@ -81,6 +91,15 @@ SPLEETER_MODEL_SHA256 = "3adb4a50ad4eb18c7c4d65fcf4cf2367a07d48408a5eb7d03cd2006
 SPLEETER_MODEL_FILES = ("model.index", "model.data-00000-of-00001")
 
 
+# Record to notes' note program (tools/notes/build.py): ONNX Runtime as Microsoft builds it, the last release read that
+# has no telemetry in it, and the guitar network as tools/notes/convert_model.py made it.
+ONNXRUNTIME = "onnxruntime-linux-aarch64-1.20.1"
+ONNXRUNTIME_URL = f"https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/{ONNXRUNTIME}.tgz"
+ONNXRUNTIME_SHA256 = "ae4fedbdc8c18d688c01306b4b50c63de3445cdf2dbd720e01a2fa3810b8106a"
+NOTES_MODEL_SHA256 = {"guitar": "47cb1aea53b9b56b876b4436c4fa16a32b41f48cd791f5bfc220dccf8494a5ea",
+                      "piano": "58cacd2b291cd98a915225cdce8d969ca7813f53b59ddcec5137ddeccf7404f2"}
+
+
 def file_digest(path):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
@@ -133,9 +152,170 @@ def prepare_stems(root):
         marker.write_text(SPLEETER_MODEL_SHA256 + "\n")
 
 
+def prepare_notes(root):
+    runtime = Path(root) / "build/deps/onnxruntime"
+    marker = runtime / "MELODEE_REVISION"
+    if not (marker.is_file() and marker.read_text().strip() == ONNXRUNTIME_SHA256):
+        if runtime.exists():
+            shutil.rmtree(runtime)
+        runtime.mkdir(parents=True)
+        archive = runtime / "onnxruntime.tgz"
+        fetch(ONNXRUNTIME_URL, archive, ONNXRUNTIME_SHA256, "ONNX Runtime")
+        wanted = ("LICENSE", "ThirdPartyNotices.txt", "VERSION_NUMBER")
+        with tarfile.open(archive) as tar: # by name: its headers, its licences and the library itself
+            for member in tar.getmembers():
+                name = member.name.removeprefix("./").removeprefix(ONNXRUNTIME + "/")
+                if not member.isfile() or ".." in name.split("/") or not (name in wanted or name.startswith("include/") or name == "lib/libonnxruntime.so.1.20.1"):
+                    continue
+                target = runtime / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(target, "wb") as file:
+                    shutil.copyfileobj(tar.extractfile(member), file)
+        archive.unlink()
+        marker.write_text(ONNXRUNTIME_SHA256 + "\n")
+    for name, digest in NOTES_MODEL_SHA256.items():
+        model = Path(root) / f"build/deps/notes-model/{name}.onnx"
+        if not model.is_file() or file_digest(model) != digest:
+            raise RuntimeError(f"no {name} network at build/deps/notes-model/{name}.onnx: tools/notes/convert_model.py makes it")
+
+
+# iPhone tethering (tools/iphone/build.py): usbmuxd, which pairs with the phone, and what it is linked with. Each the
+# archive of one commit: the repository, the commit, the archive's SHA-256.
+IPHONE = {
+    "usbmuxd": ("libimobiledevice/usbmuxd", "78a75a31a6c016782a7aeb82cc14b331a7adbc83",
+                "4026b417ae50000ea9f885f66ccfb27a959d16ba1c4da3bd9595261afef12a60"),
+    "libimobiledevice": ("libimobiledevice/libimobiledevice", "844a88b8acaf531c6b80f8163b7a2f7ebb76b200",
+                         "42a69711e91c9f8b70d9983bcd740a0e416130af82c50cafc3c8811ab93f4c8a"),
+    "libusbmuxd": ("libimobiledevice/libusbmuxd", "9e277ffea2f43d95e1c39af5a181958547b88592",
+                   "b3fb6b4febff45398348fb9e6df7a8a4138607fff56542084386bcdfb0c52c81"),
+    "libplist": ("libimobiledevice/libplist", "5f87f0618b7f05508f990c366d6b4bb4ef3349c5",
+                 "4d73cd2e4a5097ae778ed3cabdecea0e7ef567d0395b22d8810e0160e7e9a07b"),
+    "libimobiledevice-glue": ("libimobiledevice/libimobiledevice-glue", "864943c7ad090ca1d90f49d1cd1321a84e9db617",
+                              "f4a7ed316c6bf57e182765f4190a0b9f549ed7c728860d130aa94c4235647fe1"),
+    "libusb": ("libusb/libusb", "87a55632db62c9bdc58cd31d3ccfa673f1bb017f", # 1.0.30
+               "26733c3eee2475c062e14f80a62ece4b33ee3b33fc0c88b2758964412a42b7e0"),
+}
+
+
+def prepare_iphone(root):
+    folder = Path(root) / "build/deps/iphone"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, (repository, commit, digest) in IPHONE.items():
+        path = folder / name
+        marker = path / "MELODEE_REVISION"
+        if marker.is_file() and marker.read_text().strip() == digest:
+            continue
+        archive = folder / f"{name}.tar.gz"
+        fetch(f"https://github.com/{repository}/archive/{commit}.tar.gz", archive, digest, name)
+        staging = folder / "staging"
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(path, ignore_errors=True)
+        with tarfile.open(archive) as tar:
+            tar.extractall(staging, filter="data")
+        (staging / f"{repository.split('/')[1]}-{commit}").rename(path)
+        staging.rmdir()
+        archive.unlink()
+        marker.write_text(digest + "\n")
+
+
+# Schwung's modules: QuickJS, and Schwung's screen code at the release Melodee is tried against (v1.10.0; a module's
+# min_host_version is compared with it).
+QUICKJS_VERSION = "2025-04-26"
+QUICKJS_URL = f"https://bellard.org/quickjs/quickjs-{QUICKJS_VERSION}.tar.xz"
+QUICKJS_SHA256 = "2f20074c25166ef6f781f381c50d57b502cb85d470d639abccebbef7954c83bf"
+SCHWUNG_VERSION = "1.10.0"
+SCHWUNG_REVISION = "753ee1ab6c8b67743eabfe0a6583a5cd707d00aa"  # charlesvestal/schwung v1.10.0
+SCHWUNG_URL = f"https://github.com/charlesvestal/schwung/archive/{SCHWUNG_REVISION}.tar.gz"
+SCHWUNG_SHA256 = "d619d9e6814dd5baeace159af390f9212e14a3c8400e5889a50b8a3c32b365d6"
+
+
+def prepare_quickjs(root):
+    path = Path(root) / "build/deps/quickjs"
+    marker = path / "MELODEE_REVISION"
+    if marker.is_file() and marker.read_text().strip() == QUICKJS_SHA256 and (path / "quickjs.c").is_file():
+        return
+    archive = Path(root) / f"build/deps/quickjs-{QUICKJS_VERSION}.tar.xz"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    fetch(QUICKJS_URL, archive, QUICKJS_SHA256, "QuickJS")
+    staging = Path(root) / "build/deps/quickjs-staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(path, ignore_errors=True)
+    with tarfile.open(archive) as tar:
+        tar.extractall(staging, filter="data")
+    (staging / f"quickjs-{QUICKJS_VERSION}").rename(path)
+    staging.rmdir()
+    archive.unlink()
+    marker.write_text(QUICKJS_SHA256 + "\n")
+
+
+def prepare_schwung(root):
+    """Schwung's src/shared and src/shadow in build/deps/schwung, its screen font in host/, as /data/UserData/schwung
+    has them where Schwung is installed, and its licence (Melodee adapts some of its code). The font is drawn from
+    Schwung's own table of it (tools/param-pages/font5x7.json, made from the Move's font.png), cell for cell."""
+    path = Path(root) / "build/deps/schwung"
+    marker = path / "MELODEE_REVISION"
+    if marker.is_file() and marker.read_text().strip() == SCHWUNG_REVISION:
+        return
+    archive = Path(root) / f"build/deps/schwung-{SCHWUNG_REVISION[:7]}.tar.gz"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    fetch(SCHWUNG_URL, archive, SCHWUNG_SHA256, "Schwung")
+    top = f"schwung-{SCHWUNG_REVISION}/"
+    parts = {"src/shared/": "shared", "src/shadow/": "shadow"}
+    table = top + "tools/param-pages/font5x7.json"
+    licence = top + "LICENSE"
+    staging = Path(root) / "build/deps/schwung-staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(path, ignore_errors=True)
+    with tarfile.open(archive) as tar:
+        members = [m for m in tar.getmembers()
+                   if any(m.name.startswith(top + prefix) for prefix in parts) or m.name in (table, licence)]
+        tar.extractall(staging, members=members, filter="data")
+    path.mkdir(parents=True)
+    for prefix, name in parts.items():
+        (staging / top / prefix).rename(path / name)
+    write_schwung_font(json.loads((staging / table).read_text(encoding="utf-8")), path / "host")
+    (staging / licence).rename(path / "LICENSE")
+    shutil.rmtree(staging)
+    archive.unlink()
+    marker.write_text(SCHWUNG_REVISION + "\n")
+
+
+def write_schwung_font(table, folder):
+    """font.png and font.png.dat as Schwung's generator lays them out: the characters in a strip of equal cells, white
+    ink on transparency, each glyph from its cell's left edge (Schwung's loader trims every glyph to its ink, so where
+    in the cell it starts changes nothing)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    chars = list(table["glyphs"])
+    cell, height = table["cellWidth"], table["height"]
+    width = cell * len(chars)
+    rows = [bytearray(width * 4) for _ in range(height)]
+    for n, char in enumerate(chars):
+        glyph = table["glyphs"][char]
+        for y, bits in enumerate(glyph["rows"][:height]):
+            for x in range(glyph["w"]):
+                if bits & (1 << x):
+                    at = (n * cell + x) * 4
+                    rows[y][at:at + 4] = b"\xff\xff\xff\xff"
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
+
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    (folder / "font.png").write_bytes(png)
+    (folder / "font.png.dat").write_text("".join(chars) + "\n", encoding="utf-8")
+
+
 def prepare(root):
     prepare_clap(root)
     prepare_stems(root)
+    prepare_notes(root)
+    prepare_iphone(root)
+    prepare_quickjs(root)
+    prepare_schwung(root)
     folder = Path(root) / "build/deps/rubik"
     folder.mkdir(parents=True, exist_ok=True)
     for name, (remote, digest) in FILES.items():

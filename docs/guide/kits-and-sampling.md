@@ -805,6 +805,10 @@ hold its input.
 To sample a Melodee track, choose **Track** as the source. During the take
 the pads play that track.
 
+On a plug-in, keygroup or MIDI track, **SAMPLE RECORD** records what you
+play as notes instead. See [Record an instrument or a voice as
+notes](instrument-and-midi-tracks.md#record-an-instrument-or-a-voice-as-notes).
+
 ## Audio Recall and Resample
 
 - **Audio Recall** (**SHIFT** + **SAMPLE RECORD**): the input is always
@@ -813,7 +817,8 @@ the pads play that track.
   is held). The buffer is 25 seconds long; set **Recall length** in
   Settings (**SAMPLING**) to 1, 2 or 4 minutes for more. A longer buffer
   takes more memory (4 minutes at 48 kHz: about 92 MB), and a new length
-  starts the buffer empty.
+  starts the buffer empty. On a plug-in, keygroup or MIDI track the phrase
+  becomes notes in a clip.
 - With **Resample** as the Input Config source, the buffer records the mix
   before **MAIN VOLUME**: the clips playing, effect and sample changes as
   you make them, and an input you monitor through an audio track, a loop or
@@ -829,9 +834,14 @@ the pads play that track.
   [Auto sample a plug-in](instrument-and-midi-tracks.md#auto-sample-a-plug-in)).
 - **Trim Sample** (**SHIFT** + **Pad 13**): save the pad's region as a new
   file in `Melodee/Samples/Edits` and set the pad to all of it.
-- **Save Sample** (**SHIFT** + **SAMPLE SELECT**): save the pad's region as
-  a WAV file in `Melodee/Samples` at once, named after its sample (with a
-  number when that name is taken), as Trim Sample does.
+- **Save Sample** (**SHIFT** + **SAMPLE SELECT**): save the pad as a new
+  sample for any project. Type a name and press **B3** (**SAVE**). The WAV
+  file goes in `Melodee/Samples`, with a number when that name is taken. Its
+  layers, tune, warp, envelopes, filter, Cloud and own effects are in the
+  file, as if hit once at full velocity. Volume, pan and sends are not. The
+  pad itself does not change. A looping pad's file plays the loop twice:
+  turn **LOOP** on again where you use it. A pad longer than 2 minutes
+  is saved without its settings.
 
 ## Stems
 
@@ -963,11 +973,37 @@ it, with the pad's **TUNE**. In Zones, an instrument plays at its real pitch.
 
 These act on the last pad from any page:
 
-- **LOOP**: loop the pad on or off.
+- **LOOP**: the pad's loop. Each press goes to the next: **On**,
+  **Ping-pong**, **Quantum**, **Off**.
 - **SHIFT** + **LOOP**: reverse the pad.
 - **SHIFT** + **CHOP**: switch between Note On (plays while held) and One
   Shot.
 - **SHIFT** + **Pad 15** (Warp): Time stretch or Pitch for the kit.
+
+**On** plays to **END** and goes round again from the loop point.
+
+**Ping-pong** plays to **END**, back to the loop point, and up again. Its
+turns need no crossfade, so **SHIFT** + **K3** on **PLAY** is empty.
+
+**Quantum** holds the end of the sound. The attack and the decay play as
+recorded, then the tail goes on at the level it had, for as long as the pad
+plays: until you let go in Note On mode, until you hit the pad again as a One
+Shot. Use it to turn a bass note, a chord or a cymbal into a sustained sound.
+
+- **END** on **TRIM** sets where the tail is held. Move it earlier for a
+  louder, brighter tail.
+- Melodee finds the loop by itself, and again when you move **START** or
+  **END**. **TRIM** shows the part that is held as a band. The sample's file
+  does not change.
+- A sound with no tail to hold, such as a short hit, shows **No loop** and
+  plays once. So does a reversed pad and one with **CLOUD** on.
+- On a pad with layers, only layer 1 is held.
+
+**TRIM** shows the pad's loop at the bottom left: a ring for **On**, two
+arrows for **Ping-pong**, **∞** for **Quantum**. An MPC 3 project exported
+from Song has both as plain loops.
+
+![TRIM: a Quantum loop holds the tail](../images/screens/trimquantum.png)
 
 ---
 

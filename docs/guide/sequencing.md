@@ -300,7 +300,8 @@ Roll is a piano roll. On a kit, each row is a pad.
 - Turn the encoder to walk through the notes of a step, low to high, then
   on to the next step. **−** / **+** walk the chord in the step, then move
   the cursor's pitch a semitone.
-- The note under the cursor is white and named in the header.
+- The note under the cursor is white and named in the header. The ruler shows
+  the cursor's place in the track's colour: bar, beat and step (**3.4.2**).
 - To write notes with the pads, stop and press **SEQ RECORD** (its light
   flashes). A pad then writes a note at the cursor, one step long. Press
   **SEQ RECORD** again when you are done. **PLAY** while it flashes starts a
@@ -466,7 +467,7 @@ In both modes:
 
 - **B1** steps through the card sets: **NOTE**, **LOCK** (the Motion lanes
   locked on the caret's step; **ERASE** + knob clears one), **TRIG**, on a
-  kit or keygroup **SOUND** (see [A step's own sound](#a-steps-own-sound)) and,
+  kit or keygroup **SOUND** (see **A step's own sound**, below) and,
   on a kit or Drums lane, **EUCLID**.
 - **TRIG**: **K1** ratchet (1–8 hits), **K2** ramp, **K3** trig condition
   (Always, n:m, Fill, First, Pre, Nei and their opposites). On a kit,
@@ -775,6 +776,9 @@ clip: what the clip does after it has played for a while.
   by itself. A fill launched from another clip set to Return goes back to
   the clip before both. If the track was off or stopped before, it goes
   silent again. With nothing played before, the clip plays on.
+  Next, Previous and Any go through the track's clips with notes. An empty
+  clip counts too when it has a follow action of its own: the track is
+  silent for as long as **AFTER** says.
 - **K2** (**AFTER**): after 1–64 bars, or 1–64 plays.
 - **K3** (**CHANCE**): the chance of the first action. **SHIFT** + **K1**
   (**OR**) sets the second action.

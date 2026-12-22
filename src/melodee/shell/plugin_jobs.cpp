@@ -96,11 +96,19 @@ int Context::plugin_row_seen(const std::vector<PluginFile>& files, bool note_fx)
 
 void Context::open_plugin_picker(UiState::PluginTarget target, unsigned chain, unsigned slot) {
     if (!plugins) { notice(ui::Icon::PlugBroken, "No plug-ins"); return; }
+    using Target = UiState::PluginTarget;
+    const auto left = plugins->view();
+    if (!left.note_fx && ui.plugin_target != Target::NoteFx) plugin_folders[ui.plugin_target == Target::Effect] = left.folder;
     aim_plugin(target, chain, slot);
-    ui.plugin_back = target == UiState::PluginTarget::Instrument ? PageId::Stage : ui.page; // an instrument: Stage's B1 EDIT once loaded
-    const bool other = target == UiState::PluginTarget::NoteFx || plugins->view().note_fx;
-    if (target == UiState::PluginTarget::NoteFx) plugins->browse_note_fx();
-    else plugins->browse(plugins->view().folder); // where the picker was left, listed afresh, on the row it was on
+    ui.plugin_back = target == Target::Instrument ? PageId::Stage : ui.page; // an instrument: Stage's B1 EDIT once loaded
+    plugins->offer_store(plugin_store && target != Target::NoteFx); // its list has no MIDI FX
+    bool other = target == Target::NoteFx || left.note_fx;
+    if (target == Target::NoteFx) plugins->browse_note_fx();
+    else { // where this kind's list was left, listed afresh, on the row it was on
+        const std::string& folder = plugin_folders[target == Target::Effect];
+        plugins->browse(folder);
+        other = other || folder != left.folder;
+    }
     if (other) { plugin_list_asked(); plugin_came_back = true; } // another list than the one left
     if (ui.page != PageId::Plugins) ui.plugin_from = ui.page;
     open(PageId::Plugins);
@@ -110,13 +118,19 @@ void Context::choose_plugin(const PluginFile& file) {
     if (!plugins) return;
     if (!plugin_place_there(project, ui)) { // the track or the slot changed under the list since the last look
         ui.plugin_replace = false;
-        if (ui.page == PageId::Plugins) close_plugin_picker();
+        if (ui.page == PageId::Plugins || ui.page == PageId::Modules) close_plugin_picker();
+        return;
+    }
+    if (file.more) { // Get more: the device's catalog for this slot's kind (shell/module_jobs.cpp), with a card
+        if (!file.why.empty()) notice(ui::Icon::Card, file.why);
+        else open_modules(file.store ? UiState::modules_store : UiState::modules_schwung);
         return;
     }
     const bool note_fx = ui.plugin_target == UiState::PluginTarget::NoteFx;
     if (note_fx && !note_fx_why(file).empty()) { notice(ui::Icon::PlugBroken, "Cannot load"); return; } // why: on its row
     if (file.folder || file.several()) { plugins->browse(file.path); plugin_list_asked(); return; } // a folder, or a bundle's plug-ins
     if (!file.loadable()) { notice(ui::Icon::PlugBroken, "Cannot load"); return; } // why: on its row (file.why)
+    if (!note_fx && !insert_why(file).empty()) { notice(ui::Icon::Ban, "MIDI FX only"); return; } // a device's MIDI FX
     bool instrument = ui.plugin_target == UiState::PluginTarget::Instrument;
     if (instrument && file.instrument == 0) { notice(ui::Icon::Ban, "Instruments only"); return; } // an effect
     if (!instrument && !note_fx && file.instrument == 1) { notice(ui::Icon::Ban, "Effects only"); return; }    // an instrument
@@ -144,7 +158,9 @@ void Context::choose_plugin(const PluginFile& file) {
     if (replacing && !replace_asked && !acts_at_once(UiState::Ask::ReplacePlugin, asks_before_undoable())) {
         // Another plug-in over one in use: its sound and settings go (undo brings them back); the stock profile asks first
         std::snprintf(ui.ask_name.data(), ui.ask_name.size(), "%s", project.plugins[size_t(entry)].name);
-        ask(*this, UiState::Ask::ReplacePlugin, int(ui.plugins_cursor));
+        plugin_asked = file.path;
+        plugin_asked_id = file.id;
+        ask(*this, UiState::Ask::ReplacePlugin, 0);
         return;
     }
     const bool held = entry >= 0; // the slot's own entry, or the track's; else one nothing uses
@@ -460,11 +476,38 @@ void Context::companion_requests() {
     if (const auto name = plugins->reload_notice(); !name.empty()) notice(ui::Icon::Plug, notice_name(name) + " reloaded"); // its file changed on the card
 }
 
+ScreenView Context::plugin_screen_view() {
+    ScreenView view;
+    if (const auto at = plugin_screen_place(project, ui); at.entry >= 0) {
+        view.entry = uint8_t(at.entry);
+        view.area = at.area;
+        view.rows = at.area ? app_profile().plugin_strip_rows : app_profile().plugin_page_rows;
+        view.shift = ui.shift;
+        view.playing = host.playing();
+        view.colour = ui::track_colour(ui.track).getARGB() & 0xffffffu;
+        if (const auto& t = track(); t.engine == EngineKind::Plugin && drum_pads(t)) view.bank = uint8_t(drum_bank(t) + 1); // issue 99
+        if (note_fx_entry(project, ui) < 0 || note_fx_pots(project, ui, pattern())) // a MIDI FX's under 16 Levels' cards: the pots are not its own
+            for (unsigned k = 0; k < 3; ++k) { view.pots[k] = ui.pots[k].position; view.live[k] = ui.pots[k].engaged ? 1 : 0; }
+    }
+    return view;
+}
+
+// The rack told the page in view first: one just come into view (this very tick, before plugins_tick() told it)
+// takes the input, rather than it being dropped as another page's.
+bool Context::send_screen_input(unsigned entry, const ScreenInput& input) {
+    plugins->screen_view(plugin_screen_view());
+    return plugins->screen_input(entry, input);
+}
+
 // An input on a plug-in's own screen: handed to it. False when the page in view is not one (the page's own job then).
+// On a page that takes its knobs a set at a time, the encoder, its push and Minus / Plus can put other knobs under the
+// pots: they pick up anew (the panel's next read releases them too, plugins_tick(); not soon enough for a pot turned
+// at once).
 bool Context::plugin_screen_input(ScreenKey key, int value) {
     const auto at = plugin_screen_place(project, ui);
     if (at.entry < 0 || !plugins || !ui.plugin_panel.screen) return false;
-    plugins->screen_input(unsigned(at.entry), {key, int32_t(value), ui.shift});
+    if (!send_screen_input(unsigned(at.entry), {key, int32_t(value), ui.shift})) return false;
+    if (ui.plugin_panel.screen_set.sets && (key == ScreenKey::Wheel || key == ScreenKey::Push || key == ScreenKey::Step)) release_pots(ui);
     return true;
 }
 
@@ -475,25 +518,21 @@ bool Context::plugin_screen_key(ScreenKey key) {
     if (at.entry < 0 || at.area != 0 || !plugins || !ui.plugin_panel.screen) return false;
     const uint8_t bit = key == ScreenKey::Mute ? screen_key_mute : key == ScreenKey::Erase ? screen_key_erase : 0;
     if (!bit || !(plugins->screen_keys(unsigned(at.entry)) & bit)) return false;
-    plugins->screen_input(unsigned(at.entry), {key, 1, ui.shift});
-    return true;
+    return send_screen_input(unsigned(at.entry), {key, 1, ui.shift});
 }
 
 bool Context::plugin_screen_knob(unsigned index, int delta) {
     const auto at = plugin_screen_place(project, ui);
     if (at.entry < 0 || at.area != 0 || !plugins || !ui.plugin_panel.screen || index >= 8) return false;
     if (!(plugins->screen_keys(unsigned(at.entry)) & screen_key_knobs)) return false;
-    ScreenInput in {ScreenKey::Knob, int32_t(delta), ui.shift, uint8_t(index)};
-    plugins->screen_input(unsigned(at.entry), in);
-    return true;
+    return send_screen_input(unsigned(at.entry), {ScreenKey::Knob, int32_t(delta), ui.shift, uint8_t(index)});
 }
 
 bool Context::plugin_screen_touch(unsigned index, bool down) {
     const auto at = plugin_screen_place(project, ui);
     if (at.entry < 0 || at.area != 0 || !plugins || !ui.plugin_panel.screen || index >= 8) return false;
     if (!(plugins->screen_keys(unsigned(at.entry)) & screen_key_knobs)) return false;
-    plugins->screen_input(unsigned(at.entry), {ScreenKey::Touch, down ? 1 : 0, ui.shift, uint8_t(index)});
-    return true;
+    return send_screen_input(unsigned(at.entry), {ScreenKey::Touch, down ? 1 : 0, ui.shift, uint8_t(index)});
 }
 
 bool Context::plugin_screen_pad(bool pressure, unsigned index, int value) {
@@ -503,18 +542,46 @@ bool Context::plugin_screen_pad(bool pressure, unsigned index, int value) {
     if (!(keys & screen_key_knobs)) return false;
     const bool taken = keys & screen_key_pads;
     if (pressure && !taken) return false; // a pad pressed harder is the track's, unless the pads are the page's keys
-    plugins->screen_input(unsigned(at.entry), {pressure ? ScreenKey::Pressure : ScreenKey::Pad, int32_t(value), ui.shift, uint8_t(index)});
-    return taken;
+    return send_screen_input(unsigned(at.entry), {pressure ? ScreenKey::Pressure : ScreenKey::Pad, int32_t(value), ui.shift, uint8_t(index)}) && taken;
 }
 
 // What a plug-in's own page asked of Melodee (a Schwung module's Module page), done to that plug-in while its page is
 // still the one in view: Swap loads the file in its place (no REPLACE asked: it was picked on its own page; one undo
 // step brings the old one back), Remove takes it out (one undo step), Sample opens the selected track's AUTO SAMPLE.
+// A MIDI FX's full page: Swap as the MIDI FX picker puts one in that slot, its page kept for the new one's; Remove out
+// of its slot. Anything else asked there, or a swap not done (refused, or asked about first), leaves the page: it
+// would wait for a module that does not come.
 void Context::plugin_page_action(unsigned entry, const ScreenAction& action) {
     const auto at = plugin_screen_place(project, ui);
+    if (action.kind == ScreenAction::Kind::Name) { // a name it asks for: the naming screen, over its page
+        if (at.entry < 0 || unsigned(at.entry) != entry || ui.name.open()) {
+            if (plugins) plugins->screen_text(entry, {}, true); // not its page now, or a name already open: cancelled
+            return;
+        }
+        static_assert(screen_name_most <= NameEntry::capacity - 1, "a page's name fits the naming screen whole");
+        open_name(NameTarget::Plugin, action.text, screen_name_most, false);
+        std::snprintf(ui.name.title, sizeof ui.name.title, "%s", action.title.c_str());
+        name_plugin_entry = uint8_t(entry);
+        return;
+    }
     if (at.entry < 0 || unsigned(at.entry) != entry || at.area != 0) return;
-    if (note_fx_entry(project, ui) >= 0) { // a MIDI FX's full page: out of its slot (the rest is for a device's own plug-ins)
-        if (action.kind == ScreenAction::Kind::Remove) remove_note_fx(note_fx_at(project, ui));
+    if (note_fx_entry(project, ui) >= 0) {
+        const unsigned slot = note_fx_at(project, ui);
+        if (action.kind == ScreenAction::Kind::Remove) { remove_note_fx(slot); return; }
+        if (action.kind == ScreenAction::Kind::Swap) {
+            const PluginFile file = describe_plugin(action.path);
+            aim_plugin(UiState::PluginTarget::NoteFx, ui.track, slot);
+            ui.plugin_back = ui.page;
+            ui.plugin_replace = true;
+            choose_plugin(file);
+            ui.plugin_replace = false; // a pick refused before it was read: not left for the picker's next
+            const int now = note_fx_entry(project, ui);
+            if (now >= 0 && file.path == project.plugins[size_t(now)].path && file.id == project.plugins[size_t(now)].id) {
+                ui.note_fx_panel = true;
+                return;
+            }
+        }
+        plugin_screen_leave();
         return;
     }
     const bool instrument = ui.page == PageId::Stage; // PANEL on its PLUGIN track; else an effect's full page
@@ -550,17 +617,33 @@ void Context::plugin_page_action(unsigned entry, const ScreenAction& action) {
         plugin_screen_leave();
         open_auto_sheet();
         break;
-    case ScreenAction::Kind::None: break;
+    case ScreenAction::Kind::Name: case ScreenAction::Kind::None: break; // a name: above
     }
+}
+
+bool Context::plugin_screen_up() {
+    const auto at = plugin_screen_place(project, ui);
+    if (at.entry < 0 || at.area != 0 || !plugins || !ui.plugin_panel.screen) return false;
+    // Below its top on a page that takes its knobs a set at a time, as B1's label says (plugin_up_key()).
+    const uint8_t keys = plugins->screen_keys(unsigned(at.entry));
+    if (!(keys & screen_key_up) || !(keys & screen_key_sets)) return false;
+    if (!send_screen_input(unsigned(at.entry), {ScreenKey::Up, 1, ui.shift})) return false;
+    release_pots(ui);
+    return true;
+}
+
+bool Context::plugin_screen_pot(unsigned k, int detents) {
+    const auto at = plugin_screen_place(project, ui);
+    if (at.entry < 0 || !plugins || !ui.plugin_panel.screen || !ui.plugin_panel.screen_set.sets || k >= 3) return false;
+    return send_screen_input(unsigned(at.entry), {ScreenKey::Pot, int32_t(detents), ui.shift, uint8_t(k)});
 }
 
 bool Context::plugin_screen_back() {
     const auto at = plugin_screen_place(project, ui);
     if (at.entry < 0 || at.area != 0) return false;
-    if (plugins && ui.plugin_panel.screen && (plugins->screen_keys(unsigned(at.entry)) & screen_key_back)) {
-        plugins->screen_input(unsigned(at.entry), {ScreenKey::Back, 1, ui.shift});
+    if (plugins && ui.plugin_panel.screen && (plugins->screen_keys(unsigned(at.entry)) & screen_key_back)
+        && send_screen_input(unsigned(at.entry), {ScreenKey::Back, 1, ui.shift}))
         return true;
-    }
     plugin_screen_leave();
     return true;
 }
@@ -598,7 +681,7 @@ int Context::plugin_in_focus() const {
 
 void Context::plugins_tick(uint32_t at) {
     if (!plugins) return;
-    if (ui.page == PageId::Plugins && !plugin_place_there(project, ui)) close_plugin_picker(); // another track, an undo
+    if ((ui.page == PageId::Plugins || ui.page == PageId::Modules) && !plugin_place_there(project, ui)) close_plugin_picker(); // another track, an undo
     plugins->picker_shown(ui.page == PageId::Plugins);
     if (plugins->take_mark_failed()) notice(ui::Icon::Warn, "Not saved");
     if (library) plugins->set_card(library->card()); // the card's top folder, as the sample library found it
@@ -628,18 +711,7 @@ void Context::plugins_tick(uint32_t at) {
         if (ui.plugins_cursor >= ui.plugins_count) ui.plugins_cursor = uint16_t(ui.plugins_count ? ui.plugins_count - 1 : 0);
     }
     { // A plug-in's own screen in view: what it is told, each tick, so a pot reaches its picture at once.
-        ScreenView view;
-        if (const auto at = plugin_screen_place(project, ui); at.entry >= 0) {
-            view.entry = uint8_t(at.entry);
-            view.area = at.area;
-            view.rows = at.area ? app_profile().plugin_strip_rows : app_profile().plugin_page_rows;
-            view.shift = ui.shift;
-            view.playing = host.playing();
-            view.colour = ui::track_colour(ui.track).getARGB() & 0xffffffu;
-            if (const auto& t = track(); t.engine == EngineKind::Plugin && drum_pads(t)) view.bank = uint8_t(drum_bank(t) + 1); // issue 99
-            if (note_fx_entry(project, ui) < 0 || note_fx_pots(project, ui, pattern())) // a MIDI FX's under 16 Levels' cards: the pots are not its own
-                for (unsigned k = 0; k < 3; ++k) { view.pots[k] = ui.pots[k].position; view.live[k] = ui.pots[k].engaged ? 1 : 0; }
-        }
+        const ScreenView view = plugin_screen_view();
         plugins->screen_view(view);
         // Back at the top of the page in view (plugin_screen_back()): out of it, if it is still the one in view.
         if (const uint32_t left = plugins->take_screens_left(); view.entry < max_plugins && (left >> view.entry) & 1u && view.area == 0)
@@ -669,9 +741,11 @@ void Context::plugins_tick(uint32_t at) {
     if (entry < 0) { ui.plugin_panel = PluginPanel {}; ui.plugin_screen_due = no_plugin; return; }
     const PluginPanel was = ui.plugin_panel;
     plugins->panel(unsigned(entry), ui.plugin_row[size_t(entry)], ui.plugin_panel);
-    if (const auto& now_there = ui.plugin_panel; note_fx_entry(project, ui) == entry && was.entry == entry && was.screen && now_there.screen)
-        for (unsigned k = 0; k < 3; ++k) // a MIDI FX's screen puts another value on the knob
-            if (was.screen_params[k] != now_there.screen_params[k]) release(ui.pots[k]);
+    if (const auto& now_there = ui.plugin_panel; was.entry == entry && was.screen && now_there.screen)
+        for (unsigned k = 0; k < 3; ++k) // its screen puts another value on the knob (a MIDI FX's, another set of a module's)
+            if (was.screen_params[k] != now_there.screen_params[k] || was.screen_set.set != now_there.screen_set.set
+                || was.screen_set.cells[k].kind != now_there.screen_set.cells[k].kind)
+                release(ui.pots[k]);
     ui.plugin_row[size_t(entry)] = ui.plugin_panel.row; // clamped to its rows
     plugin_screen_first(project, ui); // a plug-in just picked: its own screen once it is open (shell/screen_view.h)
 }

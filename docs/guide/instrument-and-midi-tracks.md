@@ -581,6 +581,96 @@ the rear inputs, a track set to **Mic** shows **IN USE** and is silent. Two
 MIDI tracks can take Rear L and Rear R. Input Config and audio tracks follow
 the same rule.
 
+## Record an instrument or a voice as notes
+
+On a plug-in, keygroup or MIDI track, Record listens to what you play or sing
+and writes it as notes into a clip of the track.
+
+1. Select the track and press **SAMPLE RECORD**.
+2. Choose the input with **K1** (**SOURCE**), the length with **K2**
+   (**REC LENGTH**) and the level that starts the take with **K3**
+   (**THRESHOLD**), as [on a kit](kits-and-sampling.md#record-a-sample).
+3. Press **SHIFT** + **B1** (**NOTES**) and set what you play (below).
+   **SHIFT** + **B1** again brings **SOURCE** back.
+4. Push the encoder and play. The take starts at the threshold; push again to
+   start at once.
+5. Push the encoder or press **STOP** to end it. With a **REC LENGTH** it ends
+   by itself.
+
+![A take on a plug-in track](../images/screens/record_notes_take.png)
+
+The notes go into the selected clip if it is empty, else into the next empty
+one. They are not quantized. One **UNDO** takes them out again. A take can be
+60 seconds long, and its sound is not kept.
+
+| **NOTES** | Values |
+| --- | --- |
+| **K1** (**SOUND**) | **Voice**, **Guitar**, **Bass**, **Piano**, or **Other** for a flute, a trumpet and the rest. |
+| **K2** (**PLAY**) | **Mono**: one note at a time. **Poly**: chords. Voice is always Mono. |
+| **K3** (**BENDS**) | **Off**: a bent string is one note, at the pitch it starts on. **Steps**: each semitone a bend holds is a note of its own. **Bend**: one note, with the bend in the clip's pitch bend lane. Piano is always Off. |
+| **SHIFT** + **K3** (**RANGE**) | How far **Bend** reaches: 2, 3, 4 or 12 semitones. Set it to the pitch bend range of the synth. A keygroup's is always 2. |
+
+Chords are a draft. Expect some notes to be missing or wrong, and correct them on
+[Roll](sequencing.md#the-clip-editors). **Piano** and **Guitar** get the
+most chord notes right, and single lines come out closer than chords. In **Poly**, **Bend** writes a
+bend only while one note sounds alone.
+
+### Guitar and Piano take longer
+
+With **SOUND** on **Guitar** or **Piano**, a network trained on that instrument
+finds the notes. It runs on the MPC itself and sends nothing anywhere.
+
+- A take needs about its own length to be read, up to twice that in a busy
+  project. The top line shows the percentage. The other sounds need a few seconds.
+- You can leave Record and go on working. The notes go into the clip when they are
+  ready.
+- Push the encoder to call it off. The take is then gone.
+- If the message says **basic**, as in **A1 · 12 basic**, the network did not run, and the notes were
+  found the way the other sounds' are. The project leaves too little memory free
+  (about 600 MB is needed), or the `notes` folder is missing from
+  `autorun/melodee` on the card.
+
+### After the take
+
+The picture shows the notes over the sound. Faint notes that were left out are
+outlines. The knobs change the clip the take made:
+
+- **K1** (**SENSITIVITY**): turn it up to bring the faint notes in, down to
+  leave more out. If the message says **Only faint notes**, nothing is in the
+  clip yet: turn it up.
+- **K2** (**PLAY**) and **K3** (**BENDS**), as above.
+- **SHIFT** + **B1** steps on to **SOUND**, then to **SOURCE**. A new
+  **SOUND** or **PLAY** reads the take again.
+
+This lasts until the next take, or until you leave Record or select another
+track. If you edit the clip yourself, the knobs let go of it.
+
+### A phrase you already played
+
+**SHIFT** + **SAMPLE RECORD** (Audio Recall) turns the last phrase from the
+input into notes, with the same settings. It reaches back as far as
+**Recall length** in Settings, 60 seconds at most.
+
+### Play the track live with a guitar or a bass
+
+With **LIVE** on, the guitar or bass at the input plays the track as you play it.
+
+1. On Record, press **SHIFT** + **B1** (**NOTES**) and set **SOUND** to
+   **Guitar** or **Bass**. **LIVE** works with these two.
+2. Press **SHIFT** + **B3** (**LIVE**) and play one note at a time, no chords.
+3. If soft notes do not play, lower **THRESHOLD**. If noise plays notes, raise it.
+
+The screen shows the note, how far off pitch it is, and the last eight notes.
+
+- With **SEQ RECORD** on, the notes go into the clip, as pads do.
+- **SENSITIVITY**: higher is quicker, with more wrong notes. Press **SHIFT** +
+  **B1** with **LIVE** on until it shows.
+- Low notes take longer to find than high ones, so a bass responds later than
+  a guitar.
+- A bent string plays the nearest notes. **PLAY** and **BENDS** do nothing here.
+- **SHIFT** + **B3** again ends it. So does leaving Record, starting a take or
+  selecting another track.
+
 ---
 
 Previous: [Plug-ins](plug-ins.md) · [Contents](../GUIDE.md) · Next: [Audio tracks](audio-tracks.md)

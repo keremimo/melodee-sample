@@ -47,11 +47,12 @@ struct Binding {
         EventVelocity, EventLength,                // Step Edit: the selected event (length in steps of Q)
         EventChance,                               // Roll, K3: the note in focus, percent
         // Sample Mode (parity phase 4), the last pad hit; TrimZoom's id is the handle it closes in on (0 start, 1 end, 2 loop)
-        PadLoopPoint, PadLoop, PadMono, PadLink, PadOffset, PadVelSense, PadDecayFrom,
+        PadLoopPoint, PadLoop /* id 1: 0-3, LoopWay */, PadMono, PadLink, PadOffset, PadVelSense, PadDecayFrom,
         PadFilterType, PadCutoff, PadResonance, PadFAttack, PadFDecay, PadFSustain, PadFRelease, PadFAmount,
         PadWarp, PadBeats,                         // PadWarp: 0 Off, 1..151 50..200 %, 152 Seq
         ChopEnd, ChopZoom,                         // Chop (parity phase 5): K2 the slice's end (ms); Shift + K1 / K2 zoom (id 0 start, 1 end)
         RecSource,                                 // Record and Input Config (parity phase 6): index into input_choices()
+        NoteSound, NotePlay, NoteBends, NoteRange, NoteSensitivity, // Record to notes (UiState::note_knobs)
         RecTap,                                    // Shift + K1 there, the Track source: 0 Pre FX, 1 Post FX
         KnobParam,                                 // Knob FX (parity phase 7), id: the effect's parameter 0..5
         CompAttack, CompRelease, CompAmount, CompBoost, // the master compressor (parity phase 7)
@@ -68,6 +69,10 @@ struct Binding {
         // shares; on MIX the loop track's strip (id: the loop).
         LoopPick, LoopLength, LoopLevel, LoopFeedback, LoopQuantize, LoopThen, LoopPan, LoopSend, LoopBus,
         PluginParam,                               // a plug-in's parameter (docs/MELODEE.md), id: plugin_binding(), 0..plugin_param_max
+        // A knob of a plug-in's own page that is none of its parameters (a Schwung module's list, file list, drawn
+        // page: plugin/plugin_screen.h ScreenKnobs), turned by the pot's detents (Context::plugin_screen_pot()); never
+        // applied as a value. id: plugin_binding(entry, plugin_screen_slot + k).
+        PluginTurn,
         // Ratchets (roadmap P1), on the TRIG row of Steps (B1 again) and Roll (B2 again): Steps' step in hand (on a
         // kit its lane's notes), Roll's note in focus; the pitch ramp a kit pad's (Shift + K2).
         StepRatchet, StepRamp, StepPitchRamp, EventRatchet, EventRamp, EventPitchRamp,
@@ -195,6 +200,11 @@ Binding stock_card(const Track& track, const Binding& b);
 // turns that one instead, as on the MPC; the card shows a Shift mark.
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern, bool shift);
+// Stage's PLAY page of a kit pad on a device with eight knobs (melodee/move/): all it has, a knob each: Mono, mute group,
+// offset, Pad Link, Note On, Reverse, the loop (Off, On, Ping-pong, Quantum) and its crossfade. `on` false on any other
+// page, with no sample, a step held (its locks) or Knob FX holding the knobs: the cards then.
+struct PlayKnobs { bool on = false; std::array<Binding, 8> knobs {}; };
+PlayKnobs pad_play_knobs(const Project& project, const UiState& ui);
 // The page's own cards, and its Shift row (unbound where a card has none).
 std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui, const Pattern& pattern);

@@ -23,6 +23,7 @@
 #include "melodee/shell/project_samples.h"
 #include "melodee/shell/sampler_map.h"
 #include "melodee/shell/ask.h"
+#include "melodee/shell/page_stack.h"
 #include "melodee/shell/pad_tuner.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/button_jobs.h"
@@ -93,7 +94,8 @@ void Shell::autosave_tick(uint32_t now) {
     f.recording = ui.recording || ui.rec_armed || host.recorder().state() != TakeRecorder::State::Idle
                || (context_.printer && context_.printer->busy()) || ui.print_sheet.printing
                || ui.auto_sheet.sampling || ui.auto_sheet.checking || (store_ && store_->exporting());
-    f.sheet = ui.ask != UiState::Ask::None || ui.name.open() || ui.exit_open || card_owns_controls(ui) || ui.update.phase != 0;
+    f.sheet = ui.ask != UiState::Ask::None || ui.name.open() || ui.exit_open || card_owns_controls(ui) || ui.update.phase != 0
+           || context_.held_leave.held(); // a way out waiting for a save (shell/ask.h): it decides once that save ends (a REVERT's question would otherwise open on what this wrote)
     f.loading = ui.loading || context_.samples_to_load < sample_slots;
     f.editing = (ui.page == PageId::Chop && ui.chop_take_at) || (ui.page == PageId::Record && !stock_record()) || context_.import_unsaved || ui.lesson; // a lesson's project is never saved; Chop saves between takes
     const bool stock = app_profile().stock_projects; // the MPC's own projects: only SAVE writes them; the background save
@@ -101,8 +103,15 @@ void Shell::autosave_tick(uint32_t now) {
     f.failed = autosave_failed_;
     f.now = now; f.last_input = last_input_; f.last_try = autosave_try_;
     if (!autosave_due(f)) return;
-    if (stock) { context_.autosave_temp(); temp_for_ = last_input_; autosave_try_ = now; return; }
-    autosave_failed_ = !context_.autosave();
+    // A plug-in not read whole (Context::plugins_late): tried again as after a failed save, at autosave_retry_ms.
+    if (stock) {
+        context_.autosave_temp();
+        if (!context_.plugins_late) temp_for_ = last_input_;
+        autosave_failed_ = context_.plugins_late;
+        autosave_try_ = now;
+        return;
+    }
+    autosave_failed_ = !context_.autosave() || context_.plugins_late;
     autosave_try_ = now;
 }
 
@@ -119,10 +128,16 @@ void Shell::update_tick() {
         ui_.shift = false;
         ask(context_, UiState::Ask::InstallUpdate, 0);
     }
-    if (u.phase == uint8_t(UpdatePhase::Saving) && (!store_ || int(store_->saves()) >= u.after_save)
-        && !(library_ && library_->loops_busy())) {
-        u.phase = uint8_t(UpdatePhase::Checking);
-        update_link.install();
+    if (u.phase == uint8_t(UpdatePhase::Saving)) { // its save (0: none) written, then the install; refused, asked again
+        const auto saved = context_.save_state(uint32_t(std::max<int32_t>(u.after_save, 0)));
+        if (saved == Context::SaveState::Refused) { // said why: the project as last saved, INSTALL then goes as it is (task 8F)
+            u.phase = 0;
+            u.after_save = 0;
+            ask(context_, UiState::Ask::InstallUpdate, 1);
+        } else if (saved == Context::SaveState::Written && !(library_ && library_->loops_busy())) {
+            u.phase = uint8_t(UpdatePhase::Checking);
+            update_link.install();
+        }
     }
     if (u.phase >= uint8_t(UpdatePhase::Checking) && update_link.phase() != UpdatePhase::None) {
         u.phase = uint8_t(update_link.phase());
@@ -255,6 +270,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (ui_.page == PageId::Chop && !ui_.slices.count) context_.rechop();
     }
     context_.part_notes_tick(now); // the notes of the parts pads play
+    context_.pad_tails_tick(now);  // the tails Quantum pads hold
     // A KEYGROUP track of one sample plays from that sample's note once it is found, and again when its file changes.
     for (unsigned t = 0; t < track_count; ++t) {
         const auto root = int16_t(keyed_root(*project_, project_->tracks[t]));
@@ -265,6 +281,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     context_.files_landed();  // Trim Sample, Extract, Save Sample, takes, Recall, Resample: done on the service thread
     context_.sync_chops();    // the chops slice hits play, as Chop and the project hold them now (issue 24)
     context_.record_tick(now); // Input Config's route and monitor, settings kept, renders followed
+    context_.live_tick();
+    context_.note_take_tick(); // a take on a plug-in, keygroup or MIDI track becomes notes
     context_.browser_tick();  // the browser's listings and previews
     // The device's rate changed: the project again, worked out at the new rate.
     if (unsigned changes = host.format_changes(); changes != format_seen && context_.reformat()) format_seen = changes;
@@ -284,7 +302,9 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             unsigned version = 0;
             PluginStates plugin_states;
             PrintTable prints;
+            bool opened = false; // how its load ends (Context::load_ends): opened as the project open now, or not
             if (!loaded->missing.empty()) { // an MPC project's samples not found: asked first, as the stock app asks
+                context_.load_held = loaded->load; // its load ends with the answer (shell/ask.cpp)
                 ask(context_, UiState::Ask::MissingSamples, int(loaded->missing.size()));
                 std::snprintf(context_.ui.ask_name.data(), context_.ui.ask_name.size(), "%s", loaded->missing.front().c_str());
             } else if (loaded->error.empty() && load_project(loaded->bytes, *project, *bank, &version, &plugin_states, &prints).empty()) {
@@ -294,6 +314,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                 if (!context_.kit_from.empty() && context_.kit_from == loaded->path) // Load Kit: only its kit, onto the selected track
                     context_.load_kit(*project, std::filesystem::path(loaded->path).stem().string());
                 else if (loaded->imported) { // not saved yet: the .xpj stays as it is (its takes wait beside the projects)
+                    opened = true;
                     context_.switch_to(*project, *bank, {});
                     context_.temp_serial = 0;
                     context_.stock_empty = nullptr;
@@ -303,8 +324,10 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     context_.notice(glyph, loaded->note);
                 }
                 else {
+                    opened = true;
                     context_.switch_to(*project, *bank, loaded->path, &plugin_states, &prints);
                     if (!loaded->stock) context_.select_track(read_selected_track(loaded->bytes)); // issue 187: the one it was saved on
+                    open_seq_ = !loaded->stock && read_seq_mode(loaded->bytes); // issue 201: and the mode, once the settings are read, below
                     context_.temp_serial = loaded->serial; // its background saves go to its temp project only
                     context_.stock_empty = loaded->empty_pads; // what a sample loaded onto an empty pad starts from
                     read_jams(loaded->bytes, context_.jams); // jam capture: its jams (a JAMS section)
@@ -314,9 +337,18 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                         if (auto missing = missing_samples(context_.project); !missing.empty()) store_->relink(loaded->path, std::move(missing));
                 }
             } else if (!loaded->note.empty()) context_.notice(glyph, loaded->note);
+            if (loaded->missing.empty()) context_.load_ends(loaded->load, opened); // asked: it ends with the answer
             if (context_.kit_from == loaded->path && loaded->missing.empty()) context_.kit_from.clear(); // asked: kept for RESOLVE
         }
         for (const auto& m : store_->take_moves()) if (m.from == context_.project_path) context_.file_moved(m.to); // after a load: it may name the old path
+        // Task 8F: the saves that ended. One the card refused leaves the project changed (Context::save_ends()): the
+        // background save tries again later, as after a save that found no card; a way out waiting on it asks.
+        if (const unsigned refused = context_.save_ends()) {
+            autosave_failed_ = true;
+            autosave_try_ = now;
+            if (refused & Context::TempRefused) temp_for_ = last_input_ - 1; // the temp project again, the same input
+        }
+        leave_tick(context_);
         if (auto note = store_->take_note()) { // an MPC 3 or Live Set export's outcome
             const ui::Icon glyph = note->glyph;
             context_.notice(glyph, note->words);
@@ -324,7 +356,14 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (auto relinked = store_->take_relinked(); relinked && relinked->project == context_.project_path) context_.relink_samples(relinked->found, relinked->missing);
         if (!start_seen) start_seen = now ? now : 1;
         if (ui_.starting && (!store_->start_waits() || now - start_seen >= start_most_ms)) ui_.starting = false;
-        if (leave_after_save >= 0 && int(store_->saves()) >= leave_after_save && !(library_ && library_->loops_busy())) { // loop files too
+        const auto exit_save = leave_after_save >= 0 ? context_.save_state(uint32_t(leave_after_save)) : Context::SaveState::Out;
+        if (leave_after_save >= 0 && exit_save == Context::SaveState::Refused) { // said why: Melodee stays, the sheet open
+            leave_after_save = -1;
+            off_after_save = ui_.exit_off = false;
+            sleep_after_save = ui_.exit_sleep = false;
+            ui_.exit_unsaved = true; // POWER OFF, SLEEP or MPC APP again leaves without it
+        }
+        if (leave_after_save >= 0 && exit_save == Context::SaveState::Written && !(library_ && library_->loops_busy())) { // loop files too
             if (!off_after_save && !sleep_after_save) leave.store(true);
             else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off / sleep
         }
@@ -358,6 +397,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     context_.jam_tick();      // jam capture: the bar playing outside Song (shell/jam_jobs.cpp)
     context_.free_tick();     // Free length: a take on a Free pattern grows it (shell/free_length.h)
     context_.plugins_tick(now); // the rack follows the project; the plug-in in view's cards
+    context_.modules_tick(now); // GET MORE: the manager's state looked at, LOAD's module picked once listed
     context_.card_tick();       // takes and prints put down for SD card access
     context_.print_tick();      // prints made (freeze plan F2a) into the project's records
     context_.export_tick();     // an MPC 3 or Live Set export's plug-in tracks printed, then the export
@@ -389,6 +429,12 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             main_volume_from_settings();
             if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
         }
+    }
+    // Issue 201: a project saved in SEQ opens there. At start its settings come after it, and they say which page that is
+    // (Settings > SEQ > Scenes). Not over a page opened meanwhile, nor over the Set Overview it came in under.
+    if (open_seq_ && settings_loaded) {
+        open_seq_ = false;
+        if (ui_.page == PageId::Stage) context_.open(seq_home(ui_));
     }
     // The backlight stays as the stock app left it until Screen asks for less (and then follows it).
     if (ui_.settings.screen != 100 || screen_wanted.load(std::memory_order_relaxed)) screen_wanted.store(ui_.settings.screen, std::memory_order_relaxed);
@@ -474,7 +520,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     unsigned presses = power.load(std::memory_order_relaxed);
     if (presses != power_seen) { // a second press while it is open closes it, as B1 STAY does
         power_seen = presses;
-        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = false; leave_after_save = -1; off_after_save = sleep_after_save = false; sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
+        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
         else { // the wheel starts on STAY; where the device asked to shut down (Ableton Move), on POWER OFF
             ui_.exit_asked = power_asked.load(std::memory_order_relaxed);
             ui_.exit_pick = ui_.exit_asked ? 2 : 0; // POWER OFF is the third of four picks now
@@ -495,10 +541,10 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         ProjectStore::View v;
         if (store_) store_->view(v);
         if (!v.root.empty() && !saves_by_hand(ui_.settings.autosave, context_.project_path)) {
-            if (context_.save_project()) leave_after_save = int(store_->saves()) + 1; // accepted: wait for it
-            else { ui_.exit_saved = ui_.exit_save_refused = true; off_saved_at = now; } // rejected (no free name): do not wait for a save
+            if (const uint32_t n = context_.save_project()) leave_after_save = int(n); // accepted: wait for it
+            else { ui_.exit_saved = ui_.exit_save_refused = true; off_saved_at = now; } // none asked (no free name): do not wait for a save
         }
-        else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) { leave_after_save = int(store_->saves()) + 1; context_.autosave_temp(); }
+        else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp());
         else { ui_.exit_saved = true; off_saved_at = now; }
       }
     }
@@ -561,7 +607,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             pad_gain.store(pad.gain, std::memory_order_relaxed);
             unsigned layers = 0;
             for (unsigned n = 0; n < pad_layers; ++n) layers += pad.layer(n).used();
-            p3_bits.store(layers | uint32_t(pad.layer_play) << 4 | uint32_t(pad.loop_xfade) << 8, std::memory_order_relaxed); // roadmap P3
+            p3_bits.store(layers | uint32_t(pad.layer_play) << 4 | uint32_t(pad.loop_xfade) << 8
+                           | uint32_t(pad.quantum) << 16 | uint32_t(pad.tail_held()) << 17 | uint32_t(pad.pong) << 18, std::memory_order_relaxed); // roadmap P3
         }
         pad_frames.store(pad.used() ? project_->samples[pad.sample % sample_slots].frames : 0, std::memory_order_relaxed);
         { // phase 6: Input Config, the take, renders

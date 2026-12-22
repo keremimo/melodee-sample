@@ -259,22 +259,39 @@ void act(Context& c, Action action) {
     auto v = view_of(c);
     const auto* e = entry_at(v, c.ui.project_cursor);
     if (!e || e->kind != ProjectEntry::Kind::Project || !c.store) return;
-    // Delete, REVERT and Load with changes it would lose (Autosave Off, or no file yet): undo can't bring them back, so
-    // the Ask sheet first (D1-A, one confirm style); its B3 does it (project_ask_yes).
-    const bool loses = action == Load && leaving_loses_changes(c.ui.settings.autosave, c.dirty, c.project_path);
-    if (action == Delete || action == Revert || loses) {
-        c.load_asked = action == Revert ? c.project_path : e->path;
+    // Delete and REVERT: undo can't bring back what they take, so the Ask sheet first (D1-A, one confirm style); its B3
+    // does it (project_ask_yes). REVERT opens the file again, so it is asked as LOAD is, once no save of the project is
+    // on its way (shell/ask.h leave_saved()): its yes never opens a file that save may yet leave older.
+    if (action == Revert) {
+        HeldLeave leave;
+        leave.kind = UiState::Ask::RevertProject;
+        leave.asks = HeldLeave::Asks::Always;
+        leave.path = c.project_path;
+        leave.name = e->name;
+        leave_saved(c, leave);
+        return;
+    }
+    if (action == Delete) {
+        c.load_asked = e->path;
         std::snprintf(c.ui.ask_name.data(), c.ui.ask_name.size(), "%s", e->name.c_str());
-        ask(c, action == Delete ? UiState::Ask::DeleteProject : action == Revert ? UiState::Ask::RevertProject : UiState::Ask::LoadLoses,
-            loses ? (c.project_path.empty() ? 2 : 3) : 0);
+        ask(c, UiState::Ask::DeleteProject, 0);
         return;
     }
     switch (action) {
-    case Load:
-        if (saves_before_leaving(c.ui.settings.autosave, c.dirty, c.project_path)) c.save_project(); // as NEW: written before the load (one queue)
+    case Load: {
+        // As NEW: loaded once the open project's file is written (task 8F: held, shell/ask.h leave_saved()). With changes
+        // it would lose (Autosave Off, or no file yet), late (a plug-in busy) or refused by the card: asked first, as
+        // Delete is, once no save of it is on its way; its yes loads without the changes.
+        HeldLeave leave;
+        leave.kind = UiState::Ask::LoadLoses;
+        leave.asks = HeldLeave::Asks::IfLost;
+        leave.path = e->path;
+        leave.name = e->name;
+        if (!leave_saved(c, leave)) return;
         if (e->mpc()) c.notice(ui::Icon::Folder, "Opening " + notice_name(e->name));
         c.store->load(e->path);
         break;
+    }
     case LoadKit: close_sheet(c); c.load_kit_file(e->path, e->name); return;
     case Save: c.save_project_to(e->path); break;
     case SaveAsNew: close_sheet(c); c.name_project(true); return;
@@ -381,7 +398,7 @@ void push(Context& c) {
 
 void soft(Context& c, int key) {
     if (!c.ui.project_list) { // SAVE, OPEN, NEW
-        if (key == 0 && !c.project_path.empty() && !c.ui.shift) { c.save_project(); c.notice(ui::Icon::Save, c.project.name[0] ? notice_name(c.project.name) : std::string("Saved")); } // SAVE: to its file now (D5-A)
+        if (key == 0 && !c.project_path.empty() && !c.ui.shift) c.save_and_say(); // SAVE: to its file now (D5-A)
         else if (key == 0) c.name_project(true); // SAVE AS: the Name sheet, then a file of its own
         if (key == 1 && c.ui.shift) { // AUTOSAVE: on or off, kept in the settings (Settings::Autosave)
             c.ui.shift_used = true;
@@ -498,7 +515,7 @@ void project_ask_yes(Context& c, UiState::Ask kind) {
     if (path.empty() || !c.store) return;
     if (kind == UiState::Ask::DeleteProject) {
         c.store->remove(path);
-        if (path == c.project_path) c.project_path.clear(); // still open, but no longer on the card
+        if (path == c.project_path) c.file_gone(); // still open, but no longer on the card
     } else if (kind == UiState::Ask::RevertProject) {
         c.store->load(path); // switch_to() clears dirty
         c.notice(ui::Icon::Undo, "Reverted to saved");

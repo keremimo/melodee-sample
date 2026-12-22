@@ -12,6 +12,7 @@
 #include "melodee/shell/ask.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/delete_jobs.h"
+#include "melodee/shell/module_list.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/update.h"
 #include "melodee/ui/widgets.h"
@@ -151,10 +152,14 @@ bool ask_words(const Snapshot& s, AskWords& words) {
         sheet.icon = Icon::Card;
         sheet.title = "Update to " + juce::String(s.ui.update.version) + "?";
         sheet.lines = {"The project is saved first,", "then Melodee restarts."};
+        if (s.ui.ask_target == 1) { // its save was late (a plug-in busy): as with Autosave Off
+            juce::String name = s.project.name[0] ? juce::String::fromUTF8(s.project.name) : juce::String("This project");
+            sheet.lines = {name + " stays as last saved.", "Its changes are lost."};
+        }
         sheet.chip = juce::String("INSTALLED ") + melodee_version();
         sheet.chip_colour = colour::sec;
         verb = "INSTALL"; verb_glyph = Icon::Check; cancel = "LATER";
-        accent = colour::text; sheet.accent = colour::text; // nothing lost (saved first): no red
+        if (s.ui.ask_target != 1) { accent = colour::text; sheet.accent = colour::text; } // nothing lost (saved first): no red
         break;
     case Ask::DeleteFile: { // Erase in a browser (shell/delete_jobs.h): a file, a folder, a program, a plug-in
         const auto what = DeleteWhat(s.ui.ask_target);
@@ -168,6 +173,16 @@ bool ask_words(const Snapshot& s, AskWords& words) {
         sheet.chip = juce::String::fromUTF8(s.ui.ask_name.data()).toUpperCase();
         sheet.chip_colour = colour::sec;
         verb = "DELETE";
+        break;
+    }
+    case Ask::RemoveModule: { // GET MORE's REMOVE (shell/module_jobs.cpp): a Schwung module, as the web page asks, or a plug-in
+        sheet.icon = Icon::Trash;
+        sheet.title = "Remove from the card?";
+        const auto lines = module_remove_lines(RemoveAsks(s.ui.ask_target));
+        sheet.lines = {juce::String(lines[0]), juce::String(lines[1])};
+        sheet.chip = juce::String::fromUTF8(s.ui.ask_name.data()).toUpperCase();
+        sheet.chip_colour = colour::sec;
+        verb = "REMOVE";
         break;
     }
     case Ask::ReplacePlugin: { // a picked plug-in over one in use (shell/plugin_jobs.cpp)

@@ -123,7 +123,15 @@ void fx_in_hand(ui::Paint& p, const Snapshot& s, const Chain& chain, unsigned cu
 // A plug-in in hand, a chain's or a MIDI FX's: its own strip or its skin's down to the bottom, else its name, then its
 // state or its page; `sound`: its sound as it plays too (a MIDI FX has none).
 void plugin_in_hand(ui::Paint& p, const Snapshot& s, unsigned entry, bool bypass, bool sound, juce::Colour c, float y, float bottom);
+// Why a plug-in does not play, in a word or two: NOT INSTALLED (its file not on the card: removed), STOPPED, else on its
+// page (`page`, PANEL) MISSING LIBRARY or WON'T OPEN, in a slot's line WON'T OPEN. "": it plays, or is opening.
+juce::String plugin_trouble(const PluginPanel& panel, bool page);
 void effect_drawing(ui::Paint& p, const EffectSlot& slot, float x, float y, float w, float h, juce::Colour c);
+
+// The plug-in picker's slot (pages/plugins_page.cpp), GET MORE's too: what it loads into, for the header
+// ("INSTRUMENT", "TRACK FX 2", "MIDI FX 1"), and the plug-in the slot holds now (null none).
+juce::String plugin_target_text(const Snapshot& s);
+const PluginRef* plugin_target_ref(const Snapshot& s);
 
 // Draws soft keys, header and knob strip; the page draws the picture.
 void frame(ui::Paint& p, const Snapshot& s, const ui::SoftKeys& keys, const ui::Header& header);
@@ -144,7 +152,16 @@ void draw_plugin_page(ui::Paint& p, const Snapshot& s, unsigned entry, const ui:
 // draws nothing over but its MENU, notices and questions.
 bool plugin_screen_shown(const Snapshot& s, uint8_t area = 0); // area 1: an effect's strip under its chain's slots
 void draw_screen_picture(ui::Paint& p, const ScreenPicture& picture, float x, float y);
+// A plug-in's own page under B1-B3 (plugin_screen_shown()): its picture; one drawn for a smaller screen shown twice as
+// large at the top, and under it, where it takes its knobs three at a time, which three are in hand and their cards.
+void draw_plugin_screen(ui::Paint& p, const Snapshot& s);
+// B1 on such a page while it is below its top (shell/screen_view.h plugin_screen_below()): BACK, up a level of it.
+void plugin_up_key(ui::SoftKeys& keys, const Snapshot& s);
 int screen_picture_scale(const ScreenPicture& picture); // 2 for one drawn for a smaller screen than the MPC's
+// Where an effect's strip under its chain's slots (a MIDI FX's under its slots too) shows the plug-in's own picture.
+juce::Rectangle<float> screen_strip_box(const ScreenPicture& picture);
+// The picture drawn into `box` (its pixels kept square).
+void draw_screen_picture_in(ui::Paint& p, const ScreenPicture& picture, juce::Rectangle<float> box);
 // An effect plug-in in a chain (pages/fx_drawing.cpp): its page line and its sound as it plays, from x, y over w x h.
 void draw_plugin_sound(ui::Paint& p, const Snapshot& s, float x, float y, float w, float h);
 // An effect's skin strip (docs/PLUGIN_PAGES.md, Skins) under the chain row, at x, y (320 x 92), where it has one and

@@ -306,8 +306,8 @@ void fx_in_hand(Paint& p, const Snapshot& s, const Chain& chain, unsigned cursor
 
 void plugin_in_hand(Paint& p, const Snapshot& s, unsigned entry, bool bypass, bool sound, juce::Colour c, float y, float bottom) {
     constexpr float x = zone::pad, w = zone::width - 2 * zone::pad;
-    if (!bypass && plugin_screen_shown(s, 1) && s.plugin_picture->entry == entry) { // its own strip, to the bottom
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height * screen_picture_scale(*s.plugin_picture)));
+    if (!bypass && plugin_screen_shown(s, 1) && s.plugin_picture->entry == entry) { // its own strip
+        draw_screen_picture_in(p, *s.plugin_picture, screen_strip_box(*s.plugin_picture));
         return;
     }
     if (!bypass && plugin_strip_shown(s, entry)) { draw_plugin_strip(p, s, 0, float(zone::height - app_profile().plugin_strip_rows)); return; } // the maker's skin strip, to the bottom
@@ -318,8 +318,7 @@ void plugin_in_hand(Paint& p, const Snapshot& s, unsigned entry, bool bypass, bo
     bool ours = panel.entry == entry;
     if (ours && panel.status == PluginStatus::Ready && !bypass) { draw_plugin_sound(p, s, x, dy, w, sound ? bottom - dy : 0); return; } // its page, its sound
     icon(p, panel.status == PluginStatus::Failed || panel.status == PluginStatus::Crashed ? Icon::PlugBroken : Icon::Plug, x, dy + 4, 28, colour::dim, 1.4f);
-    juce::String state = !ours || panel.status == PluginStatus::Loading || panel.status == PluginStatus::None ? "OPENING"
-                       : panel.status == PluginStatus::Failed ? "WON'T OPEN" : panel.status == PluginStatus::Crashed ? "STOPPED" : "";
+    juce::String state = !ours || panel.status == PluginStatus::Loading || panel.status == PluginStatus::None ? "OPENING" : plugin_trouble(panel, false);
     if (state.isNotEmpty()) p.text(state, x + 38, dy + 10, w - 38, 16, caps_text(panel.status == PluginStatus::Loading || !ours ? colour::mid : colour::rec));
     else if (panel.rows > 1) page_dots(p, x + 38, dy + 18, int(std::min<unsigned>(panel.rows, 24)), int(panel.row), c);
 }

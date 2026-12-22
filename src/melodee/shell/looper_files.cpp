@@ -215,7 +215,7 @@ void SampleLibrary::loop_service() {
         adopt(data, std::vector<float>(looper.held_left(n), looper.held_left(n) + frames),
               std::vector<float>(looper.held_right(n), looper.held_right(n) + frames), v.rate);
         looper.release(n);
-        fs::create_directories(dir, error);
+        std::filesystem::create_directories(dir, error);
         auto failed = write_wav(file + ".new", data); // at the loop's own rate
         if (failed.empty()) fs::rename(file + ".new", file, error);
         if (!failed.empty() || error) finish("L" + std::to_string(n + 1) + " not saved");
