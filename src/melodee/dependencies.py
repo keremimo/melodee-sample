@@ -175,9 +175,11 @@ def prepare_notes(root):
         marker.write_text(ONNXRUNTIME_SHA256 + "\n")
     for name, digest in NOTES_MODEL_SHA256.items():
         model = Path(root) / f"build/deps/notes-model/{name}.onnx"
-        if not model.is_file(): # the host build may skip the notes tool: warn, not fail
+        if not model.exists(): # the host build may skip the notes tool: warn, not fail; make notes stays blocked until the model is made
             print(f"dependencies: no {name} network at build/deps/notes-model/{name}.onnx "
-                  f"(tools/notes/convert_model.py makes it); skipping")
+                  f"(tools/notes/convert_model.py makes it; make notes needs it); skipping")
+        elif not model.is_file(): # an existing path that is not a regular file is not a missing model
+            raise RuntimeError(f"{name} network at build/deps/notes-model/{name}.onnx is not a regular file")
         elif file_digest(model) != digest: # an existing model must match its pin, as fetch()es do
             raise RuntimeError(f"{name} network checksum mismatch; tools/notes/convert_model.py makes it")
 
