@@ -150,7 +150,10 @@ float fact(Paint& p, float x, float y, const juce::String& number, const juce::S
 
 // What the instrument is: its format, zones, files (or how many are read), layers and round robin. On ZONES
 // (`zone_card`) K1's ZONE card counts the zones: no count here, and no file count that only says it again.
-void facts_row(Paint& p, const LoadedSample& m, float y, bool zone_card) {
+// The play-mode glyph rides right-aligned and persistent (issue 162): on PLAY the keygroup's ring state
+// (forced Note On or One Shot, else per sample — the Keyboard, as its notice); on ZONES the zone in hand's
+// effective mode (the track's override, else the zone's own flip, else the file's), grey under the override.
+void facts_row(Paint& p, const Snapshot& s, const LoadedSample& m, float y, bool zone_card, const PadSound& pad, juce::Colour c, bool keygroup, int lit) {
     float x = px;
     if (draw_cover(p, m.path, x, y - 2, 18, 18, 2)) x += 24; // its expansion's cover (mock 5B), once it is in
     auto tag = format_tag(m.path);
@@ -175,6 +178,18 @@ void facts_row(Paint& p, const LoadedSample& m, float y, bool zone_card) {
     if (m.rounds > 1) { // round robin: the loop glyph and how many turns
         icon(p, Icon::Loop, x, y + 1, 12, colour::sec, 1.4f);
         fact(p, x + 15, y, juce::String(m.rounds), {});
+    }
+    // A kit can hold an instrument on a pad (its TRIM is ZONES) without being a keygroup track: the ring lives
+    // on keygroup tracks only, so the glyph does too.
+    if (!zone_card && keygroup) icon(p, pad.play_force > 0 ? Icon::Fader : pad.play_force == 0 ? Icon::OneShot : Icon::Keyboard,
+                                      px + pw - 16, y + 1, 12, c, 1.4f);
+    else if (zone_card && keygroup && lit >= 0 && size_t(lit) < m.shapes.size()) {
+        const auto& z = m.shapes[size_t(lit)];
+        const unsigned kit = s.track().last_pad % sampler_pads;
+        int flip = -1;
+        if (const auto* found = find_trim(s.track().zone_trims, kit, unsigned(lit), pad.sample % sample_slots)) flip = found->play;
+        const bool gated = pad.play_force >= 0 ? pad.play_force > 0 : flip >= 0 ? flip > 0 : !z.one_shot;
+        icon(p, gated ? Icon::Fader : Icon::OneShot, px + pw - 16, y + 1, 12, pad.play_force >= 0 ? colour::mid : c, 1.4f);
     }
 }
 
@@ -230,7 +245,7 @@ void map_picture(Paint& p, const Snapshot& s, float y1, int lit, bool zones_page
     const auto& pad = s.track().pads[s.track().last_pad % sampler_pads];
     auto c = colour_of(s);
     const int pad_key = std::clamp(60 + int(pad.pitch), 0, 127);
-    facts_row(p, m, top + 3, zones_page);
+    facts_row(p, s, m, top + 3, zones_page, pad, c, s.track().engine == EngineKind::Keygroup, lit);
     float y = y1;
     if (zones_page && lit >= 0 && size_t(lit) < m.shapes.size()) { // the zone in hand: its file, keys, root, velocities
         const auto& z = m.shapes[size_t(lit)];

@@ -8765,6 +8765,21 @@ void instrument_zones_r3() {
         // a pad's undo state carries its trims; set onto another pad they go with it
         PadState state = pad_state(*track, 4);
         CHECK(state.trims.size() == 1 && same_trims(state, pad_state(*track, 4)) && !same_trims(state, pad_state(*track, 5)));
+        // Issue 162: a zone's play is part of what a pad's state is, so a play-only flip is a change the freeze guard
+        // sees (same_trims, a frozen track's prints hold it) and an undo step restores.
+        {
+            auto flipped = std::make_unique<Track>();
+            flipped->pads[4].sample = 7;
+            set_trim(flipped->zone_trims, 4, 0, 7, 10, 0);
+            CHECK(same_trims(pad_state(*flipped, 4), state));
+            CHECK(set_trim_play(flipped->zone_trims, 4, 0, 7, 1));
+            CHECK(!same_trims(pad_state(*flipped, 4), state)); // the flip alone: seen
+            PadState shot = pad_state(*flipped, 4);
+            set_pad_state(*flipped, 4, state);
+            CHECK(find_trim(flipped->zone_trims, 4, 0, 7)->play == -1); // back to the file's, the flip undone
+            set_pad_state(*flipped, 4, shot);
+            CHECK(find_trim(flipped->zone_trims, 4, 0, 7)->play == 1);
+        }
         set_pad_state(*track, 9, state);
         CHECK(find_trim(track->zone_trims, 9, 0, 7) && find_trim(track->zone_trims, 4, 0, 7));
         set_pad_state(*track, 4, PadState {});
@@ -15664,15 +15679,17 @@ void free_length() {
         CHECK(card.kind == Binding::Kind::PatternLength && card.min == -1 && card.value == -1 && free_shown(empty, 0) == 0);
         ui.column_ticks = 2 * bar;
         card = length_card(*project, ui, empty);
-        CHECK(card.min == 0 && pattern_lengths[card.value] == 2 && free_shown(empty, ui.column_ticks) == 2 * bar);
+        // Free is offered on any empty pattern now, beside other tracks' notes too (issue 204); it still shows the
+        // sequence's length, and a take picked by hand grows on its own (Pattern::free_alone).
+        CHECK(card.min == -1 && pattern_lengths[card.value] == 2 && free_shown(empty, ui.column_ticks) == 2 * bar);
         Pattern fixed;
         fixed.free = false; fixed.length = 4 * bar;
         ui.column_ticks = 0;
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed, 0));
+        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed));
         fixed.add(note(0, 60));
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed, 0));
+        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed));
     }
     {   // The file: an empty Free pattern of a bar is not written and loads Free; an empty fixed one, a Free one
         // with its own Q, and one with notes keep what they were.

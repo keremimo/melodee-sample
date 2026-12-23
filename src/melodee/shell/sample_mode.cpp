@@ -301,6 +301,13 @@ void Context::toggle_loop() {
 }
 
 void Context::toggle_note_on() {
+    if (track().engine == EngineKind::Keygroup) {
+        unsigned zone = 0, slot = 0;
+        bool file_shot = false;
+        if (zone_in_hand(zone, slot, file_shot)) { toggle_zone_play(zone, slot, file_shot); return; }
+        toggle_keygroup_play();
+        return;
+    }
     auto* pad = kit_pad(*this);
     if (!pad) return;
     pad->play = pad->play == PadPlay::Gate ? PadPlay::OneShot : PadPlay::Gate;
@@ -308,6 +315,78 @@ void Context::toggle_note_on() {
     dirty = true;
     if (pad->play == PadPlay::Gate) notice(ui::Icon::Note, "Note On", "Note On");
     else notice(ui::Icon::OneShot, "One shot", "One shot");
+}
+
+// The ZONES page's zone in hand, with its sample slot and the file's one shot: ZONES (Trim on a keygroup's
+// instrument), the zone picked, the instrument landed and read. Elsewhere the track's ring has the button.
+bool Context::zone_in_hand(unsigned& zone, unsigned& slot, bool& file_shot) {
+    if (ui.page != PageId::Stage) return false;
+    const auto& t = track();
+    if (stage_page_now(ui, t, stage_skip(project, ui, t)).kind != StageKind::Trim) return false;
+    const auto& pad = t.pads[t.last_pad % sampler_pads];
+    if (!pad.used()) return false;
+    slot = pad.sample % sample_slots;
+    if (!project.samples[slot].instrument() || !library) return false;
+    const auto shapes = library->slot(slot).shapes;
+    if (shapes.empty()) return false;
+    // The zone the picture and K1 show: ui.zone is kept raw across a track move and may point past this
+    // keygroup's zones (pages/instrument_map.cpp, shell/bindings.cpp clamp it the same way).
+    zone = std::min<unsigned>(ui.zone, unsigned(shapes.size()) - 1);
+    file_shot = shapes[zone].one_shot;
+    return true;
+}
+
+// Shift + Chop on a keygroup's zone in hand: just that zone Note On or One shot, whatever its file said
+// (issue 162). Binary: back to the file's own takes its flip away. A track override in force would swallow the
+// flip unheard, so the flip lifts it: the override goes back to per sample in the same undo step.
+void Context::toggle_zone_play(unsigned zone, unsigned slot, bool file_shot) {
+    auto& t = track();
+    const unsigned kit = t.last_pad % sampler_pads;
+    t.drop_stale_trims();
+    const ZoneTrim* now = find_trim(t.zone_trims, kit, zone, slot);
+    const int cur = now && now->play >= 0 ? int(now->play) : int(!file_shot);
+    const int next = cur ? 0 : 1;
+    // Landing on the file's own takes the flip away; the trim stays while it still trims tune or level.
+    const int sent = (next == 0) == file_shot ? -1 : next;
+    Edit edit;
+    edit.track = ui.track; edit.pad = int16_t(kit);
+    edit.pad_before = pad_state(t, kit);
+    if (!set_trim_play(t.zone_trims, kit, zone, slot, sent)) { notice(ui::Icon::Keyboard, "Zone flips full"); return; }
+    if (t.pads[kit].play_force >= 0) t.pads[kit].play_force = -1; // the flip, not the override, is heard
+    edit.pad_after = pad_state(t, kit);
+    const bool gated = sent >= 0 ? sent > 0 : !file_shot;
+    edit.what = gated ? "Zone Note On" : "Zone One shot";
+    send(zone_play_command(ui.track, kit, zone, slot, sent));
+    dirty = true;
+    edits.push(std::move(edit));
+    if (gated) notice(ui::Icon::Note, "ZONE: NOTE ON", "ZONE: NOTE ON");
+    else notice(ui::Icon::OneShot, "ZONE: ONE SHOT", "ZONE: ONE SHOT");
+}
+
+// Shift + Chop on a keygroup: the whole keygroup round its three play modes (issue 162): per sample (each
+// zone as its file wrote it), note on, one shot; the fourth press is back where it started. One undo step.
+void Context::toggle_keygroup_play() {
+    auto& t = track();
+    const unsigned kit = t.last_pad % sampler_pads;
+    auto& pad = t.pads[kit];
+    if (!pad.used()) { notice(ui::Icon::Ban, "No sample"); return; }
+    static const int ring[3] = {-1, 1, 0};
+    int at = 0;
+    for (int n = 0; n < 3; ++n) if (pad.play_force == ring[n]) at = n;
+    Edit edit;
+    edit.track = ui.track; edit.pad = int16_t(kit);
+    edit.pad_before = pad_state(t, kit);
+    pad.play_force = int8_t(ring[(at + 1) % 3]);
+    edit.pad_after = pad_state(t, kit);
+    if (pad.play_force > 0) edit.what = "Note On";
+    else if (pad.play_force == 0) edit.what = "One shot";
+    else edit.what = "Per sample";
+    send_pad(ui.track, t.last_pad);
+    dirty = true;
+    edits.push(std::move(edit));
+    if (pad.play_force > 0) notice(ui::Icon::Note, "KEYGROUP: NOTE ON", "KEYGROUP: NOTE ON");
+    else if (pad.play_force == 0) notice(ui::Icon::OneShot, "KEYGROUP: ONE SHOT", "KEYGROUP: ONE SHOT");
+    else notice(ui::Icon::Keyboard, "KEYGROUP: PER SAMPLE", "KEYGROUP: PER SAMPLE");
 }
 
 void Context::toggle_loop_lock() {
