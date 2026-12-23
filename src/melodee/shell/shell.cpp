@@ -1214,6 +1214,11 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     out.note_picture = context_.note_picture;
     out.jams = context_.jam_view;           // jam capture: JAMS on Song
     out.pattern = context_.pattern();
+    // phantom_on: a phantom track is selected (Pad Bank + Shift + pad). Its pattern is drawn dimmed on the
+    // grid (roll_page.cpp, step_edit_page.cpp). This is independent of UiState::phantom_notes, which only
+    // toggles the edge dots for out-of-view notes (Shift + B1) -- the grid rendering stays either way.
+    out.phantom_on = ui_.phantom_track < track_count && project_->tracks[ui_.phantom_track].used();
+    if (out.phantom_on) out.phantom = patterns_->at[ui_.phantom_track][ui_.phantom_pattern % pattern_count]; // any pattern of that track
     for (unsigned t = 0; t < track_count; ++t)
         out.has_notes[t] = !patterns_->at[t][project_->tracks[t].pattern].empty();
     out.playing = host.playing();

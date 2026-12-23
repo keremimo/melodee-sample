@@ -96,7 +96,7 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
     PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
-    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig,
+    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig, PhantomToggle,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -150,6 +150,9 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
     case PageId::Roll: case PageId::Motion: case PageId::StepEdit:
         if (ui.page == PageId::Roll && !stock_controls() && !stock_sequencer()) // K1-K3's other cards (the stock app has none)
             add(J::RollTrig, ui.trig_cards ? "NOTE CARDS" : "TRIG CARDS", "ROLL, B2");
+        if (ui.page == PageId::Roll || ui.page == PageId::StepEdit) // phantom notes: another track's pattern, ghosted
+            add(J::PhantomToggle, ui.phantom_notes ? "PHANTOM OFF" : "PHANTOM ON",
+                ui.phantom_track < track_count ? "S+Pad Bank+pad: track" : stock_controls() ? "" : "S+Pad Bank+pad: pick track"); // the stock profile's Pad Bank sets a bank, not a phantom track
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();

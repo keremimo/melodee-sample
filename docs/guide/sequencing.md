@@ -416,6 +416,20 @@ fades once let go. Nothing is written. Roll's **AUDITION** key agrees. During
 a **Seq Record** take, though, the pads and keys write as they play in live,
 and the key shows **WRITE** while the take runs.
 
+**Phantom notes**: another track's pattern, ghosted in its own colour on
+the grid, not editable. To set one up on Roll or Step Edit:
+
+- **SHIFT** + **PAD BANK** + a pad picks the phantom **track**. The header
+  shows **PH T**_n_**/P**_m_. Press the same pad again to turn phantom off.
+- **SHIFT** + **PAD BANK** + **B1** switches **B1** between **TRACK** and
+  **PATTERN**. In **PATTERN**, **SHIFT** + **PAD BANK** + a pad picks which
+  of that track's patterns is shown. The pattern already in view can't be
+  picked.
+- **SHIFT** + **B1** on Roll (without **PAD BANK**) turns phantom on or off.
+  Off clears the track and pattern. On shows the edge dots that mark notes
+  past the visible rows — the edited pattern's in grey, the phantom track's
+  in its own colour. The Menu's **PHANTOM ON/OFF** does the same.
+
 **Step Edit**
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the

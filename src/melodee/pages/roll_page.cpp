@@ -37,6 +37,7 @@
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/note_jobs.h"
 #include "melodee/shell/roll.h"
 #include "melodee/shell/step_edit.h"
@@ -60,10 +61,10 @@ juce::String where(const Snapshot& s, uint32_t tick) {
     return juce::String(roll_position(tick, s.project.bar_ticks(s.track().pattern), s.project.beat_ticks(s.track().pattern), s.pattern.q()));
 }
 
-// Shift on Roll: ROLL, AUDITION (lit when on; the preview audition notes).
+// Shift on Roll: PHANTOM (lit when on), ROLL, AUDITION (lit when on; the preview audition notes).
 SoftKeys roll_shift_keys(const Snapshot& s, juce::Colour c) {
-    SoftKeys keys {{"", "ROLL", "AUDITION"}, 1, c, {KeyIcon::None, KeyIcon::None, KeyIcon::None}};
-    keys.toggles = 4; keys.lit = uint8_t(s.ui.settings.seq_audition ? 4 : 0);
+    SoftKeys keys {{"PHANTOM", "ROLL", "AUDITION"}, 1, c, {KeyIcon::None, KeyIcon::None, KeyIcon::None}};
+    keys.toggles = 1 | 4; keys.lit = uint8_t((s.ui.phantom_notes ? 1 : 0) | (s.ui.settings.seq_audition && !s.ui.recording ? 4 : 0)); // a take writes as it plays in live: Audition shows off while it runs
     return keys;
 }
 
@@ -99,7 +100,8 @@ void draw(Paint& p, const Snapshot& s) {
     };
     const unsigned marked = marks ? unsigned(roll_marked_events(pattern, ui).size()) : 0;
     if (ui.copying == UiState::Copying::Notes) holds(pill("COPY", c));                                           // Push pastes the marked notes
-    else if (ui.roll_select) holds(pill(marked ? "SELECT " + juce::String(marked) : juce::String("SELECT"), c)); // a double Shift tap: Push marks notes
+    else if (ui.roll_select) holds(pill(marked ? "SELECT " + juce::String(marked) : juce::String("SELECT"), c)); // a double Shift tap: Push marks notes; shows even with a phantom track picked
+    else if (ui.phantom_track < track_count) holds(pill("PH T" + juce::String(ui.phantom_track + 1) + "/P" + juce::String(ui.phantom_pattern + 1))); // phantom notes of that track and pattern
     else if (marked) holds(ui.roll_marking ? pill(juce::String(marked) + " SEL") : pill(juce::String(marked) + " SEL", c)); // grey while Shift still marks
     else if (ui.edit_loop && ui.edit_loop_track == ui.track) holds(pill("LOOP", c));                             // the bars in view play over and over
     if (!ui.recording) {
@@ -116,10 +118,13 @@ void draw(Paint& p, const Snapshot& s) {
             }
         } else h.left.push_back(pill("BAR " + juce::String(cursor * q / bar + 1) + " / " + juce::String((pattern.length + bar - 1) / bar)));
     }
+    if (ui.shift && !ui.phantom_notes) h.left.push_back(pill("NO PHANTOM", colour::dim)); // Shift + B1: the phantom notes' dots off
+    if (ui.phantom_notes && ui.phantom_track >= track_count && !stock_controls()) // phantom on, no track yet: how to pick one (not under the stock profile: its Pad Bank sets a bank)
+        h.left.push_back(pill(ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
     h.right.push_back(tag_of(s, ui.track));
     bool sheet = ui.sheet_open && focused;
     SoftKeys keys = seq_keys(s); // ROLL again: TRIG, the note's other cards
-    if (!sheet) keys = key_rows(s, std::move(keys), roll_shift_keys(s, c)); // Shift: ROLL, AUDITION
+    if (!sheet) keys = key_rows(s, std::move(keys), roll_shift_keys(s, c)); // Shift: PHANTOM, ROLL, AUDITION
     if (sheet) keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // the cards: wheel and Push
     frame(p, s, keys, h);
 
@@ -209,7 +214,7 @@ void draw(Paint& p, const Snapshot& s) {
         if (row < 0) continue; // another pad's, under 16 Levels
         int r = top_key - row;
         if (r < 0 || r >= int(rows)) {
-            if (e.tick >= from) (r < 0 ? above : below)[dot_at(e.tick)] = 1;
+            if (e.tick >= from) (r < 0 ? above : below)[dot_at(e.tick)] |= 1;
             continue;
         }
         const float inset = thin ? 0.5f : 1.0f;
@@ -243,6 +248,24 @@ void draw(Paint& p, const Snapshot& s) {
             p.ring(x + w - 6, y + hgt / 2 - 2.5f, 5, 5, on ? c : colour::bg, 2.5f, 1.2f);
         if ((e.flags & step_accent) && w > 6) p.fill(x + 1.5f, y + 1.5f, 2, hgt - 3, on ? c : colour::bg, 1);
     }
+    if (s.phantom_on) { // the phantom track's pattern as phantom notes in its track's colour, dimmed; not editable
+        auto phantom = track_colour(ui.phantom_track).withAlpha(0.4f);
+        const uint32_t plength = std::min<uint32_t>(pattern.length, s.phantom.length); // the shorter of the two patterns' ends bounds the notes
+        for (const auto& e : s.phantom.events) {
+            if (e.tick >= plength) break;
+            uint32_t end = std::min<uint32_t>(e.tick + e.length, plength);
+            if (end <= from || e.tick >= to) continue;
+            int row = roll_row(e, lane); // as the pattern's own notes: a lane's notes map by pitch
+            if (row < 0) continue;
+            int r = top_key - row;
+            if (r < 0 || r >= int(rows)) { // off-screen: an edge dot in the phantom's colour (value 2)
+                if (e.tick >= from) (r < 0 ? above : below)[dot_at(e.tick)] |= 2;
+                continue;
+            }
+            float x = std::max(x_of(e.tick), gutter) + 1, xe = std::min(x_of(end), right + 1), y = top + r * row_h + 1;
+            p.ring(x, y, std::max(xe - x - 1, 2.0f), row_h - 2.5f, phantom, 1.5f, 1.0f);
+        }
+    }
     // Looping (playing, or Loop on the bars in view): an audition note past the pattern's end wraps to its beginning.
     const bool loop = s.playing || (ui.edit_loop && ui.edit_loop_track == ui.track % track_count &&
                                     ui.edit_loop_pattern == track.pattern % pattern_count);
@@ -269,11 +292,23 @@ void draw(Paint& p, const Snapshot& s) {
             draw_seg(0, end - len);
         } else draw_seg(sh.tick, std::min<uint32_t>(end, len));
     }
-    for (size_t k = 0; k < above.size() && float(k) * dot_w < view_width; ++k) {
-        float cx = gutter + float(k) * dot_w + dot_w / 2;
-        if (above[k]) p.circle(cx, top + 2, 1.8f, colour::mid);
-        if (below[k]) p.circle(cx, top + height - 2.5f, 1.8f, colour::mid);
-    }
+    // phantom_notes (Shift + B1) toggles these edge dots for notes past the visible rows.
+    // Bit 1: the edited pattern's notes (mid grey). Bit 2: the phantom track's notes (its colour, ringing the grey dot when they share one).
+    if (ui.phantom_notes) // the notes past the rows, as dots on the edge (Shift + B1: off)
+        for (size_t k = 0; k < above.size() && float(k) * dot_w < view_width; ++k) {
+            float cx = gutter + float(k) * dot_w + dot_w / 2;
+            auto phantom_c = track_colour(ui.phantom_track).withAlpha(0.7f);
+            if (above[k] & 1) p.circle(cx, top + 2, 1.8f, colour::mid);
+            if (above[k] & 2) {
+                if (above[k] & 1) p.ring(cx - 2.6f, top + 2 - 2.6f, 5.2f, 5.2f, phantom_c, 1.0f, 2.6f); // both: the phantom's colour rings the grey dot
+                else p.circle(cx, top + 2, 1.8f, phantom_c);
+            }
+            if (below[k] & 1) p.circle(cx, top + height - 2.5f, 1.8f, colour::mid);
+            if (below[k] & 2) {
+                if (below[k] & 1) p.ring(cx - 2.6f, top + height - 2.5f - 2.6f, 5.2f, 5.2f, phantom_c, 1.0f, 2.6f);
+                else p.circle(cx, top + height - 2.5f, 1.8f, phantom_c);
+            }
+        }
     if (s.playing && pattern.length) {
         uint32_t at = uint32_t(s.position % pattern.length);
         if (at >= from && at < to) p.fill(x_of(at), top - 3, 1, height + 3, colour::text);
@@ -389,6 +424,16 @@ void push(Context& c) {
 void soft(Context& c, int key) {
     if (c.ui.sheet_open) { // the cards: B1 BACK; the wheel and Push do the rest
         if (key == 0) c.ui.sheet_open = false;
+        return;
+    }
+    if (c.ui.shift && key == 0) { // Shift + B1: the phantom notes on/off (Shift + Pad Bank + pad picks the track and pattern)
+        c.ui.phantom_notes = !c.ui.phantom_notes;
+        if (c.ui.phantom_notes) c.notice(ui::Icon::Check, c.ui.phantom_track < track_count ? "Phantom on" : "Phantom on: S+Bank+pad");
+        else {
+            c.ui.phantom_track = 0xff;
+            c.ui.phantom_pattern = 0;
+            c.notice(ui::Icon::Ban, "Phantom off");
+        }
         return;
     }
     if (c.ui.shift && key == 2) { // Shift + B3: the preview audition notes on/off

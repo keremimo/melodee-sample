@@ -29,6 +29,7 @@
 #include "melodee/pages/pages.h"
 #include "melodee/model/generators.h"
 #include "melodee/shell/ask.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/page_stack.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_lane.h"
@@ -188,6 +189,21 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
             p.g.setColour(colour::sec); p.g.strokePath(arc, juce::PathStrokeType(1.3f));
         }
         if (step.flags & step_slide) icon(p, Icon::Slide, x + colw - 9, top + 2, 8, colour::sec, 1.6f); // a slide: its sign
+    }
+    if (s.phantom_on) { // the phantom track's pattern as phantom notes in its track's colour, dimmed; not editable
+        auto phantom = track_colour(s.ui.phantom_track).withAlpha(0.4f);
+        const uint32_t plength = std::min<uint32_t>(pattern.length, s.phantom.length); // the shorter of the two patterns' ends bounds the notes
+        for (const auto& e : s.phantom.events) {
+            if (e.tick >= plength) break;
+            uint32_t end = std::min<uint32_t>(e.tick + e.length, plength);
+            unsigned st = e.tick / pattern.q(), est = (end + pattern.q() - 1) / pattern.q();
+            if (est <= first || st >= first + bar_steps) continue; // also drawn when it began on an earlier page
+            int row = std::clamp(index_of(int(e.key) + e.pitch) - base, 0, rows - 1);
+            float cy = top + ch - (row + 0.5f) * (ch / rows);
+            unsigned k0 = st < first ? 0 : st - first;
+            float gx = x_of(k0) + 1, gxe = x_of(std::min(est - first, unsigned(bar_steps)));
+            p.ring(gx, cy - 3.5f, std::max(gxe - gx - 2, 2.0f), 7, phantom, 1.5f, 1.0f);
+        }
     }
     // Looping (playing, or Loop on the bars in view): an audition note past the pattern's end wraps to its beginning.
     const bool audition_loop = s.playing || (s.ui.edit_loop && s.ui.edit_loop_track == s.ui.track % track_count &&
@@ -402,7 +418,11 @@ void draw(Paint& p, const Snapshot& s) {
     }
     if (s.ui.held_step >= 0) where += juce::String::fromUTF8(set == cards_sound ? " \xc2\xb7 SOUND" : " \xc2\xb7 LOCK"); // held: the pots lock it (SOUND: set its sound)
     h.left.push_back(edit_pattern_chip(s));
+    if (s.ui.phantom_track < track_count) h.left.push_back(pill("PH T" + juce::String(s.ui.phantom_track + 1) + "/P" + juce::String(s.ui.phantom_pattern + 1))); // phantom notes of that track and pattern
     h.left.push_back(chip(where, colour::amber));
+    if (!s.ui.phantom_notes) h.left.push_back(pill("NO PHANTOM", colour::dim)); // the switch is Shift + B1 on Roll
+    if (s.ui.phantom_notes && s.ui.phantom_track >= track_count && !stock_controls()) // phantom on, no track yet: how to pick one (not under the stock profile)
+        h.left.push_back(pill(s.ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
     if (set == cards_euclid && lane >= 0) // the EUCLID row: the lane's rhythm, E(hits, steps)
         if (const EuclidLane* e = euclid_of(pattern, unsigned(lane)))
             h.left.push_back(pill("E(" + juce::String(e->hits) + "," + juce::String(e->steps) + ")"));

@@ -352,6 +352,9 @@ struct UiState {
     std::array<uint32_t, track_count> roll_span {};
     int32_t roll_at = -1;
     uint16_t roll_new = 0;
+    // Shift + B1 on Roll: the phantom notes' dots — notes past the rows, ghosts, the incoming
+    // MIDI notes shown while they sound — drawn or not.
+    bool phantom_notes = true;
     // Motion (shell/motion_cursor.h): the point under the encoder's cursor, by its lane (-1 none) and tick. In draw
     // mode (Shift + B3, shell/motion_points.h) the cursor is a place on the pattern, motion_tick, whatever the lane.
     int32_t motion_lane = -1, motion_tick = -1;
@@ -385,6 +388,12 @@ struct UiState {
     std::array<RollMark, roll_marks_max> roll_saved {};
     uint8_t roll_saved_marked = 0, roll_saved_track = 0;
     uint16_t roll_saved_pattern = 0;
+    // Phantom notes: any track's any pattern, drawn as phantom notes in Roll and Step Edit
+    // (Shift + Pad Bank + pad n picks the track, B1 PATTERN then a pad picks the pattern; again on the same track: off).
+    // 0xff: none.
+    uint8_t phantom_track = 0xff;
+    uint8_t phantom_pattern = 0;   // the pattern of phantom_track shown
+    bool phantom_patterns = false; // B1 while Shift + Pad Bank: pick TRACKs or the phantom PATTERN
     // Loop tapped on Roll, Steps or Step Edit (shell/note_jobs.h): the track's pattern plays only these ticks while
     // the editor stays open on it.
     bool edit_loop = false;

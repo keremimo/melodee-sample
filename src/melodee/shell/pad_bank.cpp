@@ -150,7 +150,33 @@ bool track_pad(Context& c, unsigned pad) {
     pad %= track_count;
     if (ui.pad_bank) ui.pad_bank_used = true;
     if (ui.page == PageId::Mixer) ui.mixer_bank = 0; // the mixer shows the track picked
-    if (ui.erase && ui.copying != UiState::Copying::Tracks) { // Erase + pad: that track cleared (the stock profile asks first)
+    // Shift + Pad Bank + pad on Roll or Step Edit: phantom notes. TRACK (B1): a pad picks the
+    // track, its current pattern by default (the track in view: its next pattern, the one shown being its own);
+    // again on the same track: off. PATTERN (B1 again): a pad picks that track's pattern, any - the active track's
+    // other patterns too.
+    if (ui.shift && ui.pad_bank && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) {
+        ui.shift_used = true;
+        if (ui.phantom_patterns) { // PATTERN: which pattern of the phantom track
+            if (ui.phantom_track >= track_count) { c.notice(ui::Icon::Ban, "Track first"); return true; }
+            unsigned p = ui.pattern_bank * pattern_pads + std::min<unsigned>(pad, pattern_pads - 1); // within the bank in view
+            if (ui.phantom_track == ui.track % track_count && p == c.track().pattern % pattern_count) {
+                c.notice(ui::Icon::Ban, "Already in view"); // this track's pattern is already in view
+                return true;
+            }
+            ui.phantom_pattern = uint8_t(p);
+            c.notice(ui::Icon::Check, "T" + std::to_string(ui.phantom_track + 1) + " \xc2\xb7 P" + std::to_string(p + 1));
+            return true;
+        }
+        if (pad == ui.phantom_track) { ui.phantom_track = 0xff; c.notice(ui::Icon::Check, "Phantom off"); return true; }
+        ui.phantom_track = uint8_t(pad);
+        ui.phantom_pattern = uint8_t(pad == ui.track % track_count ? (c.track().pattern + 1) % pattern_count
+                                                                    : c.project.tracks[pad].pattern % pattern_count);
+        // the pick said, and how the pattern changes: B1 with Shift + Bank switches the pads to picking it
+        c.notice(ui::Icon::Check, "T" + std::to_string(pad + 1) + " \xc2\xb7 P" + std::to_string(ui.phantom_pattern + 1)
+                                    + " \xc2\xb7 S+Bank+B1: pattern");
+        return true;
+    }
+    if (ui.erase && ui.copying != UiState::Copying::Tracks) { // Erase + pad: that track cleared, once B3 says so
         c.select_track(pad);
         if (ui.recording) c.notice(ui::Icon::Ban, "Not in take");
         else if (!track_clearable(c.project.tracks[pad], c.patterns.at[pad])) c.notice(ui::Icon::Ban, "Track " + std::to_string(pad + 1) + " empty");
@@ -178,6 +204,15 @@ bool track_pad(Context& c, unsigned pad) {
 
 bool track_soft(Context& c, int key) {
     if (stock_controls()) return false; // the stock app: no track move or copy; the page's keys answer
+    auto& ui = c.ui;
+    // Shift + Pad Bank on Roll or Step Edit, B1: TRACK or PATTERN - which the pads pick for the phantom notes.
+    if (ui.shift && ui.pad_bank && (ui.page == PageId::Roll || ui.page == PageId::StepEdit) && key == 0) {
+        ui.shift_used = true;
+        ui.pad_bank_used = true;
+        ui.phantom_patterns = !ui.phantom_patterns;
+        c.notice(ui::Icon::Pattern, ui.phantom_patterns ? "Pick pattern: S+Bank+pad" : "Pick track: S+Bank+pad");
+        return true;
+    }
     bool moving = c.ui.moving;
     auto did = track_key(c.ui, key);
     if (did == TrackKey::Ended) {
