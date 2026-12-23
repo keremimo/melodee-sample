@@ -22,6 +22,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src/melodee"))
+from dependencies import NOTES_MODEL_SHA256, file_digest  # noqa: E402
 RUNTIME = ROOT / "build/deps/onnxruntime"
 MODELS = [ROOT / f"build/deps/notes-model/{name}.onnx" for name in ("guitar", "piano")]
 CORE = ROOT / "core/src"
@@ -104,6 +106,9 @@ def main():
     for model in MODELS:
         if not model.is_file():
             raise SystemExit(f"no {model.relative_to(ROOT)}: run python3 tools/dependencies.py")
+    for model in MODELS: # a model converted after dependency preparation must still match its pin
+        if file_digest(model) != NOTES_MODEL_SHA256[model.stem]:
+            raise SystemExit(f"{model.relative_to(ROOT)} checksum mismatch; tools/notes/convert_model.py makes it")
     binary = program(out)
     for model in MODELS:
         shutil.copyfile(model, out / model.name)
