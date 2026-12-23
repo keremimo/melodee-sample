@@ -434,8 +434,11 @@ the grid, not editable. To set one up on Roll or Step Edit:
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the
 caret's bar: each step's notes stack by pitch and grow taller with velocity.
-Ratchet hits sit side by side. A step can show an accent dot, a tie arc, a
-slide sign, a lock square, a condition ring and the playhead tick. The caret's
+The five pitch rows centre on the notes in view — the bar's own and any
+preview notes sounding on the page (audition, phantom) — so a pad held pulls
+the view towards its pitch. Ratchet hits sit side by side. A step can show an
+accent dot, a tie arc, a slide sign, a lock square, a condition ring and the
+playhead tick. The caret's
 step is amber. The clip's bars are blocks at the foot. The panel below
 shows the pads held, or the step's notes and the next step. The header shows
 **STEP** and **BAR**.
