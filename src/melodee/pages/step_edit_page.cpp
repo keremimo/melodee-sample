@@ -9,6 +9,9 @@
 //   Sample held + pad picks another; a synth's last note). Tap a step on or off; hold one and K1-K3 lock the
 //   Motion lanes there and the wheel moves its pitch (a kit: the lane to the next pad). K1-K3: the step's
 //   length, velocity, chance; on a kit Shift + K1 the lane's own length. Erase + pad clears the step.
+//  Shift + B1 (PADS: STEPS/WRITE/AUDITION, dots under the label): pads and MIDI keys sound audition notes instead -
+//  growing while held from the playhead (playing) or the caret, the caret following while stopped, fading once let
+//  go; nothing written.
 // B1 the cards: NOTE (as above), LOCK (the Motion lanes locked on the caret's step), TRIG (its ratchet, ramp and
 // condition; Shift + K2 a kit pad's pitch ramp), EUCLID on a kit or Drums lane (hits, steps, rotate; Shift + K1
 // the lane's length). B2 REST moves the caret on without writing, B3 ERASE steps back and takes that step out, the
@@ -186,6 +189,32 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         }
         if (step.flags & step_slide) icon(p, Icon::Slide, x + colw - 9, top + 2, 8, colour::sec, 1.6f); // a slide: its sign
     }
+    // Looping (playing, or Loop on the bars in view): an audition note past the pattern's end wraps to its beginning.
+    const bool audition_loop = s.playing || (s.ui.edit_loop && s.ui.edit_loop_track == s.ui.track % track_count &&
+                                             s.ui.edit_loop_pattern == s.track().pattern % pattern_count);
+    for (const auto& sh : s.ui.audition) { // the preview audition notes: growing while held, fading once let go
+        if (!sh.length) continue;
+        if (sh.track != s.ui.track || sh.pattern != s.track().pattern) continue; // another track's or pattern's: not on this grid
+        float fade = sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / 1500.0f);
+        if (fade <= 0.0f) continue;
+        int row = std::clamp(index_of(int(sh.key) + sh.pitch) - base, 0, rows - 1);
+        float cy = top + ch - (row + 0.5f) * (ch / rows);
+        float bh = 4 + 6 * sh.velocity / 127.0f;
+        auto ink = c.withAlpha((0.4f + sh.velocity / 127.0f * 0.6f) * fade);
+        uint32_t end = sh.tick + sh.length, len = pattern.length ? pattern.length : 1;
+        auto draw_seg = [&](uint32_t t0, uint32_t t1) { // [t0, t1) on this page
+            unsigned st = t0 / pattern.q(), est = (t1 + pattern.q() - 1) / pattern.q();
+            if (est <= first || st >= first + bar_steps || t1 <= t0) return;
+            unsigned k0 = st < first ? 0 : st - first;
+            float gx = x_of(k0) + 1, gxe = x_of(std::min(est - first, unsigned(bar_steps)));
+            if (gxe > gx) p.fill(gx, cy - bh / 2, gxe - gx, bh, ink, 1); // the length bar
+            p.ring(gx, cy - bh / 2 - 1, colw - 2, bh + 2, ink, 1.5f, 1.0f); // its start
+        };
+        if (audition_loop && end > len) { // past the end it moves back to the beginning
+            draw_seg(sh.tick, len);
+            draw_seg(0, end - len);
+        } else draw_seg(sh.tick, std::min<uint32_t>(end, len));
+    }
     // The +▸ mark at the right edge: the pattern can grow past its last step (amber: the caret is there).
     if (spare_mark(s.project, s.ui, pattern)) {
         bool there = in_spare(s.ui, pattern);
@@ -268,10 +297,14 @@ void draw_sound_panel(Paint& p, const Snapshot& s, juce::Colour c, float px, flo
     for (unsigned k2 = 1; k2 < chop.count; ++k2) p.fill(wx + ww * float(chop.start[k2]) / frames, wy, 1, wh, colour::dim, 0);
 }
 
-// B1-B3 with Shift held, with the sounds on the pads too. PADS: its LED lit while the pads are the steps.
+// B1-B3 with Shift held, with the sounds on the pads too. PADS: the pads' behaviour, a dot for each choice under
+// its label - STEPS (the pads the bar's steps), WRITE (notes written), AUDITION (sounded, nothing written); the
+// choice shown follows the booleans, so Roll's AUDITION key and this key agree.
 SoftKeys shift_keys(const Snapshot& s, juce::Colour c) {
-    SoftKeys keys {{"PADS", "TIE", "INSERT"}, -1, c};
-    keys.toggles = 1; keys.lit = s.ui.step_pads() ? 1 : 0;
+    const unsigned choice = s.ui.step_pads() ? 0 : (s.ui.settings.seq_audition && !s.ui.recording ? 2 : 1); // a take writes as it plays in live: AUDITION shows WRITE while it runs
+    const char* names[] {"STEPS", "WRITE", "AUDITION"};
+    SoftKeys keys {{names[choice], "TIE", "INSERT"}, -1, c};
+    keys.dots[0] = 3; keys.dot_at[0] = uint8_t(choice);
     keys.glyphs = {Icon::Pads, Icon::Tie, Icon::Plus};
     return keys;
 }
@@ -540,7 +573,7 @@ void tie(Context& c) {
     c.notice(ui::Icon::Tie, on ? "Tie on" : "Tie off"); // on: tied into the next step
 }
 
-void insert(Context& c) {
+void insert(Context& c) { // Shift + B3: an empty step at the caret, the rest moved on
     auto& ui = c.ui;
     unsigned q = c.pattern().q(), caret = edit_caret(ui, c.pattern());
     if (in_spare(ui, c.pattern())) { c.notice(ui::Icon::Ban, "Past clip end"); return; }
@@ -587,7 +620,19 @@ void soft(Context& c, int key) {
     auto& ui = c.ui;
     if (ui.shift) {
         ui.shift_used = true;
-        if (key == 0) { ui.set_step_pads(!ui.step_pads()); ui.held_step = -1; c.notice(ui::Icon::Pads, ui.step_pads() ? "Steps on" : "Steps off"); } // STEPS: the pads the bar's steps; off, they play to write
+        if (key == 0) { // PADS: cycle the pads' behaviour - STEPS, WRITE, AUDITION (dots under the label)
+            const unsigned choice = ui.step_pads() ? 0 : (ui.settings.seq_audition ? 2 : 1);
+            const unsigned next = (choice + 1) % 3;
+            ui.set_step_pads(next == 0);
+            const bool audition = next == 2;
+            if (bool(ui.settings.seq_audition) != audition) { // WRITE and STEPS keep audition off; AUDITION turns it on
+                ui.settings.seq_audition = uint8_t(audition);
+                if (c.store) c.store->save_settings(ui.settings.text());
+            }
+            ui.held_step = -1;
+            const char* names[] {"Steps on", "Writing notes", "Audition on"};
+            c.notice(ui::Icon::Pads, names[next]);
+        }
         if (key == 1) tie(c);
         if (key == 2) insert(c);
         return;

@@ -130,6 +130,11 @@ struct Settings {
     // Seq + pad (issue 50): Patterns, Seq held's pads launch the selected track's patterns and Shift + pad a sequence;
     // Sequences, the other way round, for live play (shell/sequences.h). Patterns' own pads stay patterns.
     bool seq_pads_sequences = false;
+    // Audition notes on Roll and Step Edit (shell/step_edit.cpp audition_note), switched with Shift + B3 on Roll and
+    // Shift + B1 (PADS) on Step Edit - no Settings row, the page keys are the only switch (kept here so it survives a restart): 0 Off, pads and
+    // MIDI keys write as ever; 1 On, they sound audition notes that grow while held and fade once let go, nothing
+    // written (a Seq Record take still writes, as it plays in live).
+    uint8_t seq_audition = 0;
     // Launch (shell/launch_at.cpp): Pattern end, while playing a pattern launched by hand takes over as the pattern
     // playing on its track ends and a sequence as the longest playing ends, on the first bar line at or after that
     // pass's end (the stock app's); Next bar, on the next bar. A file without the row: Pattern end.
@@ -615,7 +620,7 @@ struct Settings {
             << "\nscreen=" << int(screen) << "\npalette=" << int(palette) << "\nfont=" << int(font) << "\nplace_bar=" << int(place_bottom) << "\ncount_in=" << int(count_in) << "\nrec_quantize=" << int(rec_quantize)
             << "\nzero_snap=" << int(zero_snap) << "\nslice_play=" << int(slice_play) << "\nslice_pattern=" << int(slice_pattern) << "\nchop_mode=" << int(chop_mode) << "\nchop_preview=" << int(chop_preview) << "\nstems_best=" << int(stems_best) << "\nstems_make=" << int(stems_make) << "\npreview=" << int(preview) << "\nproject_sort=" << int(project_sort) << "\npreview_level=" << int(preview_level) << "\nmain_volume=" << int(main_volume) << "\ndouble_copies=" << int(double_copies) << "\nclick=" << int(click) << "\nclick_level=" << int(click_level) << "\nclick_sound=" << int(click_sound)
             << "\ncapture_bars=" << int(capture_bars) << "\ncapture_quantize=" << int(capture_quantise)
-            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nlaunch_end=" << int(launch_at_end) << "\nsequences=" << int(sequences) << "\nstick_gesture=" << int(stick_gesture) << "\nkey_repeat=" << int(key_repeat) << "\nhint_bar=" << int(hint_bar) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
+            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nlaunch_end=" << int(launch_at_end) << "\nsequences=" << int(sequences) << "\nstick_gesture=" << int(stick_gesture) << "\nkey_repeat=" << int(key_repeat) << "\nhint_bar=" << int(hint_bar) << "\nseq_pads=" << int(seq_pads_sequences) << "\nseq_audition=" << int(seq_audition) << "\nplugin_skins=" << int(plugin_skins)
             << "\ninput_source=" << int(input.source) << "\nmonitor=" << int(input.monitor) << "\nmonitor_before_mic=" << int(input.before_mic) << "\nthreshold=" << int(input.threshold)
             << "\nrec_length=" << int(input.length) << "\nrec_fx=" << int(input.fx) << "\nrec_gain=" << int(input.gain)
             << "\nnote_sound=" << int(input.notes.sound) << "\nnote_poly=" << int(input.notes.poly) << "\nnote_bends=" << int(input.notes.bends)
@@ -687,6 +692,7 @@ struct Settings {
             else if (key == "key_repeat") key_repeat = uint8_t(std::clamp(value, 0, 2));
             else if (key == "hint_bar") hint_bar = value != 0;
             else if (key == "seq_pads") seq_pads_sequences = value != 0;
+            else if (key == "seq_audition") seq_audition = uint8_t(std::clamp(value, 0, 1));
             else if (key == "plugin_skins") plugin_skins = value != 0;
             else if (key == "screen") screen = uint8_t(std::clamp(value, 20, 100));
             else if (key == "palette") palette = uint8_t(std::clamp(value, 0, int(ui::palettes.size()) - 1));

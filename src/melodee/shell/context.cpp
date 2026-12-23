@@ -569,6 +569,9 @@ void Context::open(PageId page) {
         push_back_stack(ui, page);
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
+        // Roll or Step Edit entered: say if audition is on, so it does not come as a surprise.
+        if ((page == PageId::Roll || page == PageId::StepEdit) && auditioning(*this))
+            notice(ui::Icon::Check, "Audition on");
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
     if (page == PageId::Roll) { // a kit's Roll opens on its pads' rows: the bank in view, the last pad's row

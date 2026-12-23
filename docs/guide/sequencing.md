@@ -407,6 +407,15 @@ once:
 A move with the encoder is heard when the encoder stops. Pads and MIDI keys
 are heard as you play them, with the setting on or off.
 
+**Audition** (**SHIFT** + **B3** on Roll; on Step Edit, **SHIFT** + **B1**
+(**PADS**) cycles through **STEPS**, **WRITE** and **AUDITION** — dots under
+the label; STEPS wins while it is on. Kept in Settings so it survives a
+restart): a pad's or a MIDI key's press sounds a note that grows while held —
+from the playhead while playing, from the cursor or caret while stopped — and
+fades once let go. Nothing is written. Roll's **AUDITION** key agrees. During
+a **Seq Record** take, though, the pads and keys write as they play in live,
+and the key shows **WRITE** while the take runs.
+
 **Step Edit**
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the

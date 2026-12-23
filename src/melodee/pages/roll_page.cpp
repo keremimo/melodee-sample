@@ -23,7 +23,9 @@
 // opens its sheet: Accent, Slide, Tie and Delete as cards, Accent lit. The
 // wheel moves, Push does the card (the three switches stay open to see them
 // change), B1 back; a pad or a pot closes it. With Seq Record on while
-// playing, pads play in live.
+// playing, pads play in live. Shift + B3 (AUDITION lit): pads and MIDI keys
+// sound audition notes instead - growing while held from the playhead (playing)
+// or the cursor, fading once let go, nothing written.
 // Shift + wheel marks notes one by one along the wheel's walk (drawn with a
 // white outline). Shift let go, the marked notes take the controls: the wheel
 // moves them a step of Q, Shift + wheel a row, Erase deletes, Mute mutes
@@ -56,6 +58,13 @@ bool black(int key) { return (0x54A >> (key % 12)) & 1; } // C#, D#, F#, G#, A#
 
 juce::String where(const Snapshot& s, uint32_t tick) {
     return juce::String(roll_position(tick, s.project.bar_ticks(s.track().pattern), s.project.beat_ticks(s.track().pattern), s.pattern.q()));
+}
+
+// Shift on Roll: ROLL, AUDITION (lit when on; the preview audition notes).
+SoftKeys roll_shift_keys(const Snapshot& s, juce::Colour c) {
+    SoftKeys keys {{"", "ROLL", "AUDITION"}, 1, c, {KeyIcon::None, KeyIcon::None, KeyIcon::None}};
+    keys.toggles = 4; keys.lit = uint8_t(s.ui.settings.seq_audition ? 4 : 0);
+    return keys;
 }
 
 void draw(Paint& p, const Snapshot& s) {
@@ -110,6 +119,7 @@ void draw(Paint& p, const Snapshot& s) {
     h.right.push_back(tag_of(s, ui.track));
     bool sheet = ui.sheet_open && focused;
     SoftKeys keys = seq_keys(s); // ROLL again: TRIG, the note's other cards
+    if (!sheet) keys = key_rows(s, std::move(keys), roll_shift_keys(s, c)); // Shift: ROLL, AUDITION
     if (sheet) keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // the cards: wheel and Push
     frame(p, s, keys, h);
 
@@ -233,6 +243,32 @@ void draw(Paint& p, const Snapshot& s) {
             p.ring(x + w - 6, y + hgt / 2 - 2.5f, 5, 5, on ? c : colour::bg, 2.5f, 1.2f);
         if ((e.flags & step_accent) && w > 6) p.fill(x + 1.5f, y + 1.5f, 2, hgt - 3, on ? c : colour::bg, 1);
     }
+    // Looping (playing, or Loop on the bars in view): an audition note past the pattern's end wraps to its beginning.
+    const bool loop = s.playing || (ui.edit_loop && ui.edit_loop_track == ui.track % track_count &&
+                                    ui.edit_loop_pattern == track.pattern % pattern_count);
+    for (const auto& sh : s.ui.audition) { // the preview audition notes: growing while held, fading once let go
+        if (!sh.length) continue;
+        if (sh.track != ui.track || sh.pattern != track.pattern) continue; // another track's or pattern's: not on this grid
+        float fade = sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / 1500.0f);
+        if (fade <= 0.0f) continue;
+        int lane_sh = roll_lane(track);
+        if (lane_sh >= 0 && int(sh.key) != lane_sh) continue; // lane mode: only this lane's audition notes
+        int row = lane_sh >= 0 ? std::clamp(60 + int(sh.pitch), 0, 127) : int(sh.key);
+        int r = top_key - row;
+        if (r < 0 || r >= int(rows)) continue;
+        float alpha = (0.4f + sh.velocity / 127.0f * 0.6f) * fade;
+        float y = top + r * row_h + 1;
+        uint32_t end = sh.tick + sh.length, len = pattern.length ? pattern.length : 1;
+        auto draw_seg = [&](uint32_t t0, uint32_t t1) { // [t0, t1) in view
+            if (t1 <= from || t0 >= to || t1 <= t0) return;
+            float x = std::max(x_of(t0), gutter) + 1, xe = std::min(x_of(t1), right + 1);
+            p.ring(x, y, std::max(xe - x - 1, 2.0f), row_h - 2.5f, c.withAlpha(0.85f * alpha), 1.5f, 1.0f);
+        };
+        if (loop && end > len) { // past the end it moves back to the beginning
+            draw_seg(sh.tick, len);
+            draw_seg(0, end - len);
+        } else draw_seg(sh.tick, std::min<uint32_t>(end, len));
+    }
     for (size_t k = 0; k < above.size() && float(k) * dot_w < view_width; ++k) {
         float cx = gutter + float(k) * dot_w + dot_w / 2;
         if (above[k]) p.circle(cx, top + 2, 1.8f, colour::mid);
@@ -282,12 +318,25 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
     }
     c.play_pad(pad, velocity, down);
     if (!down && c.ui.held_note == int(pad)) c.ui.held_note = -1; // its cards back from the locks
+    const auto& t = c.track();
+    const int lane = roll_lane(t);
+    if (auditioning(c) && t.used()) { // Audition on: the pad sounds an audition note, nothing is written (down or let go)
+        if (!down) { audition_note(c, 0, 0, velocity, false, pad); return; } // let go: end the audition this pad started (by pad, so a bank change while held cannot strand it)
+        if (lane >= 0) {
+            auto level = levels_of(c.project, t, pad);
+            if (!level.none) audition_note(c, lane, level.semitones, uint8_t(level.velocity ? level.velocity : velocity), true, pad);
+        } else { // the key play_pad sounded (a shift included), as the write path records it; pad_note packs the semitones above the key
+            int key = pad_key(c.project, t, pad), pitch = 0;
+            const int32_t held = c.pad_keys[pad % 16][0];
+            if (held >= 0) { key = held & 0xff; pitch = int8_t(uint8_t(held >> 8)); }
+            audition_note(c, key, pitch, velocity, true, pad);
+        }
+        return;
+    }
     if (c.ui.roll_pad_wrote == int(pad)) c.ui.roll_pad_wrote = -1; // a new press, or let go: its note stays
     if (!down || !c.track().used()) return;
     if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
     if (c.ui.recording && c.host.playing()) return; // played in live by Seq Record
-    const auto& t = c.track();
-    const int lane = roll_lane(t);
     if (lane >= 0) { // 16 Levels on a kit: its pad at this pad's pitch, velocity and cutoff, as Seq Record keeps it
         auto level = levels_of(c.project, t, pad);
         if (level.none) return; // Zones: a pad past the instrument's last key
@@ -340,6 +389,13 @@ void push(Context& c) {
 void soft(Context& c, int key) {
     if (c.ui.sheet_open) { // the cards: B1 BACK; the wheel and Push do the rest
         if (key == 0) c.ui.sheet_open = false;
+        return;
+    }
+    if (c.ui.shift && key == 2) { // Shift + B3: the preview audition notes on/off
+        c.ui.settings.seq_audition = uint8_t(!c.ui.settings.seq_audition);
+        if (c.store) c.store->save_settings(c.ui.settings.text());
+        if (c.ui.settings.seq_audition) c.notice(ui::Icon::Check, "Audition on");
+        else c.notice(ui::Icon::Ban, "Audition off");
         return;
     }
     if (key == 1) { c.ui.trig_cards = !c.ui.trig_cards; return; } // ROLL again: the note's TRIG cards, or back
