@@ -7,6 +7,7 @@
 #include "melodee/pages/pages.h"
 #include "melodee/controllers/controller_bridge.h"
 #include "melodee/move_screens/common.h"
+#include "melodee/shell/bindings.h"
 #include "melodee/shell/screen_view.h"
 #include "melodee/shell/key_marks.h"
 #include "melodee/shell/levels_keys.h"
@@ -197,7 +198,21 @@ void draw_controller_knob_header(Paint& p, const Snapshot& s) {
     float fill = 0.0f;
     bool bipolar = false;
 
-    if (s.ui.controller_knob_label[0]) {
+    if (s.ui.controller_knob_kind == uint8_t(Binding::Kind::PluginParam)) {
+        if (const auto* card = plugin_card(s.ui.plugin_panel, s.ui.controller_knob_id)) {
+            param = juce::String::fromUTF8(card->name);
+            val = juce::String::fromUTF8(card->text);
+            fill = std::clamp(float(card->value) / float(plugin_param_max), 0.0f, 1.0f);
+            bipolar = false;
+        } else if (s.ui.controller_knob_label[0]) {
+            param = juce::String::fromUTF8(s.ui.controller_knob_label);
+            val = juce::String::fromUTF8(s.ui.controller_knob_value);
+            fill = std::clamp(s.ui.controller_knob_fill, 0.0f, 1.0f);
+            bipolar = s.ui.controller_knob_bipolar;
+        } else {
+            return;
+        }
+    } else if (s.ui.controller_knob_label[0]) {
         param = juce::String::fromUTF8(s.ui.controller_knob_label);
         val = juce::String::fromUTF8(s.ui.controller_knob_value);
         fill = std::clamp(s.ui.controller_knob_fill, 0.0f, 1.0f);

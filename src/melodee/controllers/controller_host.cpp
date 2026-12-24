@@ -462,6 +462,27 @@ struct ControllerHost::Instance {
     bool connected = false;
     bool faulted = false;
     uint64_t call_deadline_ms = 0;
+    bool held_shift = false;
+    std::vector<std::string> held_press_controls;
+
+    void release_held_controls() {
+        if (!host) return;
+        if (held_shift) {
+            held_shift = false;
+            Action a;
+            a.kind = Action::Kind::Shift;
+            a.down = false;
+            host->enqueue_action(std::move(a));
+        }
+        for (const auto& ctl : held_press_controls) {
+            Action a;
+            a.kind = Action::Kind::Press;
+            a.control = ctl;
+            a.down = false;
+            host->enqueue_action(std::move(a));
+        }
+        held_press_controls.clear();
+    }
 
     static int interrupt_handler(JSRuntime*, void* opaque) {
         auto* self = static_cast<Instance*>(opaque);
@@ -469,7 +490,9 @@ struct ControllerHost::Instance {
         if (monotonic_ms() >= self->call_deadline_ms) {
             if (!self->faulted) {
                 self->faulted = true;
+                self->release_held_controls();
                 self->host->emit_log(self->manifest.id, "script execution timed out; disabling controller");
+                self->host->enqueue_notice(self->manifest.id + ": disabled after script timeout");
             }
             return 1;
         }
@@ -506,6 +529,7 @@ struct ControllerHost::Instance {
         } else {
             connected = false;
         }
+        release_held_controls();
         for (auto& v : on_connect) JS_FreeValue(ctx, v);
         for (auto& v : on_disconnect) JS_FreeValue(ctx, v);
         for (auto& v : on_state) JS_FreeValue(ctx, v);
@@ -652,11 +676,20 @@ struct ControllerHost::Instance {
                 get_prop_string(ctx, arg, "control", a.control);
                 get_prop_bool(ctx, arg, "down", a.down);
             }
+            if (!a.control.empty()) {
+                auto it = std::find(self->held_press_controls.begin(), self->held_press_controls.end(), a.control);
+                if (a.down) {
+                    if (it == self->held_press_controls.end()) self->held_press_controls.push_back(a.control);
+                } else if (it != self->held_press_controls.end()) {
+                    self->held_press_controls.erase(it);
+                }
+            }
         } else if (name == "shift") {
             a.kind = Action::Kind::Shift;
             if (JS_IsObject(arg)) {
                 get_prop_bool(ctx, arg, "held", a.down);
             }
+            self->held_shift = a.down;
         } else {
             self->host->emit_log(self->manifest.id, "unknown action: " + name);
             return JS_UNDEFINED;

@@ -8,10 +8,12 @@
 #include "runtime/app.h"
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // MIDI in and out on the MIDI thread (parity phase 9), as MIDI Config says.
@@ -107,6 +109,8 @@ private:
     std::atomic<bool> mtc_leads {false};
     std::atomic<unsigned> mtc_state {0}, mtc_rate {25}, mtc_code {0}, mtc_jumps {0};
     ControllerFilter controller_filter;
+    // Per-port held note tracking so a claimed NoteOff only releases notes started by that port.
+    std::unordered_map<std::string, std::array<std::bitset<128>, track_count>> held_by_port_;
 };
 
 } // namespace melodee

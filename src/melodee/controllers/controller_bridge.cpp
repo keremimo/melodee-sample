@@ -62,9 +62,12 @@ void send_button(Shell& shell, SurfaceButton b, bool down, uint32_t now_ms) {
 }
 
 void mark_controller_knob(UiState& ui, int index, uint32_t now_ms, const char* label = nullptr,
-                          const char* value = nullptr, float fill = 0.0f, bool bipolar = false) {
+                          const char* value = nullptr, float fill = 0.0f, bool bipolar = false,
+                          uint8_t kind = 0, int32_t id = 0) {
     ui.controller_knob = int8_t(std::clamp(index, 0, 7));
     ui.controller_knob_at = now_ms ? now_ms : 1;
+    ui.controller_knob_kind = kind;
+    ui.controller_knob_id = id;
     if (label && *label) {
         std::snprintf(ui.controller_knob_label, sizeof(ui.controller_knob_label), "%s", label);
         std::snprintf(ui.controller_knob_value, sizeof(ui.controller_knob_value), "%s", value ? value : "");
@@ -100,6 +103,7 @@ move_screens::Cell cell_of(const Snapshot& s, const Binding& b) {
 void apply_track_level(Context& c, unsigned track, int level, int knob_index, uint32_t now_ms, bool named_track) {
     track %= track_count;
     const int clamped = std::clamp(level, 0, 127);
+    if (track != c.ui.track) c.end_take();
     const uint8_t prev_track = c.ui.track;
     c.ui.track = uint8_t(track);
     c.touch_gesture(Binding {Binding::Kind::Level});
@@ -210,14 +214,32 @@ void ControllerBridge::publish_snapshot(const Snapshot& s, uint32_t now_ms) {
         now_ms - s.ui.controller_knob_at < 1500) {
         next.touched_knob = int(s.ui.controller_knob);
         next.touched_age_ms = now_ms - s.ui.controller_knob_at;
-        if (s.ui.controller_knob_label[0] && next.touched_knob >= 0 && next.touched_knob < 8) {
+        if (next.touched_knob >= 0 && next.touched_knob < 8) {
             auto& tk = next.knobs[size_t(next.touched_knob)];
-            tk.label = s.ui.controller_knob_label;
-            tk.short_label = make_short_label(tk.label);
-            tk.value = s.ui.controller_knob_value;
-            tk.fill = s.ui.controller_knob_fill;
-            tk.bipolar = s.ui.controller_knob_bipolar;
-            tk.active = true;
+            if (s.ui.controller_knob_kind == uint8_t(Binding::Kind::PluginParam)) {
+                if (const auto* card = plugin_card(s.ui.plugin_panel, s.ui.controller_knob_id)) {
+                    tk.label = card->name;
+                    tk.short_label = make_short_label(tk.label);
+                    tk.value = card->text;
+                    tk.fill = std::clamp(float(card->value) / float(plugin_param_max), 0.0f, 1.0f);
+                    tk.bipolar = false;
+                    tk.active = true;
+                } else if (s.ui.controller_knob_label[0]) {
+                    tk.label = s.ui.controller_knob_label;
+                    tk.short_label = make_short_label(tk.label);
+                    tk.value = s.ui.controller_knob_value;
+                    tk.fill = s.ui.controller_knob_fill;
+                    tk.bipolar = s.ui.controller_knob_bipolar;
+                    tk.active = true;
+                }
+            } else if (s.ui.controller_knob_label[0]) {
+                tk.label = s.ui.controller_knob_label;
+                tk.short_label = make_short_label(tk.label);
+                tk.value = s.ui.controller_knob_value;
+                tk.fill = s.ui.controller_knob_fill;
+                tk.bipolar = s.ui.controller_knob_bipolar;
+                tk.active = true;
+            }
         }
     } else if (const auto t = move_screens::touched(s); t.knob > 0) {
         next.touched_knob = t.knob - 1;
@@ -298,16 +320,17 @@ std::string ControllerBridge::status() const {
     return "melodee_controllers=" + std::to_string(active_count_.load(std::memory_order_relaxed));
 }
 
-void ControllerBridge::capture_controller_knob(Shell& shell, int index, uint32_t now_ms) {
+void ControllerBridge::capture_controller_knob(Shell& shell, int index, uint32_t now_ms, uint8_t kind, int32_t id) {
     if (!scratch_snap_) scratch_snap_ = std::make_unique<Snapshot>();
     shell.snapshot(*scratch_snap_, now_ms);
     const auto cells = controller_knob_cells(*scratch_snap_);
     const auto& cell = cells[size_t(std::clamp(index, 0, 7))];
     shell.console(now_ms, [&](Context& c) {
         if (cell.bound) {
-            mark_controller_knob(c.ui, index, now_ms, cell.label.c_str(), cell.value.c_str(), cell.fill, cell.bipolar);
+            mark_controller_knob(c.ui, index, now_ms, cell.label.c_str(), cell.value.c_str(), cell.fill, cell.bipolar,
+                                 kind, id);
         } else {
-            mark_controller_knob(c.ui, index, now_ms);
+            mark_controller_knob(c.ui, index, now_ms, nullptr, nullptr, 0.0f, false, kind, id);
         }
     });
 }
@@ -334,6 +357,8 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
         if (index < 6) {
             bool handled_plugin = false;
             bool edited_plugin = false;
+            uint8_t edited_kind = 0;
+            int32_t edited_id = 0;
             shell.console(now_ms, [&](Context& c) {
                 auto& ui = c.ui;
                 const auto win = plugin_window_knobs(c.project, ui, c.pattern());
@@ -351,9 +376,11 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                     if (card && card->steps >= 2) c.apply(b, plugin_param_step(*card, b.value, a.delta));
                     else c.apply(b, std::clamp(b.value + a.delta * 8, b.min, b.max));
                 }
+                edited_kind = uint8_t(b.kind);
+                edited_id = b.id;
                 edited_plugin = true;
             });
-            if (edited_plugin) capture_controller_knob(shell, index, now_ms);
+            if (edited_plugin) capture_controller_knob(shell, index, now_ms, edited_kind, edited_id);
             if (handled_plugin) return;
         }
         if (index < 3) {
@@ -399,6 +426,8 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
             return;
         }
         bool needs_capture = false;
+        uint8_t captured_kind = 0;
+        int32_t captured_id = 0;
         shell.console(now_ms, [&](Context& c) {
             auto& ui = c.ui;
             if (overlay_locked(ui)) return;
@@ -419,6 +448,8 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                     if (ui.shift) ui.shift_used = true;
                     ui.turning = -1;
                     c.apply(b, b.at(pos));
+                    captured_kind = uint8_t(b.kind);
+                    captured_id = b.id;
                     needs_capture = true;
                     return;
                 }
@@ -459,7 +490,7 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                 apply_track_level(c, ui.track % track_count, pos, 7, now_ms, false);
             }
         });
-        if (needs_capture) capture_controller_knob(shell, index, now_ms);
+        if (needs_capture) capture_controller_knob(shell, index, now_ms, captured_kind, captured_id);
         return;
     }
     case Action::Kind::Wheel: {

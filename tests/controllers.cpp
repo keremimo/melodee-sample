@@ -491,7 +491,8 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         check(logs.size() == 1 && logs[0].find("timed out") != std::string::npos, "eval timeout logged once");
     }
 
-    // 2. Callback-time infinite loop faults driver and skips subsequent calls + onDisconnect
+    // 2. Callback-time infinite loop faults driver, releases held controls, emits notice,
+    //    keeps consume_ports claimed, and skips subsequent calls + onDisconnect
     {
         const auto dir = tmp_root / "safety_cb_hang";
         const auto drv = dir / "hang-cb";
@@ -505,7 +506,12 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         })");
         write_text(drv / "driver.js", R"(
             host.onMidi("ctrl", function(bytes) {
-                if (bytes[0] === 0xB0) { while (true) {} }
+                if (bytes[0] === 0xB0 && bytes[1] === 0x01) {
+                    host.action("shift", { held: true });
+                    host.action("press", { control: "minus", down: true });
+                    return;
+                }
+                if (bytes[0] === 0xB0 && bytes[1] === 0x02) { while (true) {} }
                 host.notice("AFTER_HANG");
             });
             host.onDisconnect(function() {
@@ -522,9 +528,31 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         host.update_ports(ports, 100);
         check(host.active_count() == 1, "callback-hang driver attached");
 
-        host.on_midi("hw:9,1,0", make_packet({0xB0, 0x01, 0x01}));
+        // Hold shift and minus before triggering timeout
+        host.on_midi("hw:9,1,0", make_packet({0xB0, 0x01, 0x7F}));
+        host.tick(105);
+        auto held_actions = drain_actions(host);
+        check(held_actions.size() == 2 && held_actions[0].kind == Action::Kind::Shift && held_actions[0].down &&
+                  held_actions[1].kind == Action::Kind::Press && held_actions[1].control == "minus" && held_actions[1].down,
+              "driver held shift and minus prior to fault");
+
+        // Trigger timeout in onMidi
+        host.on_midi("hw:9,1,0", make_packet({0xB0, 0x02, 0x01}));
         host.tick(110);
         check(logs.size() == 1 && logs[0].find("timed out") != std::string::npos, "callback timeout logged once");
+        check(host.claims_input("hw:9,1,0"), "faulted driver keeps consume_ports claimed");
+
+        auto fault_notices = drain_notices(host);
+        check(fault_notices.size() == 1 && fault_notices[0] == "hang-cb: disabled after script timeout",
+              "timeout emits disabled notice");
+
+        auto released = drain_actions(host);
+        bool shift_up = false, minus_up = false;
+        for (const auto& a : released) {
+            if (a.kind == Action::Kind::Shift && !a.down) shift_up = true;
+            if (a.kind == Action::Kind::Press && a.control == "minus" && !a.down) minus_up = true;
+        }
+        check(shift_up && minus_up, "timeout natively releases held shift and minus");
 
         // Subsequent MIDI must be skipped cleanly
         host.on_midi("hw:9,1,0", make_packet({0x90, 0x3C, 0x7F}));
@@ -534,7 +562,42 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         // Shutdown / disconnect must skip onDisconnect (which would otherwise hang)
         host.update_ports({}, 130);
         check(drain_notices(host).empty(), "faulted driver skips onDisconnect on teardown");
+        check(drain_actions(host).empty(), "already-released controls are not double-released on teardown");
         check(logs.size() == 1, "faulted driver did not spam extra logs on teardown");
+    }
+
+    // 2b. Normal disconnect natively releases any held shift/press controls
+    {
+        const auto dir = tmp_root / "safety_disconnect_release";
+        const auto drv = dir / "disc-rel";
+        write_text(drv / "controller.json", R"({
+            "api_version": 1,
+            "id": "disc-rel",
+            "name": "Disconnect Release",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["DiscRel"] } }
+        })");
+        write_text(drv / "driver.js", R"(
+            host.onConnect(function() {
+                host.action("shift", { held: true });
+                host.action("press", { control: "plus", down: true });
+            });
+        )");
+
+        ControllerHost host;
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {{"hw:9,3,0", "DiscRel", "DiscRel MIDI", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        (void)drain_actions(host);
+
+        host.update_ports({}, 200);
+        auto released = drain_actions(host);
+        bool shift_up = false, plus_up = false;
+        for (const auto& a : released) {
+            if (a.kind == Action::Kind::Shift && !a.down) shift_up = true;
+            if (a.kind == Action::Kind::Press && a.control == "plus" && !a.down) plus_up = true;
+        }
+        check(shift_up && plus_up, "disconnect natively releases held shift and plus");
     }
 
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect

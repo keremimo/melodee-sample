@@ -65,7 +65,7 @@ public:
 
 private:
     void apply_action(Shell& shell, const Action& action, uint32_t now_ms);
-    void capture_controller_knob(Shell& shell, int index, uint32_t now_ms);
+    void capture_controller_knob(Shell& shell, int index, uint32_t now_ms, uint8_t kind = 0, int32_t id = 0);
 
     ControllerHost host_;
     std::string last_controllers_dir_;

@@ -154,9 +154,13 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
             juce::MidiMessage m(packet.bytes.data(), int(packet.size));
             if (m.isNoteOff(true)) {
                 const int key = m.getNoteNumber();
-                if (key >= 0 && key < 128) {
+                auto it = held_by_port_.find(port.address);
+                if (it != held_by_port_.end() && key >= 0 && key < 128) {
                     for (unsigned t = 0; t < track_count; ++t) {
-                        if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+                        if (it->second[t].test(size_t(key))) {
+                            it->second[t].reset(size_t(key));
+                            if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+                        }
                     }
                 }
             }
@@ -289,7 +293,10 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     if (m.isNoteOff(true)) { // a note off (or on at velocity 0) ends the note wherever it is held, even after a track change
         for (unsigned t = 0; t < track_count; ++t) {
             int key = m.getNoteNumber();
-            if (key >= 0 && key < 128 && c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+            if (key >= 0 && key < 128) {
+                for (auto& [addr, tracks_held] : held_by_port_) tracks_held[t].reset(size_t(key));
+                if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+            }
         }
         return;
     }
@@ -298,7 +305,10 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
         for (unsigned t = 0; t < track_count; ++t) {
             if (!((tracks >> t) & 1)) continue;
             int key = note_key(c.project.tracks[t], m.getNoteNumber(), c.midi_every_key(c.project.tracks[t]));
-            if (key >= 0) c.midi_key(t, key, m.getVelocity(), true);
+            if (key >= 0) {
+                c.midi_key(t, key, m.getVelocity(), true);
+                if (key < 128 && c.midi_held[t].test(size_t(key))) held_by_port_[port.address][t].set(size_t(key));
+            }
         }
         return;
     }
@@ -348,6 +358,7 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
                 c.send({Type::Wheel, uint8_t(t), 0, 0, int16_t(value * 1000 / 127)});
                 if (t == c.ui.track % track_count) c.record_motion(int(motion_wheel), value);
             } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
+                for (auto& [addr, tracks_held] : held_by_port_) tracks_held[t].reset();
                 for (int k = 0; k < 128; ++k) if (c.midi_held[t].test(size_t(k))) c.midi_key(t, k, 0, false);
             } else if (tr.engine == EngineKind::Plugin || tr.sampled()) { // the sustain pedal and the rest, as they came
                 c.send({Type::Control, uint8_t(t), 0, uint16_t(number), int16_t(value)}); // (a MIDI track's went out above)
@@ -498,6 +509,7 @@ void MidiIo::follow_mtc(Context& c, const MtcReader::Event& e) {
 }
 
 void MidiIo::lost(Context& c) {
+    held_by_port_.clear();
     c.midi_release_all();
     if (ext_running.exchange(false)) c.send({Type::ExtSync, 0, 0, 4});
     follower.reset(); steady.reset();
@@ -564,6 +576,7 @@ bool MidiIo::send_all(Context& c, MidiOutput& out, const MidiPacket& packet, Mid
 }
 
 void MidiIo::panic(Context& c, MidiOutput& out) {
+    held_by_port_.clear();
     // Notes waiting for their frame would start again after it: they go; their offs, the clocks and the rest stay.
     pending.keep_if([](const MidiOutEvent& e) { return e.kind != MidiOutEvent::Kind::NoteOn; });
     for (const auto& port : out.ports()) {
