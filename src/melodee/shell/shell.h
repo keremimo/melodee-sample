@@ -85,6 +85,10 @@ public:
     Binding console_knob(unsigned n, bool& on);
     bool console_knob_turn(unsigned n, int steps, bool fine, uint32_t now_ms);
     // MIDI thread (parity phase 9, shell/midi_io.cpp): MIDI in from an external port, its loss, and the timed output.
+    void set_controller_filter(MidiIo::ControllerFilter fn) {
+        std::lock_guard<std::mutex> guard(lock);
+        midi_io.set_controller_filter(std::move(fn));
+    }
     void midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now_ms);
     void midi_lost();
     void midi_output(MidiOutput& out, MidiIo::Clock::time_point now, uint32_t now_ms);
@@ -294,6 +298,8 @@ private:
     MidiIo midi_io;
     unsigned store_seen = ~0u, settings_seen = ~0u, sounds_seen = ~0u;
     bool settings_loaded = false;
+    bool usb_host_boot_applied = false;
+    void apply_usb_host_boot();
     bool open_seq_ = false; // the project just loaded was saved in SEQ (issue 201)
     int leave_after_save = -1; // the save (its number, Context::save_state(); 0 none) to wait for before leaving; -1 not leaving
     bool off_after_save = false; // and then turn the MPC off instead of starting the stock app

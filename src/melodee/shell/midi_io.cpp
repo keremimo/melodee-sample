@@ -149,6 +149,7 @@ void Context::reset_settings() {
 void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& packet) {
     const auto& config = c.ui.settings.midi;
     if (!packet.size || port.surface) return;
+    if (controller_filter && controller_filter(port, packet)) return;
     // MIDI Config's port leads the selected track, the clocks, Thru and program changes; a track with a channel of its
     // own listens on its own input (Track::midi_in); Remote listens everywhere.
     const bool config_port = port_is(config.port, port.driver, port.surface);

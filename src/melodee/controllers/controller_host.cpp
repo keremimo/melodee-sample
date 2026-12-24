@@ -1,0 +1,1079 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#include "melodee/controllers/controller_host.h"
+#include <quickjs.h>
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <utility>
+
+namespace melodee::controllers {
+namespace {
+
+uint64_t monotonic_ms() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+std::string to_lower_ascii(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool read_file_text(const std::filesystem::path& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool safe_relative_entry(const std::string& entry) {
+    if (entry.empty() || entry[0] == '/') return false;
+    std::filesystem::path p(entry);
+    for (const auto& part : p) {
+        if (part == "..") return false;
+    }
+    return true;
+}
+
+std::string js_to_string(JSContext* ctx, JSValueConst val) {
+    const char* cstr = JS_ToCString(ctx, val);
+    if (!cstr) return {};
+    std::string out(cstr);
+    JS_FreeCString(ctx, cstr);
+    return out;
+}
+
+std::string js_exception_string(JSContext* ctx) {
+    JSValue ex = JS_GetException(ctx);
+    std::string msg = js_to_string(ctx, ex);
+    JSValue stack = JS_GetPropertyStr(ctx, ex, "stack");
+    if (!JS_IsUndefined(stack) && !JS_IsNull(stack)) {
+        std::string st = js_to_string(ctx, stack);
+        if (!st.empty()) msg += "\n" + st;
+    }
+    JS_FreeValue(ctx, stack);
+    JS_FreeValue(ctx, ex);
+    return msg;
+}
+
+bool get_prop_string(JSContext* ctx, JSValueConst obj, const char* key, std::string& out) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, key);
+    if (JS_IsException(v)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return false;
+    }
+    bool ok = JS_IsString(v);
+    if (ok) out = js_to_string(ctx, v);
+    JS_FreeValue(ctx, v);
+    return ok;
+}
+
+bool get_prop_int(JSContext* ctx, JSValueConst obj, const char* key, int& out) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, key);
+    if (JS_IsException(v)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return false;
+    }
+    bool ok = false;
+    if (JS_IsNumber(v)) {
+        int32_t n = 0;
+        if (JS_ToInt32(ctx, &n, v) == 0) {
+            out = int(n);
+            ok = true;
+        }
+    }
+    JS_FreeValue(ctx, v);
+    return ok;
+}
+
+bool get_prop_bool(JSContext* ctx, JSValueConst obj, const char* key, bool& out) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, key);
+    if (JS_IsException(v)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return false;
+    }
+    bool ok = !JS_IsUndefined(v) && !JS_IsNull(v);
+    if (ok) {
+        int b = JS_ToBool(ctx, v);
+        if (b >= 0) out = (b != 0);
+        else ok = false;
+    }
+    JS_FreeValue(ctx, v);
+    return ok;
+}
+
+bool parse_manifest_json(const std::filesystem::path& dir, const std::string& json_text, ControllerManifest& out) {
+    JSRuntime* rt = JS_NewRuntime();
+    if (!rt) return false;
+    JS_SetMemoryLimit(rt, 2 * 1024 * 1024);
+    JSContext* ctx = JS_NewContext(rt);
+    if (!ctx) {
+        JS_FreeRuntime(rt);
+        return false;
+    }
+
+    bool ok = false;
+    const std::string filename = (dir / "controller.json").string();
+    JSValue root = JS_ParseJSON(ctx, json_text.c_str(), json_text.size(), filename.c_str());
+    if (!JS_IsException(root) && JS_IsObject(root)) {
+        ControllerManifest m;
+        m.dir = dir.string();
+        int api = 0;
+        if (get_prop_int(ctx, root, "api_version", api) && api == 1 &&
+            get_prop_string(ctx, root, "id", m.id) && !m.id.empty()) {
+            m.api_version = api;
+            if (!get_prop_string(ctx, root, "name", m.name) || m.name.empty()) m.name = m.id;
+            std::string entry;
+            if (get_prop_string(ctx, root, "entry", entry) && !entry.empty()) m.entry = entry;
+            else m.entry = "driver.js";
+
+            if (safe_relative_entry(m.entry)) {
+                m.entry_path = (dir / m.entry).string();
+
+                // ports: { "<role>": { "match": [...], "fallback_index": N }, ... }
+                JSValue ports = JS_GetPropertyStr(ctx, root, "ports");
+                if (JS_IsObject(ports) && !JS_IsNull(ports)) {
+                    JSPropertyEnum* props = nullptr;
+                    uint32_t prop_count = 0;
+                    if (JS_GetOwnPropertyNames(ctx, &props, &prop_count, ports, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+                        for (uint32_t i = 0; i < prop_count; ++i) {
+                            const char* role_cstr = JS_AtomToCString(ctx, props[i].atom);
+                            if (!role_cstr) continue;
+                            std::string role(role_cstr);
+                            JS_FreeCString(ctx, role_cstr);
+
+                            JSValue spec = JS_GetProperty(ctx, ports, props[i].atom);
+                            if (JS_IsObject(spec) && !JS_IsNull(spec)) {
+                                PortRule rule;
+                                JSValue match = JS_GetPropertyStr(ctx, spec, "match");
+                                if (JS_IsArray(ctx, match)) {
+                                    JSValue len_v = JS_GetPropertyStr(ctx, match, "length");
+                                    uint32_t len = 0;
+                                    JS_ToUint32(ctx, &len, len_v);
+                                    JS_FreeValue(ctx, len_v);
+                                    for (uint32_t k = 0; k < len; ++k) {
+                                        JSValue item = JS_GetPropertyUint32(ctx, match, k);
+                                        if (JS_IsString(item)) {
+                                            std::string sub = js_to_string(ctx, item);
+                                            if (!sub.empty()) rule.match.push_back(std::move(sub));
+                                        }
+                                        JS_FreeValue(ctx, item);
+                                    }
+                                }
+                                JS_FreeValue(ctx, match);
+                                int fb = -1;
+                                if (get_prop_int(ctx, spec, "fallback_index", fb)) rule.fallback_index = fb;
+                                m.ports.emplace(std::move(role), std::move(rule));
+                            }
+                            JS_FreeValue(ctx, spec);
+                        }
+                        for (uint32_t i = 0; i < prop_count; ++i) JS_FreeAtom(ctx, props[i].atom);
+                        js_free(ctx, props);
+                    }
+                }
+                JS_FreeValue(ctx, ports);
+
+                // consume_ports: [ "daw", "plugin", ... ]
+                JSValue consume = JS_GetPropertyStr(ctx, root, "consume_ports");
+                if (JS_IsArray(ctx, consume)) {
+                    JSValue len_v = JS_GetPropertyStr(ctx, consume, "length");
+                    uint32_t len = 0;
+                    JS_ToUint32(ctx, &len, len_v);
+                    JS_FreeValue(ctx, len_v);
+                    for (uint32_t k = 0; k < len; ++k) {
+                        JSValue item = JS_GetPropertyUint32(ctx, consume, k);
+                        if (JS_IsString(item)) m.consume_ports.push_back(js_to_string(ctx, item));
+                        JS_FreeValue(ctx, item);
+                    }
+                }
+                JS_FreeValue(ctx, consume);
+
+                // config: arbitrary JSON object -> serialized back for instance's JSContext
+                JSValue cfg = JS_GetPropertyStr(ctx, root, "config");
+                if (JS_IsObject(cfg) && !JS_IsNull(cfg)) {
+                    JSValue str = JS_JSONStringify(ctx, cfg, JS_UNDEFINED, JS_UNDEFINED);
+                    if (!JS_IsException(str) && JS_IsString(str)) {
+                        m.config_json = js_to_string(ctx, str);
+                    } else if (JS_IsException(str)) {
+                        JS_FreeValue(ctx, JS_GetException(ctx));
+                    }
+                    JS_FreeValue(ctx, str);
+                }
+                JS_FreeValue(ctx, cfg);
+
+                out = std::move(m);
+                ok = true;
+            }
+        }
+    } else if (JS_IsException(root)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+
+    JS_FreeValue(ctx, root);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return ok;
+}
+
+bool port_matches_all(const PortInfo& p, const std::vector<std::string>& needles) {
+    if (needles.empty()) return false;
+    bool in_name = true;
+    for (const auto& sub : needles) {
+        if (!contains_icase(p.name, sub)) { in_name = false; break; }
+    }
+    if (in_name) return true;
+    if (p.card.empty()) return false;
+    const std::string combined = p.card + " " + p.name;
+    for (const auto& sub : needles) {
+        if (!contains_icase(combined, sub)) return false;
+    }
+    return true;
+}
+
+bool port_matches_device(const PortInfo& p, const std::string& first_needle) {
+    if (first_needle.empty()) return false;
+    if (contains_icase(p.name, first_needle)) return true;
+    if (!p.card.empty() && contains_icase(p.card, first_needle)) return true;
+    return false;
+}
+
+std::string match_direction(const PortRule& rule, const std::vector<PortInfo>& open_ports, bool want_input) {
+    auto dir_ok = [want_input](const PortInfo& p) {
+        return !p.surface && (want_input ? p.input : p.output);
+    };
+    for (const auto& p : open_ports) {
+        if (dir_ok(p) && port_matches_all(p, rule.match)) return p.address;
+    }
+    if (rule.fallback_index >= 0 && !rule.match.empty()) {
+        std::vector<std::string> candidates;
+        for (const auto& p : open_ports) {
+            if (dir_ok(p) && port_matches_device(p, rule.match[0])) candidates.push_back(p.address);
+        }
+        if (size_t(rule.fallback_index) < candidates.size()) return candidates[size_t(rule.fallback_index)];
+    }
+    return {};
+}
+
+bool extract_midi_bytes(JSContext* ctx, JSValueConst val, MidiPacket& out) {
+    out.size = 0;
+    size_t byte_offset = 0, byte_len = 0, bytes_per_element = 0;
+    JSValue abuf = JS_GetTypedArrayBuffer(ctx, val, &byte_offset, &byte_len, &bytes_per_element);
+    if (!JS_IsException(abuf)) {
+        size_t total = 0;
+        const uint8_t* ptr = JS_GetArrayBuffer(ctx, &total, abuf);
+        bool ok = ptr != nullptr && byte_len > 0 && byte_len <= out.bytes.size() &&
+                  byte_offset <= total && byte_len <= total - byte_offset;
+        if (ok) {
+            std::memcpy(out.bytes.data(), ptr + byte_offset, byte_len);
+            out.size = unsigned(byte_len);
+        }
+        JS_FreeValue(ctx, abuf);
+        return ok;
+    }
+    JS_FreeValue(ctx, JS_GetException(ctx));
+
+    if (!JS_IsArray(ctx, val)) return false;
+    JSValue len_v = JS_GetPropertyStr(ctx, val, "length");
+    uint32_t len = 0;
+    if (JS_ToUint32(ctx, &len, len_v) != 0) {
+        JS_FreeValue(ctx, len_v);
+        return false;
+    }
+    JS_FreeValue(ctx, len_v);
+    if (len == 0 || len > out.bytes.size()) return false;
+    for (uint32_t i = 0; i < len; ++i) {
+        JSValue item = JS_GetPropertyUint32(ctx, val, i);
+        int32_t b = 0;
+        if (JS_ToInt32(ctx, &b, item) != 0) {
+            JS_FreeValue(ctx, item);
+            return false;
+        }
+        JS_FreeValue(ctx, item);
+        out.bytes[i] = uint8_t(b & 0xff);
+    }
+    out.size = unsigned(len);
+    return true;
+}
+
+JSValue build_state_object(JSContext* ctx, const HostState& s) {
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "trackIndex", JS_NewInt32(ctx, s.track_index));
+    JS_SetPropertyStr(ctx, obj, "trackName", JS_NewString(ctx, s.track_name.c_str()));
+    JS_SetPropertyStr(ctx, obj, "trackColor", JS_NewUint32(ctx, s.track_color));
+    JS_SetPropertyStr(ctx, obj, "pageName", JS_NewString(ctx, s.page_name.c_str()));
+    JS_SetPropertyStr(ctx, obj, "stageName", JS_NewString(ctx, s.stage_name.c_str()));
+    JS_SetPropertyStr(ctx, obj, "bpm", JS_NewFloat64(ctx, s.bpm));
+    JS_SetPropertyStr(ctx, obj, "playing", JS_NewBool(ctx, s.playing ? 1 : 0));
+    JS_SetPropertyStr(ctx, obj, "recording", JS_NewBool(ctx, s.recording ? 1 : 0));
+    JS_SetPropertyStr(ctx, obj, "shift", JS_NewBool(ctx, s.shift ? 1 : 0));
+    JS_SetPropertyStr(ctx, obj, "padBank", JS_NewInt32(ctx, s.pad_bank));
+    JS_SetPropertyStr(ctx, obj, "knobMode", JS_NewString(ctx, s.knob_mode.c_str()));
+    JS_SetPropertyStr(ctx, obj, "touchedKnob", JS_NewInt32(ctx, s.touched_knob));
+    JS_SetPropertyStr(ctx, obj, "touchedAgeMs", JS_NewUint32(ctx, s.touched_age_ms));
+
+    JSValue knobs = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < s.knobs.size(); ++i) {
+        const auto& k = s.knobs[i];
+        JSValue ko = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, ko, "index", JS_NewInt32(ctx, k.index));
+        JS_SetPropertyStr(ctx, ko, "label", JS_NewString(ctx, k.label.c_str()));
+        JS_SetPropertyStr(ctx, ko, "shortLabel", JS_NewString(ctx, k.short_label.c_str()));
+        JS_SetPropertyStr(ctx, ko, "value", JS_NewString(ctx, k.value.c_str()));
+        JS_SetPropertyStr(ctx, ko, "fill", JS_NewFloat64(ctx, double(k.fill)));
+        JS_SetPropertyStr(ctx, ko, "bipolar", JS_NewBool(ctx, k.bipolar ? 1 : 0));
+        JS_SetPropertyStr(ctx, ko, "active", JS_NewBool(ctx, k.active ? 1 : 0));
+        JS_SetPropertyUint32(ctx, knobs, i, ko);
+    }
+    JS_SetPropertyStr(ctx, obj, "knobs", knobs);
+
+    JSValue pads = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < s.pads.size(); ++i) {
+        const auto& p = s.pads[i];
+        JSValue po = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, po, "index", JS_NewInt32(ctx, p.index));
+        JS_SetPropertyStr(ctx, po, "active", JS_NewBool(ctx, p.active ? 1 : 0));
+        JS_SetPropertyStr(ctx, po, "populated", JS_NewBool(ctx, p.populated ? 1 : 0));
+        JS_SetPropertyStr(ctx, po, "muted", JS_NewBool(ctx, p.muted ? 1 : 0));
+        JS_SetPropertyStr(ctx, po, "color", JS_NewUint32(ctx, p.color));
+        JS_SetPropertyUint32(ctx, pads, i, po);
+    }
+    JS_SetPropertyStr(ctx, obj, "pads", pads);
+
+    return obj;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- helpers
+
+bool contains_icase(const std::string& haystack, const std::string& needle) {
+    if (needle.empty()) return true;
+    const std::string h = to_lower_ascii(haystack);
+    const std::string n = to_lower_ascii(needle);
+    return h.find(n) != std::string::npos;
+}
+
+std::unordered_map<std::string, MatchedPort> match_ports(
+    const ControllerManifest& manifest, const std::vector<PortInfo>& open_ports) {
+    std::unordered_map<std::string, MatchedPort> out;
+    for (const auto& [role, rule] : manifest.ports) {
+        MatchedPort mp;
+        mp.input_address = match_direction(rule, open_ports, true);
+        mp.output_address = match_direction(rule, open_ports, false);
+        out.emplace(role, std::move(mp));
+    }
+    return out;
+}
+
+std::vector<ControllerManifest> discover_controllers(const std::string& controllers_dir) {
+    std::vector<ControllerManifest> out;
+    if (controllers_dir.empty()) return out;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(controllers_dir, ec)) return out;
+
+    std::vector<std::filesystem::path> dirs;
+    for (const auto& entry : std::filesystem::directory_iterator(controllers_dir, ec)) {
+        if (entry.is_directory(ec)) dirs.push_back(entry.path());
+    }
+    std::sort(dirs.begin(), dirs.end());
+
+    for (const auto& dir : dirs) {
+        const auto manifest_path = dir / "controller.json";
+        if (!std::filesystem::is_regular_file(manifest_path, ec)) continue;
+        std::string text;
+        if (!read_file_text(manifest_path, text)) continue;
+        ControllerManifest m;
+        if (parse_manifest_json(dir, text, m) && std::filesystem::is_regular_file(m.entry_path, ec)) {
+            out.push_back(std::move(m));
+        }
+    }
+    return out;
+}
+
+bool state_differs(const HostState& a, const HostState& b) {
+    if (a.track_index != b.track_index || a.track_name != b.track_name || a.track_color != b.track_color ||
+        a.page_name != b.page_name || a.stage_name != b.stage_name ||
+        std::lround(a.bpm * 10.0) != std::lround(b.bpm * 10.0) ||
+        a.playing != b.playing || a.recording != b.recording || a.shift != b.shift ||
+        a.pad_bank != b.pad_bank || a.knob_mode != b.knob_mode || a.touched_knob != b.touched_knob) {
+        return true;
+    }
+    for (size_t i = 0; i < a.knobs.size(); ++i) {
+        const auto& ka = a.knobs[i];
+        const auto& kb = b.knobs[i];
+        if (ka.index != kb.index || ka.label != kb.label || ka.short_label != kb.short_label ||
+            ka.value != kb.value || ka.bipolar != kb.bipolar || ka.active != kb.active ||
+            std::lround(ka.fill * 1000.0f) != std::lround(kb.fill * 1000.0f)) {
+            return true;
+        }
+    }
+    for (size_t i = 0; i < a.pads.size(); ++i) {
+        const auto& pa = a.pads[i];
+        const auto& pb = b.pads[i];
+        if (pa.index != pb.index || pa.active != pb.active || pa.populated != pb.populated ||
+            pa.muted != pb.muted || pa.color != pb.color) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- Instance
+
+struct ControllerHost::Instance {
+    struct MidiListener {
+        std::string role;
+        JSValue fn = JS_UNDEFINED;
+    };
+    struct Timer {
+        int id = 0;
+        uint64_t period_ms = 100;
+        uint64_t next_ms = 0;
+        JSValue fn = JS_UNDEFINED;
+    };
+
+    ControllerHost* host = nullptr;
+    ControllerManifest manifest;
+    std::unordered_map<std::string, MatchedPort> matched;
+    std::unordered_map<std::string, std::string> input_to_role;
+    JSRuntime* rt = nullptr;
+    JSContext* ctx = nullptr;
+
+    std::vector<JSValue> on_connect;
+    std::vector<JSValue> on_disconnect;
+    std::vector<JSValue> on_state;
+    std::vector<MidiListener> on_midi;
+    std::vector<Timer> timers;
+    int next_timer_id = 1;
+
+    bool state_sent = false;
+    HostState last_state;
+    bool connected = false;
+
+    ~Instance() { teardown(); }
+
+    void teardown() {
+        if (!ctx) return;
+        if (connected) {
+            connected = false;
+            for (auto& fn : on_disconnect) call_fn(fn, 0, nullptr, "onDisconnect");
+            pump_jobs();
+        }
+        for (auto& v : on_connect) JS_FreeValue(ctx, v);
+        for (auto& v : on_disconnect) JS_FreeValue(ctx, v);
+        for (auto& v : on_state) JS_FreeValue(ctx, v);
+        for (auto& l : on_midi) JS_FreeValue(ctx, l.fn);
+        for (auto& t : timers) JS_FreeValue(ctx, t.fn);
+        on_connect.clear();
+        on_disconnect.clear();
+        on_state.clear();
+        on_midi.clear();
+        timers.clear();
+        JS_FreeContext(ctx);
+        ctx = nullptr;
+        if (rt) {
+            JS_FreeRuntime(rt);
+            rt = nullptr;
+        }
+    }
+
+    void pump_jobs() {
+        if (!rt) return;
+        JSContext* job_ctx = nullptr;
+        for (int n = 0; n < 64; ++n) {
+            int res = JS_ExecutePendingJob(rt, &job_ctx);
+            if (res == 0) break;
+            if (res < 0 && job_ctx) {
+                host->emit_log(manifest.id, "job exception: " + js_exception_string(job_ctx));
+                break;
+            }
+        }
+    }
+
+    void call_fn(JSValueConst fn, int argc, JSValueConst* argv, const char* where) {
+        if (!ctx || !JS_IsFunction(ctx, fn)) return;
+        JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, argc, argv);
+        if (JS_IsException(r)) {
+            host->emit_log(manifest.id, std::string(where) + " exception: " + js_exception_string(ctx));
+        }
+        JS_FreeValue(ctx, r);
+    }
+
+    static Instance* self_of(JSContext* ctx) {
+        return static_cast<Instance*>(JS_GetContextOpaque(ctx));
+    }
+
+    static JSValue js_on_connect(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) self->on_connect.push_back(JS_DupValue(ctx, argv[0]));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_on_disconnect(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) self->on_disconnect.push_back(JS_DupValue(ctx, argv[0]));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_on_state(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) self->on_state.push_back(JS_DupValue(ctx, argv[0]));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_on_midi(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc >= 2 && JS_IsString(argv[0]) && JS_IsFunction(ctx, argv[1])) {
+            self->on_midi.push_back({js_to_string(ctx, argv[0]), JS_DupValue(ctx, argv[1])});
+        }
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_send_midi(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc < 2 || !JS_IsString(argv[0])) return JS_FALSE;
+        const std::string role = js_to_string(ctx, argv[0]);
+        auto it = self->matched.find(role);
+        if (it == self->matched.end() || it->second.output_address.empty()) return JS_FALSE;
+
+        OutboundMidi out;
+        out.address = it->second.output_address;
+        if (!extract_midi_bytes(ctx, argv[1], out.packet)) {
+            self->host->emit_log(self->manifest.id, "sendMidi(" + role + "): invalid or >256-byte payload");
+            return JS_FALSE;
+        }
+        self->host->enqueue_outbound(std::move(out));
+        return JS_TRUE;
+    }
+
+    static JSValue js_action(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc < 1 || !JS_IsString(argv[0])) return JS_UNDEFINED;
+        const std::string name = js_to_string(ctx, argv[0]);
+        JSValueConst arg = argc >= 2 ? argv[1] : JS_UNDEFINED;
+        Action a;
+        if (name == "knob_turn") {
+            a.kind = Action::Kind::KnobTurn;
+            a.layer = "page";
+            if (JS_IsObject(arg)) {
+                get_prop_int(ctx, arg, "index", a.index);
+                get_prop_int(ctx, arg, "delta", a.delta);
+                get_prop_bool(ctx, arg, "fine", a.fine);
+                get_prop_string(ctx, arg, "layer", a.layer);
+            }
+        } else if (name == "knob_set") {
+            a.kind = Action::Kind::KnobSet;
+            a.layer = "page";
+            if (JS_IsObject(arg)) {
+                get_prop_int(ctx, arg, "index", a.index);
+                get_prop_int(ctx, arg, "value", a.value);
+                get_prop_bool(ctx, arg, "fine", a.fine);
+                get_prop_string(ctx, arg, "layer", a.layer);
+            }
+        } else if (name == "wheel") {
+            a.kind = Action::Kind::Wheel;
+            if (JS_IsObject(arg)) {
+                get_prop_int(ctx, arg, "delta", a.delta);
+                get_prop_bool(ctx, arg, "shift", a.shift);
+            }
+        } else if (name == "press") {
+            a.kind = Action::Kind::Press;
+            a.down = true;
+            if (JS_IsObject(arg)) {
+                get_prop_string(ctx, arg, "control", a.control);
+                get_prop_bool(ctx, arg, "down", a.down);
+            }
+        } else if (name == "shift") {
+            a.kind = Action::Kind::Shift;
+            if (JS_IsObject(arg)) {
+                get_prop_bool(ctx, arg, "held", a.down);
+            }
+        } else {
+            self->host->emit_log(self->manifest.id, "unknown action: " + name);
+            return JS_UNDEFINED;
+        }
+        self->host->enqueue_action(std::move(a));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_set_interval(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc < 2 || !JS_IsFunction(ctx, argv[1])) return JS_NewInt32(ctx, 0);
+        int64_t ms = 100;
+        if (JS_ToInt64(ctx, &ms, argv[0]) != 0) ms = 100;
+        uint64_t period = uint64_t(std::max<int64_t>(1, ms));
+        const int id = self->next_timer_id++;
+        const uint64_t now = self->host->current_now_ms_;
+        self->timers.push_back({id, period, now + period, JS_DupValue(ctx, argv[1])});
+        return JS_NewInt32(ctx, id);
+    }
+
+    static JSValue js_clear_interval(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc < 1) return JS_UNDEFINED;
+        int32_t id = 0;
+        if (JS_ToInt32(ctx, &id, argv[0]) != 0) return JS_UNDEFINED;
+        for (auto it = self->timers.begin(); it != self->timers.end(); ++it) {
+            if (it->id == int(id)) {
+                JS_FreeValue(ctx, it->fn);
+                self->timers.erase(it);
+                break;
+            }
+        }
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_notice(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        if (argc < 1) return JS_UNDEFINED;
+        std::string text = js_to_string(ctx, argv[0]);
+        if (!text.empty()) self->host->enqueue_notice(std::move(text));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue js_now_ms(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+        auto* self = self_of(ctx);
+        uint64_t now = self->host->current_now_ms_;
+        if (now == 0) now = monotonic_ms();
+        return JS_NewFloat64(ctx, double(now));
+    }
+
+    static JSValue js_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+        auto* self = self_of(ctx);
+        std::string msg;
+        for (int i = 0; i < argc; ++i) {
+            if (i > 0) msg += ' ';
+            msg += js_to_string(ctx, argv[i]);
+        }
+        self->host->emit_log(self->manifest.id, msg);
+        return JS_UNDEFINED;
+    }
+
+    bool start(ControllerHost* owner, const ControllerManifest& m,
+               std::unordered_map<std::string, MatchedPort> ports) {
+        host = owner;
+        manifest = m;
+        matched = std::move(ports);
+        for (const auto& [role, mp] : matched) {
+            if (!mp.input_address.empty()) input_to_role[mp.input_address] = role;
+        }
+
+        std::string source;
+        if (!read_file_text(manifest.entry_path, source)) {
+            host->emit_log(manifest.id, "failed to read entry script: " + manifest.entry_path);
+            return false;
+        }
+
+        rt = JS_NewRuntime();
+        if (!rt) return false;
+        JS_SetMemoryLimit(rt, 8 * 1024 * 1024);
+        JS_SetMaxStackSize(rt, 256 * 1024);
+        ctx = JS_NewContext(rt);
+        if (!ctx) {
+            JS_FreeRuntime(rt);
+            rt = nullptr;
+            return false;
+        }
+        JS_SetContextOpaque(ctx, this);
+
+        JSValue global = JS_GetGlobalObject(ctx);
+        JSValue host_obj = JS_NewObject(ctx);
+
+        JSValue cfg = JS_ParseJSON(ctx, manifest.config_json.c_str(), manifest.config_json.size(), "controller.json#config");
+        if (JS_IsException(cfg)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            cfg = JS_NewObject(ctx);
+        }
+        JS_SetPropertyStr(ctx, host_obj, "config", cfg);
+        JS_SetPropertyStr(ctx, host_obj, "onConnect", JS_NewCFunction(ctx, js_on_connect, "onConnect", 1));
+        JS_SetPropertyStr(ctx, host_obj, "onDisconnect", JS_NewCFunction(ctx, js_on_disconnect, "onDisconnect", 1));
+        JS_SetPropertyStr(ctx, host_obj, "onMidi", JS_NewCFunction(ctx, js_on_midi, "onMidi", 2));
+        JS_SetPropertyStr(ctx, host_obj, "onState", JS_NewCFunction(ctx, js_on_state, "onState", 1));
+        JS_SetPropertyStr(ctx, host_obj, "sendMidi", JS_NewCFunction(ctx, js_send_midi, "sendMidi", 2));
+        JS_SetPropertyStr(ctx, host_obj, "action", JS_NewCFunction(ctx, js_action, "action", 2));
+        JS_SetPropertyStr(ctx, host_obj, "setInterval", JS_NewCFunction(ctx, js_set_interval, "setInterval", 2));
+        JS_SetPropertyStr(ctx, host_obj, "clearInterval", JS_NewCFunction(ctx, js_clear_interval, "clearInterval", 1));
+        JS_SetPropertyStr(ctx, host_obj, "notice", JS_NewCFunction(ctx, js_notice, "notice", 1));
+        JS_SetPropertyStr(ctx, host_obj, "nowMs", JS_NewCFunction(ctx, js_now_ms, "nowMs", 0));
+        JS_SetPropertyStr(ctx, host_obj, "log", JS_NewCFunction(ctx, js_log, "log", 1));
+        JS_SetPropertyStr(ctx, global, "host", host_obj);
+
+        // Minimal console.{log,warn,error} convenience forwarding to host.log.
+        JSValue console_obj = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, console_obj, "log", JS_NewCFunction(ctx, js_log, "log", 1));
+        JS_SetPropertyStr(ctx, console_obj, "warn", JS_NewCFunction(ctx, js_log, "warn", 1));
+        JS_SetPropertyStr(ctx, console_obj, "error", JS_NewCFunction(ctx, js_log, "error", 1));
+        JS_SetPropertyStr(ctx, global, "console", console_obj);
+        JS_FreeValue(ctx, global);
+
+        JSValue eval_res = JS_Eval(ctx, source.c_str(), source.size(), manifest.entry_path.c_str(), JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(eval_res)) {
+            host->emit_log(manifest.id, "eval exception: " + js_exception_string(ctx));
+            JS_FreeValue(ctx, eval_res);
+            teardown();
+            return false;
+        }
+        JS_FreeValue(ctx, eval_res);
+        pump_jobs();
+
+        // Fire onConnect({ ports: { <role>: true/false, ... } })
+        connected = true;
+        JSValue info = JS_NewObject(ctx);
+        JSValue ports_obj = JS_NewObject(ctx);
+        for (const auto& [role, mp] : matched) {
+            JS_SetPropertyStr(ctx, ports_obj, role.c_str(), JS_NewBool(ctx, mp.matched() ? 1 : 0));
+        }
+        JS_SetPropertyStr(ctx, info, "ports", ports_obj);
+        for (auto& fn : on_connect) {
+            JSValueConst args[1] = {info};
+            call_fn(fn, 1, args, "onConnect");
+        }
+        JS_FreeValue(ctx, info);
+        pump_jobs();
+        return true;
+    }
+
+    void dispatch_midi(const std::string& address, const MidiPacket& packet) {
+        if (!ctx || on_midi.empty() || packet.size == 0) return;
+        auto it = input_to_role.find(address);
+        if (it == input_to_role.end()) return;
+        const std::string& role = it->second;
+
+        bool interested = false;
+        for (const auto& l : on_midi) {
+            if (l.role == role || l.role == "*") { interested = true; break; }
+        }
+        if (!interested) return;
+
+        JSValue abuf = JS_NewArrayBufferCopy(ctx, packet.bytes.data(), packet.size);
+        JSValueConst ta_argv[3] = {abuf, JS_NewInt32(ctx, 0), JS_NewInt32(ctx, int32_t(packet.size))};
+        JSValue u8 = JS_NewTypedArray(ctx, 3, ta_argv, JS_TYPED_ARRAY_UINT8);
+        JS_FreeValue(ctx, abuf);
+        JSValue role_v = JS_NewString(ctx, role.c_str());
+
+        // Snapshot listeners by index in case a callback registers another.
+        const size_t count = on_midi.size();
+        for (size_t i = 0; i < count && i < on_midi.size(); ++i) {
+            if (on_midi[i].role == role || on_midi[i].role == "*") {
+                JSValue fn = JS_DupValue(ctx, on_midi[i].fn);
+                JSValueConst args[2] = {u8, role_v};
+                call_fn(fn, 2, args, "onMidi");
+                JS_FreeValue(ctx, fn);
+            }
+        }
+        JS_FreeValue(ctx, role_v);
+        JS_FreeValue(ctx, u8);
+        pump_jobs();
+    }
+
+    void fire_timers(uint64_t now_ms) {
+        if (!ctx || timers.empty()) return;
+        std::vector<int> due_ids;
+        for (const auto& t : timers) {
+            if (now_ms >= t.next_ms) due_ids.push_back(t.id);
+        }
+        for (int id : due_ids) {
+            JSValue fn = JS_UNDEFINED;
+            for (auto& t : timers) {
+                if (t.id == id && now_ms >= t.next_ms) {
+                    // Advance without burst catch-up after long pauses.
+                    t.next_ms = now_ms + t.period_ms;
+                    fn = JS_DupValue(ctx, t.fn);
+                    break;
+                }
+            }
+            if (!JS_IsUndefined(fn)) {
+                call_fn(fn, 0, nullptr, "setInterval");
+                JS_FreeValue(ctx, fn);
+                pump_jobs();
+            }
+        }
+    }
+
+    void push_state(const HostState& state) {
+        if (!ctx || on_state.empty()) return;
+        if (state_sent && !state_differs(last_state, state)) return;
+        last_state = state;
+        state_sent = true;
+
+        JSValue obj = build_state_object(ctx, state);
+        const size_t count = on_state.size();
+        for (size_t i = 0; i < count && i < on_state.size(); ++i) {
+            JSValue fn = JS_DupValue(ctx, on_state[i]);
+            JSValueConst args[1] = {obj};
+            call_fn(fn, 1, args, "onState");
+            JS_FreeValue(ctx, fn);
+        }
+        JS_FreeValue(ctx, obj);
+        pump_jobs();
+    }
+};
+
+// ---------------------------------------------------------------- ControllerHost
+
+ControllerHost::ControllerHost() = default;
+
+ControllerHost::~ControllerHost() {
+    shutdown();
+}
+
+void ControllerHost::set_log_sink(LogSink sink) {
+    std::lock_guard<std::mutex> lock(cb_lock_);
+    log_sink_ = std::move(sink);
+}
+
+void ControllerHost::set_wake_callback(WakeCallback wake) {
+    std::lock_guard<std::mutex> lock(cb_lock_);
+    wake_cb_ = std::move(wake);
+}
+
+void ControllerHost::set_controllers_dir(const std::string& dir) {
+    if (dir == controllers_dir_) return;
+    controllers_dir_ = dir;
+    rescan();
+}
+
+void ControllerHost::rescan() {
+    shutdown();
+    manifests_ = discover_controllers(controllers_dir_);
+    if (ports_known_) {
+        update_ports(last_ports_, current_now_ms_);
+    }
+}
+
+void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint64_t now_ms) {
+    current_now_ms_ = now_ms;
+    last_ports_ = open_ports;
+    ports_known_ = true;
+
+    auto map_same = [](const std::unordered_map<std::string, MatchedPort>& a,
+                       const std::unordered_map<std::string, MatchedPort>& b) {
+        if (a.size() != b.size()) return false;
+        for (const auto& [role, mp] : a) {
+            auto it = b.find(role);
+            if (it == b.end()) return false;
+            if (it->second.input_address != mp.input_address || it->second.output_address != mp.output_address) return false;
+        }
+        return true;
+    };
+
+    bool changed = false;
+    // Remove instances whose manifest disappeared or whose matched ports changed/vanished.
+    for (auto it = instances_.begin(); it != instances_.end();) {
+        const auto m_it = std::find_if(manifests_.begin(), manifests_.end(),
+                                       [&](const ControllerManifest& m) { return m.id == (*it)->manifest.id; });
+        if (m_it == manifests_.end()) {
+            it = instances_.erase(it);
+            changed = true;
+            continue;
+        }
+        auto now_matched = match_ports(*m_it, open_ports);
+        bool any = false;
+        for (const auto& [role, mp] : now_matched) {
+            (void)role;
+            if (mp.matched()) { any = true; break; }
+        }
+        if (!any || !map_same((*it)->matched, now_matched)) {
+            it = instances_.erase(it);
+            changed = true;
+            continue;
+        }
+        ++it;
+    }
+
+    // Attach manifests that now have at least one matched port and no running instance.
+    for (const auto& m : manifests_) {
+        bool already = std::any_of(instances_.begin(), instances_.end(),
+                                   [&](const std::unique_ptr<Instance>& inst) { return inst->manifest.id == m.id; });
+        if (already) continue;
+        auto matched = match_ports(m, open_ports);
+        bool any = false;
+        for (const auto& [role, mp] : matched) {
+            (void)role;
+            if (mp.matched()) { any = true; break; }
+        }
+        if (!any) continue;
+
+        auto inst = std::make_unique<Instance>();
+        if (inst->start(this, m, std::move(matched))) {
+            instances_.push_back(std::move(inst));
+            changed = true;
+        }
+    }
+
+    if (changed) rebuild_routing_tables();
+}
+
+void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
+    current_now_ms_ = now_ms;
+
+    // 1. Drain inbound MIDI queue without holding lock while executing JS.
+    std::deque<InboundMidi> batch;
+    {
+        std::lock_guard<std::mutex> lock(in_lock_);
+        batch.swap(inbound_);
+    }
+    for (const auto& msg : batch) {
+        for (auto& inst : instances_) {
+            inst->dispatch_midi(msg.address, msg.packet);
+        }
+    }
+
+    // 2. Fire due JS interval timers.
+    for (auto& inst : instances_) {
+        inst->fire_timers(now_ms);
+    }
+
+    // 3. Push state diffs to onState listeners.
+    if (state) {
+        for (auto& inst : instances_) {
+            inst->push_state(*state);
+        }
+    }
+}
+
+void ControllerHost::shutdown() {
+    instances_.clear();
+    rebuild_routing_tables();
+    std::lock_guard<std::mutex> lock(in_lock_);
+    inbound_.clear();
+}
+
+size_t ControllerHost::active_count() const {
+    return instances_.size();
+}
+
+std::vector<std::string> ControllerHost::active_ids() const {
+    std::vector<std::string> ids;
+    ids.reserve(instances_.size());
+    for (const auto& inst : instances_) ids.push_back(inst->manifest.id);
+    return ids;
+}
+
+void ControllerHost::rebuild_routing_tables() {
+    std::vector<std::string> consumed;
+    std::vector<std::string> watched;
+    for (const auto& inst : instances_) {
+        for (const auto& [role, mp] : inst->matched) {
+            if (mp.input_address.empty()) continue;
+            if (std::find(watched.begin(), watched.end(), mp.input_address) == watched.end()) {
+                watched.push_back(mp.input_address);
+            }
+            const bool is_consumed = std::find(inst->manifest.consume_ports.begin(),
+                                               inst->manifest.consume_ports.end(), role) != inst->manifest.consume_ports.end();
+            if (is_consumed && std::find(consumed.begin(), consumed.end(), mp.input_address) == consumed.end()) {
+                consumed.push_back(mp.input_address);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(route_lock_);
+    consumed_inputs_ = std::move(consumed);
+    watched_inputs_ = std::move(watched);
+}
+
+bool ControllerHost::claims_input(const std::string& address) const {
+    std::lock_guard<std::mutex> lock(route_lock_);
+    return std::find(consumed_inputs_.begin(), consumed_inputs_.end(), address) != consumed_inputs_.end();
+}
+
+bool ControllerHost::on_midi(const std::string& address, const MidiPacket& packet) {
+    if (!packet.size) return false;
+    bool consumed = false;
+    bool watched = false;
+    {
+        std::lock_guard<std::mutex> lock(route_lock_);
+        consumed = std::find(consumed_inputs_.begin(), consumed_inputs_.end(), address) != consumed_inputs_.end();
+        watched = consumed || std::find(watched_inputs_.begin(), watched_inputs_.end(), address) != watched_inputs_.end();
+    }
+    if (watched) {
+        std::lock_guard<std::mutex> lock(in_lock_);
+        if (inbound_.size() >= max_inbound) inbound_.pop_front();
+        inbound_.push_back({address, packet});
+    }
+    return consumed;
+}
+
+bool ControllerHost::pop_outbound(OutboundMidi& out) {
+    std::lock_guard<std::mutex> lock(out_lock_);
+    if (outbound_.empty()) return false;
+    out = std::move(outbound_.front());
+    outbound_.pop_front();
+    return true;
+}
+
+bool ControllerHost::pop_action(Action& out) {
+    std::lock_guard<std::mutex> lock(out_lock_);
+    if (actions_.empty()) return false;
+    out = std::move(actions_.front());
+    actions_.pop_front();
+    return true;
+}
+
+bool ControllerHost::pop_notice(std::string& out) {
+    std::lock_guard<std::mutex> lock(out_lock_);
+    if (notices_.empty()) return false;
+    out = std::move(notices_.front());
+    notices_.pop_front();
+    return true;
+}
+
+void ControllerHost::enqueue_outbound(OutboundMidi msg) {
+    {
+        std::lock_guard<std::mutex> lock(out_lock_);
+        if (outbound_.size() >= max_outbound) outbound_.pop_front();
+        outbound_.push_back(std::move(msg));
+    }
+    WakeCallback wake;
+    {
+        std::lock_guard<std::mutex> lock(cb_lock_);
+        wake = wake_cb_;
+    }
+    if (wake) wake();
+}
+
+void ControllerHost::enqueue_action(Action action) {
+    {
+        std::lock_guard<std::mutex> lock(out_lock_);
+        if (actions_.size() >= max_actions) actions_.pop_front();
+        actions_.push_back(std::move(action));
+    }
+    WakeCallback wake;
+    {
+        std::lock_guard<std::mutex> lock(cb_lock_);
+        wake = wake_cb_;
+    }
+    if (wake) wake();
+}
+
+void ControllerHost::enqueue_notice(std::string text) {
+    {
+        std::lock_guard<std::mutex> lock(out_lock_);
+        if (notices_.size() >= max_notices) notices_.pop_front();
+        notices_.push_back(std::move(text));
+    }
+    WakeCallback wake;
+    {
+        std::lock_guard<std::mutex> lock(cb_lock_);
+        wake = wake_cb_;
+    }
+    if (wake) wake();
+}
+
+void ControllerHost::emit_log(const std::string& id, const std::string& message) {
+    LogSink sink;
+    {
+        std::lock_guard<std::mutex> lock(cb_lock_);
+        sink = log_sink_;
+    }
+    if (sink) sink(id, message);
+    else std::fprintf(stderr, "melodee: [controller:%s] %s\n", id.c_str(), message.c_str());
+}
+
+} // namespace melodee::controllers

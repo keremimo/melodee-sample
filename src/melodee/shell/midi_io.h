@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,10 @@ class EngineHost;
 class MidiIo {
 public:
     using Clock = std::chrono::steady_clock;
+    using ControllerFilter = std::function<bool(const MidiPortInfo&, const MidiPacket&)>;
+    // Optional external controller filter (controllers/controller_bridge.h): when it returns true,
+    // the packet came from a claimed `consume_ports` input and is dropped from MidiIo::receive().
+    void set_controller_filter(ControllerFilter fn) { controller_filter = std::move(fn); }
     void receive(Context& c, const MidiPortInfo& port, const MidiPacket& packet); // MIDI thread
     void lost(Context& c);                                                       // an input went away
     void pump(Context& c, MidiOutput& out, Clock::time_point now);               // every pass of the MIDI loop
@@ -101,6 +106,7 @@ private:
     bool mtc_playing = false, mtc_taken = false, mtc_held = false;
     std::atomic<bool> mtc_leads {false};
     std::atomic<unsigned> mtc_state {0}, mtc_rate {25}, mtc_code {0}, mtc_jumps {0};
+    ControllerFilter controller_filter;
 };
 
 } // namespace melodee

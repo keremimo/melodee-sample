@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+// Host unit tests for src/melodee/controllers/controller_host.{h,cpp} (QuickJS 2025-04-26),
+// Settings::usb_host_boot persistence, UiState trivial-copyability, and PluginPanel 6-knob window lookup.
+#include "melodee/controllers/controller_host.h"
+#include "melodee/plugin/plugin_panel.h"
+#include "melodee/shell/settings.h"
+#include "melodee/shell/ui_state.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+static_assert(std::is_trivially_copyable_v<melodee::UiState>,
+              "UiState must remain trivially copyable with controller_knob fields");
+
+using namespace melodee::controllers;
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+
+void check(bool cond, const std::string& msg) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failures;
+        std::cerr << "FAIL: " << msg << "\n";
+    }
+}
+
+void write_text(const std::filesystem::path& path, const std::string& content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << content;
+}
+
+MidiPacket make_packet(std::initializer_list<uint8_t> bytes) {
+    MidiPacket p;
+    for (uint8_t b : bytes) {
+        if (p.size < p.bytes.size()) p.bytes[p.size++] = b;
+    }
+    return p;
+}
+
+std::vector<OutboundMidi> drain_outbound(ControllerHost& host) {
+    std::vector<OutboundMidi> out;
+    OutboundMidi m;
+    while (host.pop_outbound(m)) out.push_back(std::move(m));
+    return out;
+}
+
+std::vector<Action> drain_actions(ControllerHost& host) {
+    std::vector<Action> out;
+    Action a;
+    while (host.pop_action(a)) out.push_back(std::move(a));
+    return out;
+}
+
+std::vector<std::string> drain_notices(ControllerHost& host) {
+    std::vector<std::string> out;
+    std::string s;
+    while (host.pop_notice(s)) out.push_back(std::move(s));
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Suite 1: Core ControllerHost unit tests
+// ---------------------------------------------------------------------------
+void test_core_host(const std::filesystem::path& tmp_dir) {
+    const auto root = tmp_dir / "controllers_core";
+
+    write_text(root / "mock-ctrl" / "controller.json", R"({
+      "api_version": 1,
+      "id": "mock-ctrl",
+      "name": "Mock Controller",
+      "ports": {
+        "midi":   { "match": ["MockDev", "MIDI"],   "fallback_index": 0 },
+        "daw":    { "match": ["MockDev", "DAW"],    "fallback_index": 1 },
+        "plugin": { "match": ["MockDev", "Plugin"], "fallback_index": 2 }
+      },
+      "consume_ports": ["daw", "plugin"],
+      "config": { "greeting": "hi-melodee", "tickMs": 500 }
+    })");
+
+    write_text(root / "mock-ctrl" / "driver.js", R"(
+      "use strict";
+      let timerId = 0;
+      let ticks = 0;
+      host.onConnect(function(info) {
+        host.log("connected:" + host.config.greeting + ":daw=" + info.ports.daw + ":midi=" + info.ports.midi);
+        host.sendMidi("daw", [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]);
+        timerId = host.setInterval(host.config.tickMs, function() {
+          ticks++;
+          host.sendMidi("plugin", new Uint8Array([0xB0, 0x7F, ticks & 0x7F]));
+          if (ticks === 2) host.clearInterval(timerId);
+        });
+      });
+      host.onMidi("daw", function(bytes, role) {
+        if (bytes instanceof Uint8Array && bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 24) {
+          const delta = bytes[2] < 64 ? bytes[2] : bytes[2] - 128;
+          host.action("knob_turn", { index: 0, delta: delta, fine: false, layer: "page" });
+        } else if (bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 14) {
+          host.action("wheel", { delta: 1, shift: true });
+        } else if (bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 76) {
+          host.action("press", { control: "play", down: bytes[2] >= 64 });
+        } else if (bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 17) {
+          host.action("shift", { held: bytes[2] >= 64 });
+        } else if (bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 99) {
+          host.notice("MOCK NOTICE");
+          const huge = new Uint8Array(260);
+          const ok = host.sendMidi("daw", huge);
+          host.log("huge_ok=" + ok + " role=" + role + " now=" + host.nowMs());
+        } else if (bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 100) {
+          throw new Error("intentional-test-error");
+        }
+      });
+      host.onMidi("plugin", function(bytes) {
+        if (bytes.length === 3 && bytes[0] === 0xB0 && bytes[1] === 25) {
+          host.action("knob_set", { index: 1, value: bytes[2], fine: true, layer: "mixer" });
+        }
+      });
+      host.onMidi("*", function(bytes, role) {
+        if (role === "midi" && bytes[0] === 0x90) {
+          host.log("observed_midi_note=" + bytes[1]);
+        }
+      });
+      host.onState(function(st) {
+        host.log("state:" + st.trackIndex + ":" + st.pageName + ":" + st.bpm + ":" + st.knobs[0].label);
+      });
+      host.onDisconnect(function() {
+        if (timerId) host.clearInterval(timerId);
+        host.sendMidi("daw", [0xB0, 0x7B, 0x00]);
+        host.log("disconnected");
+      });
+    )");
+
+    // Invalid api_version plugin (must be ignored)
+    write_text(root / "bad-version" / "controller.json", R"({
+      "api_version": 2, "id": "bad-version", "ports": { "daw": { "match": ["MockDev"] } }
+    })");
+    write_text(root / "bad-version" / "driver.js", "host.log('should-not-run');");
+
+    // Path traversal plugin (must be ignored)
+    write_text(root / "bad-entry" / "controller.json", R"({
+      "api_version": 1, "id": "bad-entry", "entry": "../escape.js", "ports": { "daw": { "match": ["MockDev"] } }
+    })");
+
+    ControllerHost host;
+    std::vector<std::string> logs;
+    int wakes = 0;
+    host.set_log_sink([&](const std::string& id, const std::string& msg) {
+        logs.push_back(id + ":" + msg);
+    });
+    host.set_wake_callback([&]() { ++wakes; });
+    host.set_controllers_dir(root.string());
+
+    check(host.manifests().size() == 1, "discover loads only valid api_version=1 manifest");
+    check(!host.manifests().empty() && host.manifests()[0].id == "mock-ctrl", "manifest id is mock-ctrl");
+
+    // Test fallback_index matching + surface port exclusion
+    std::vector<PortInfo> ports = {
+        {"hw:0,0,0", "Surface", "Control Surface", "SerialMIDI", true, true, true},
+        {"hw:1,0,0", "MockDev", "MockDev Port A", "USB", true, true, false}, // fallback 0 -> midi
+        {"hw:1,0,1", "MockDev", "MockDev Port B", "USB", true, true, false}, // fallback 1 -> daw
+        {"hw:1,0,2", "MockDev", "MockDev Port C", "USB", true, true, false}, // fallback 2 -> plugin
+    };
+    host.update_ports(ports, 1000);
+    check(host.active_count() == 1, "mock-ctrl attaches via fallback_index");
+    check(!host.claims_input("hw:0,0,0"), "surface port never claimed");
+    check(!host.claims_input("hw:1,0,0"), "midi port NOT in consume_ports");
+    check(host.claims_input("hw:1,0,1"), "daw port claimed in consume_ports");
+    check(host.claims_input("hw:1,0,2"), "plugin port claimed in consume_ports");
+
+    auto out = drain_outbound(host);
+    check(out.size() == 1 && out[0].address == "hw:1,0,1" && out[0].packet.size == 6 && out[0].packet.bytes[0] == 0xF0,
+          "onConnect emitted Inquiry SysEx on daw port");
+    check(wakes >= 1, "wake callback invoked on outbound sendMidi");
+
+    // Verify non-consumed port passes through AND wildcard listener observes it
+    check(!host.on_midi("hw:1,0,0", make_packet({0x90, 60, 100})), "midi port returns false (passes to MidiIo)");
+    // Verify consumed ports return true (dropped from MidiIo)
+    check(host.on_midi("hw:1,0,1", make_packet({0xB0, 24, 127})), "daw CC 24 claimed");
+    check(host.on_midi("hw:1,0,2", make_packet({0xB0, 25, 64})), "plugin CC 25 claimed");
+    check(host.on_midi("hw:1,0,1", make_packet({0xB0, 14, 1})), "daw wheel CC claimed");
+    check(host.on_midi("hw:1,0,1", make_packet({0xB0, 76, 127})), "daw play CC claimed");
+    check(host.on_midi("hw:1,0,1", make_packet({0xB0, 17, 127})), "daw shift CC claimed");
+    check(host.on_midi("hw:1,0,1", make_packet({0xB0, 99, 1})), "daw notice trigger claimed");
+    check(host.on_midi("hw:1,0,1", make_packet({0xB0, 100, 1})), "daw exception test claimed");
+
+    HostState st;
+    st.track_index = 2;
+    st.track_name = "Bass";
+    st.track_color = 0x46D9B0;
+    st.page_name = "STAGE";
+    st.stage_name = "Filter";
+    st.bpm = 124.5;
+    st.knobs[0] = {0, "CUTOFF", "CUT", "64%", 0.64f, false, true};
+
+    host.tick(1200, &st);
+
+    auto acts = drain_actions(host);
+    check(acts.size() == 5, "5 actions decoded (knob_turn, knob_set, wheel, press, shift)");
+    if (acts.size() == 5) {
+        check(acts[0].kind == Action::Kind::KnobTurn && acts[0].index == 0 && acts[0].delta == -1 && acts[0].layer == "page",
+              "knob_turn relative -1 decoded");
+        check(acts[1].kind == Action::Kind::KnobSet && acts[1].index == 1 && acts[1].value == 64 && acts[1].fine && acts[1].layer == "mixer",
+              "knob_set mixer decoded");
+        check(acts[2].kind == Action::Kind::Wheel && acts[2].delta == 1 && acts[2].shift,
+              "wheel shift+1 decoded");
+        check(acts[3].kind == Action::Kind::Press && acts[3].control == "play" && acts[3].down,
+              "press play down decoded");
+        check(acts[4].kind == Action::Kind::Shift && acts[4].down,
+              "shift held decoded");
+    }
+
+    auto notices = drain_notices(host);
+    check(notices.size() == 1 && notices[0] == "MOCK NOTICE", "host.notice queued");
+
+    auto has_log = [&](const std::string& sub) {
+        return std::any_of(logs.begin(), logs.end(), [&](const std::string& l) { return l.find(sub) != std::string::npos; });
+    };
+    check(has_log("connected:hi-melodee:daw=true:midi=true"), "onConnect saw config & port map");
+    check(has_log("observed_midi_note=60"), "wildcard listener observed non-consumed midi port");
+    check(has_log("huge_ok=false role=daw now=1200"), ">256B sendMidi rejected & nowMs() deterministic");
+    check(has_log("intentional-test-error"), "JS exception caught and logged cleanly");
+    check(has_log("state:2:STAGE:124.5:CUTOFF"), "onState delivered initial state");
+
+    // Unchanged state must NOT re-fire onState
+    const size_t logs_before = logs.size();
+    st.touched_age_ms = 200;
+    host.tick(1400, &st);
+    check(logs.size() == logs_before, "unchanged state did not spam onState");
+
+    // Timers: setInterval(500) created at 1000ms -> fires at 1500ms, 2000ms, then cleared
+    host.tick(1500, &st);
+    auto t1 = drain_outbound(host);
+    check(t1.size() == 1 && t1[0].address == "hw:1,0,2" && t1[0].packet.bytes[2] == 1, "timer fired #1 at 1500ms");
+
+    host.tick(2000, &st);
+    auto t2 = drain_outbound(host);
+    check(t2.size() == 1 && t2[0].packet.bytes[2] == 2, "timer fired #2 at 2000ms and cleared itself");
+
+    host.tick(2600, &st);
+    auto t3 = drain_outbound(host);
+    check(t3.empty(), "clearInterval stopped future timer firings");
+
+    // Disconnect on port removal
+    host.update_ports({}, 3000);
+    check(host.active_count() == 0, "unplug detached mock-ctrl");
+    check(!host.claims_input("hw:1,0,1"), "unplug released consumed ports");
+    auto disc = drain_outbound(host);
+    check(disc.size() == 1 && disc[0].packet.bytes[1] == 0x7B, "onDisconnect sent cleanup MIDI");
+    check(has_log("disconnected"), "onDisconnect logged cleanly");
+}
+
+// ---------------------------------------------------------------------------
+// Suite 2: Generic multi-port control surface end-to-end fixture
+// ---------------------------------------------------------------------------
+void test_generic_control_surface(const std::filesystem::path& tmp_dir) {
+    const auto root = tmp_dir / "controllers_generic";
+
+    write_text(root / "generic-control-surface" / "controller.json", R"({
+      "api_version": 1,
+      "id": "generic-control-surface",
+      "name": "Generic Control Surface",
+      "entry": "driver.js",
+      "ports": {
+        "midi":    { "match": ["Generic Surface", "MIDI Port"],    "fallback_index": 0 },
+        "daw":     { "match": ["Generic Surface", "DAW Port"],     "fallback_index": 1 },
+        "control": { "match": ["Generic Surface", "Control Port"], "fallback_index": 2 }
+      },
+      "consume_ports": ["daw", "control"],
+      "config": {
+        "heartbeatMs": 1000,
+        "knobBaseCc": 24,
+        "wheelCc": 14,
+        "clickCc": 13,
+        "shiftCc": 17,
+        "layerCc": 12,
+        "playCc": 76,
+        "recordCc": 77,
+        "sampleRecCc": 78,
+        "tapCc": 82
+      }
+    })");
+
+    write_text(root / "generic-control-surface" / "driver.js", R"(
+      "use strict";
+      const cfg = host.config;
+      let shiftHeld = false;
+      let layer = "page";
+      let hbTimer = 0;
+
+      function pulse(control) {
+        host.action("press", { control: control, down: true });
+        host.action("press", { control: control, down: false });
+      }
+
+      host.onConnect(function(info) {
+        // Universal Device Inquiry + display claim SysEx (<= 256 bytes)
+        host.sendMidi("control", [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]);
+        if (info.ports.control) {
+          host.sendMidi("control", [0xF0, 0x7D, 0x01, 0x01, 0xF7]);
+        }
+        hbTimer = host.setInterval(cfg.heartbeatMs, function() {
+          host.sendMidi("control", [0xF0, 0x7D, 0x02, 0x01, 0xF7]);
+        });
+      });
+
+      host.onMidi("daw", function(bytes) {
+        if (bytes.length < 3 || (bytes[0] & 0xF0) !== 0xB0) return;
+        const cc = bytes[1], val = bytes[2];
+        const down = val >= 64;
+        if (cc >= cfg.knobBaseCc && cc < cfg.knobBaseCc + 8) {
+          const delta = val < 64 ? val : val - 128;
+          if (delta !== 0) host.action("knob_turn", { index: cc - cfg.knobBaseCc, delta: delta, fine: false, layer: layer });
+        } else if (cc === cfg.wheelCc) {
+          const delta = val < 64 ? val : val - 128;
+          if (delta !== 0) host.action("wheel", { delta: delta, shift: shiftHeld });
+        } else if (cc === cfg.clickCc) {
+          host.action("press", { control: shiftHeld ? "back" : "wheel_push", down: down });
+        } else if (cc === cfg.shiftCc) {
+          shiftHeld = down;
+          host.action("shift", { held: shiftHeld });
+        } else if (cc === cfg.layerCc && down) {
+          layer = layer === "page" ? "mixer" : "page";
+          host.notice(layer === "mixer" ? "KNOBS: MIXER" : "KNOBS: PAGE");
+        } else if (cc === cfg.playCc && down) {
+          pulse(shiftHeld ? "play_continue" : "play");
+        } else if (cc === cfg.recordCc && down) {
+          pulse(shiftHeld ? "quantize" : "record");
+        } else if (cc === cfg.sampleRecCc && down) {
+          pulse(shiftHeld ? "rec_quantize" : "sample_record");
+        } else if (cc === cfg.tapCc) {
+          if (shiftHeld) {
+            if (down) pulse("metronome");
+          } else {
+            host.action("press", { control: "tap_tempo", down: down });
+          }
+        }
+      });
+
+      host.onMidi("control", function(bytes) {
+        if (bytes.length === 3 && (bytes[0] & 0xF0) === 0xB0 &&
+            bytes[1] >= cfg.knobBaseCc && bytes[1] < cfg.knobBaseCc + 8) {
+          host.action("knob_set", { index: bytes[1] - cfg.knobBaseCc, value: bytes[2], fine: false, layer: layer });
+        }
+      });
+
+      host.onState(function(st) {
+        // Emit bounded SysEx display update + pad LED feedback
+        const payload = new Uint8Array(208);
+        payload[0] = 0xF0;
+        payload[1] = 0x7D;
+        payload[2] = 0x10;
+        payload[3] = st.trackIndex & 0x7F;
+        payload[207] = 0xF7;
+        host.sendMidi("control", payload);
+        if (st.pads.length > 0 && st.pads[0].populated) {
+          host.sendMidi("midi", [0x90, 36, st.pads[0].active ? 127 : 40]);
+        }
+      });
+
+      host.onDisconnect(function() {
+        if (hbTimer) host.clearInterval(hbTimer);
+        host.sendMidi("control", [0xF0, 0x7D, 0x01, 0x00, 0xF7]);
+      });
+    )");
+
+    ControllerHost host;
+    std::vector<std::string> errors;
+    host.set_log_sink([&](const std::string& id, const std::string& msg) {
+        if (msg.find("exception") != std::string::npos || msg.find("invalid") != std::string::npos) {
+            errors.push_back(id + ":" + msg);
+        }
+    });
+    host.set_controllers_dir(root.string());
+
+    std::vector<PortInfo> ports = {
+        {"hw:0,0,0", "Internal", "Control Surface", "SerialMIDI", true, true, true},
+        {"hw:2,0,0", "Generic Surface", "Generic Surface / Generic Surface MIDI Port", "USB-Audio", true, true, false},
+        {"hw:2,0,1", "Generic Surface", "Generic Surface / Generic Surface DAW Port", "USB-Audio", true, true, false},
+        {"hw:2,0,2", "Generic Surface", "Generic Surface / Generic Surface Control Port", "USB-Audio", true, true, false},
+    };
+    host.update_ports(ports, 1000);
+    check(host.active_count() == 1, "generic-control-surface attached");
+    check(!host.claims_input("hw:2,0,0"), "MIDI port passes straight to MidiIo");
+    check(host.claims_input("hw:2,0,1"), "DAW port claimed");
+    check(host.claims_input("hw:2,0,2"), "Control port claimed");
+
+    auto init_out = drain_outbound(host);
+    check(init_out.size() == 2, "onConnect sent Inquiry and claim SysEx");
+    for (const auto& m : init_out) check(m.packet.size > 0 && m.packet.size <= 256, "connect packet <= 256 bytes");
+
+    HostState st;
+    st.track_index = 1;
+    st.track_name = "Synth";
+    st.track_color = 0x46D9B0;
+    st.page_name = "STAGE";
+    st.stage_name = "Filter";
+    st.bpm = 128.0;
+    st.playing = true;
+    st.knobs[0] = {0, "CUTOFF", "CUT", "72%", 0.72f, false, true};
+    st.pads[0] = {0, true, true, false, 0x46D9B0};
+    host.tick(1100, &st);
+
+    auto state_out = drain_outbound(host);
+    check(state_out.size() == 2 && state_out[0].packet.size == 208 && state_out[1].address == "hw:2,0,0",
+          "onState emitted 208-byte SysEx display update and pad LED feedback");
+
+    // Relative encoder, wheel, momentary click, layer toggle, and pulse transport + Shift combos
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 25, 3}));   // K2 relative +3
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 14, 127})); // Wheel -1
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 13, 127})); // Click down
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 13, 0}));   // Click up
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 12, 127})); // Toggle layer -> notice
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 77, 127})); // Record pulse
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 78, 127})); // Sample record pulse
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 17, 127})); // SHIFT held
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 77, 127})); // SHIFT + Record -> quantize
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 78, 127})); // SHIFT + Sample rec -> rec_quantize
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 82, 127})); // SHIFT + Tap -> metronome
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 76, 127})); // SHIFT + Play -> play_continue
+    host.on_midi("hw:2,0,1", make_packet({0xB0, 17, 0}));   // SHIFT released
+    host.on_midi("hw:2,0,2", make_packet({0xB0, 24, 90}));  // Absolute K1 on control port
+    host.tick(1200, &st);
+
+    auto acts = drain_actions(host);
+    auto has_press = [&](const std::string& ctl, bool down) {
+        return std::any_of(acts.begin(), acts.end(), [&](const Action& a) {
+            return a.kind == Action::Kind::Press && a.control == ctl && a.down == down;
+        });
+    };
+    check(std::any_of(acts.begin(), acts.end(), [](const Action& a) {
+        return a.kind == Action::Kind::KnobTurn && a.index == 1 && a.delta == 3 && a.layer == "page";
+    }), "relative encoder emitted knob_turn");
+    check(std::any_of(acts.begin(), acts.end(), [](const Action& a) {
+        return a.kind == Action::Kind::KnobSet && a.index == 0 && a.value == 90 && a.layer == "mixer";
+    }), "absolute encoder emitted knob_set on active mixer layer");
+    check(std::any_of(acts.begin(), acts.end(), [](const Action& a) {
+        return a.kind == Action::Kind::Wheel && a.delta == -1;
+    }), "wheel emitted delta -1");
+    check(has_press("wheel_push", true) && has_press("wheel_push", false), "momentary wheel_push down/up");
+    check(has_press("record", true) && has_press("record", false), "pulse record down+up");
+    check(has_press("sample_record", true) && has_press("sample_record", false), "pulse sample_record down+up");
+    check(has_press("quantize", true) && has_press("rec_quantize", true), "shifted quantize & rec_quantize");
+    check(has_press("metronome", true) && has_press("play_continue", true), "shifted metronome & play_continue");
+
+    auto notices = drain_notices(host);
+    check(notices.size() == 1 && notices[0] == "KNOBS: MIXER", "layer toggle emitted notice");
+
+    // Heartbeat timer at 2000ms
+    host.tick(2000, &st);
+    auto hb = drain_outbound(host);
+    check(hb.size() == 1 && hb[0].packet.size == 5 && hb[0].packet.bytes[2] == 0x02, "heartbeat timer fired");
+
+    // Clean disconnect
+    host.update_ports({}, 2100);
+    auto bye = drain_outbound(host);
+    check(bye.size() == 1 && bye[0].packet.size == 5 && bye[0].packet.bytes[3] == 0x00, "disconnect released display");
+    check(errors.empty(), "zero JS exceptions in generic control surface test");
+}
+
+} // namespace
+
+int main() {
+    const auto tmp = std::filesystem::temp_directory_path() / "melodee_controller_tests";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
+
+    test_core_host(tmp);
+    {
+        melodee::Settings s;
+        check(!s.usb_host_boot, "usb_host_boot defaults to false");
+        check(s.text().find("usb_host_boot") == std::string::npos, "usb_host_boot omitted when false");
+        s.read("usb_host_boot=1\n");
+        check(s.usb_host_boot, "usb_host_boot=1 parsed");
+        check(s.text().find("usb_host_boot=1\n") != std::string::npos, "usb_host_boot=1 persisted");
+        s.read("usb_host_boot=0\n");
+        check(!s.usb_host_boot, "usb_host_boot=0 disables flag");
+    }
+    {
+        // Verify plugin_card() resolves both active row (params[0..2]) and visible 2x3 window[0..5]
+        melodee::PluginPanel panel;
+        panel.entry = 2;
+        panel.status = melodee::PluginStatus::Ready;
+        panel.row = 0;
+        panel.window_first = 0;
+        panel.window_rows = 2;
+        for (unsigned i = 0; i < 6; ++i) {
+            panel.window[i].used = true;
+            std::snprintf(panel.window[i].name, sizeof(panel.window[i].name), "Param%u", i + 1);
+            panel.window[i].value = int16_t(100 * (i + 1));
+            if (i < 3) panel.params[i] = panel.window[i];
+        }
+        const auto* c0 = melodee::plugin_card(panel, melodee::plugin_binding(2, 0));
+        const auto* c3 = melodee::plugin_card(panel, melodee::plugin_binding(2, 3));
+        const auto* c5 = melodee::plugin_card(panel, melodee::plugin_binding(2, 5));
+        const auto* c6 = melodee::plugin_card(panel, melodee::plugin_binding(2, 6));
+        check(c0 && std::string(c0->name) == "Param1" && c0->value == 100, "plugin_card resolves row 0 K1");
+        check(c3 && std::string(c3->name) == "Param4" && c3->value == 400, "plugin_card resolves window row 1 K4");
+        check(c5 && std::string(c5->name) == "Param6" && c5->value == 600, "plugin_card resolves window row 1 K6");
+        check(c6 == nullptr, "plugin_card returns null past window_rows * 3");
+
+        // Last row of a 2-row page: row = 1, window_first = 0 -> window[0..2] is row 0, params[0..2] is row 1
+        panel.row = 1;
+        for (unsigned i = 0; i < 3; ++i) panel.params[i] = panel.window[3 + i];
+        const auto* top0 = melodee::plugin_card(panel, melodee::plugin_binding(2, 0));
+        const auto* bot2 = melodee::plugin_card(panel, melodee::plugin_binding(2, 5));
+        check(top0 && std::string(top0->name) == "Param1", "plugin_card resolves top window row when panel.row == 1");
+        check(bot2 && std::string(bot2->name) == "Param6", "plugin_card resolves active row when panel.row == 1");
+    }
+    test_generic_control_surface(tmp);
+
+    std::filesystem::remove_all(tmp, ec);
+
+    std::printf("controllers: %d of %d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures == 0 ? 0 : 1;
+}

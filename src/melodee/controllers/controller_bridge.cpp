@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#include "melodee/controllers/controller_bridge.h"
+#include "drivers/card_share.h"
+#include "melodee/engine/command.h"
+#include "melodee/move_screens/common.h"
+#include "melodee/pages/common.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/bindings.h"
+#include "melodee/shell/card_access.h"
+#include "melodee/shell/context.h"
+#include "melodee/shell/fader_job.h"
+#include "melodee/shell/menu.h"
+#include "melodee/shell/project_store.h"
+#include "melodee/shell/shell.h"
+#include "melodee/shell/snapshot.h"
+#include "melodee/ui/icon.h"
+#include "melodee/ui/shades.h"
+#include "runtime/app.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+
+namespace melodee::controllers {
+namespace {
+
+std::string make_short_label(const std::string& label) {
+    std::string upper;
+    upper.reserve(label.size());
+    for (char ch : label) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) {
+            upper.push_back(char(std::toupper(static_cast<unsigned char>(ch))));
+        }
+    }
+    if (upper.size() <= 4) return upper;
+    // Preserve first char + strip vowels if still > 4, then clamp to 4 chars.
+    std::string compact;
+    compact.push_back(upper[0]);
+    for (size_t i = 1; i < upper.size() && compact.size() < 4; ++i) {
+        char c = upper[i];
+        if (c != 'A' && c != 'E' && c != 'I' && c != 'O' && c != 'U') compact.push_back(c);
+    }
+    if (compact.size() < 3) return upper.substr(0, 4);
+    return compact;
+}
+
+uint32_t rgb_to_hex(Rgb c) {
+    auto scale = [](uint8_t v) -> uint32_t {
+        return std::min<uint32_t>(255u, uint32_t(v) * 2u);
+    };
+    return (scale(c.r) << 16) | (scale(c.g) << 8) | scale(c.b);
+}
+
+void send_button(Shell& shell, SurfaceButton b, bool down, uint32_t now_ms) {
+    SurfaceEvent ev;
+    ev.input.kind = SurfaceInput::Kind::Button;
+    ev.input.index = uint8_t(b);
+    ev.input.pressed = down;
+    shell.surface(ev, now_ms);
+}
+
+void mark_controller_knob(UiState& ui, int index, uint32_t now_ms, const char* label = nullptr,
+                          const char* value = nullptr, float fill = 0.0f, bool bipolar = false) {
+    ui.controller_knob = int8_t(std::clamp(index, 0, 7));
+    ui.controller_knob_at = now_ms ? now_ms : 1;
+    if (label && *label) {
+        std::snprintf(ui.controller_knob_label, sizeof(ui.controller_knob_label), "%s", label);
+        std::snprintf(ui.controller_knob_value, sizeof(ui.controller_knob_value), "%s", value ? value : "");
+        ui.controller_knob_fill = std::clamp(fill, 0.0f, 1.0f);
+        ui.controller_knob_bipolar = bipolar;
+    } else {
+        ui.controller_knob_label[0] = '\0';
+        ui.controller_knob_value[0] = '\0';
+        ui.controller_knob_fill = 0.0f;
+        ui.controller_knob_bipolar = false;
+    }
+}
+
+void apply_track_level(Context& c, unsigned track, int level, int knob_index, uint32_t now_ms, bool named_track) {
+    track %= track_count;
+    const int clamped = std::clamp(level, 0, 127);
+    auto& tr = c.project.tracks[track];
+    tr.mix.level = uint8_t(clamped);
+    c.send({Command::Type::Level, uint8_t(track), 0, 0, int16_t(clamped)});
+    if (track == c.ui.track % track_count) c.record_motion(int(motion_level), clamped);
+    char lbl[24];
+    char val[24];
+    if (named_track) std::snprintf(lbl, sizeof(lbl), "T%u LEVEL", track + 1);
+    else std::snprintf(lbl, sizeof(lbl), "TRACK VOL");
+    std::snprintf(val, sizeof(val), "%d%%", clamped * 100 / 127);
+    mark_controller_knob(c.ui, knob_index, now_ms, lbl, val, float(clamped) / 127.0f, false);
+}
+
+} // namespace
+
+ControllerBridge::~ControllerBridge() {
+    shutdown();
+}
+
+void ControllerBridge::set_wake_midi(std::function<void()> wake) {
+    host_.set_wake_callback(std::move(wake));
+}
+
+bool ControllerBridge::on_midi(const MidiPortInfo& port, const MidiPacket& packet) {
+    if (port.surface || !packet.size) return false;
+    return host_.on_midi(port.address, packet);
+}
+
+void ControllerBridge::pump_midi(Shell& shell, MidiOutput& out, uint32_t now_ms) {
+    OutboundMidi msg;
+    while (host_.pop_outbound(msg)) {
+        out.send(msg.address, msg.packet);
+    }
+    Action action;
+    while (host_.pop_action(action)) {
+        apply_action(shell, action, now_ms);
+    }
+    std::string note;
+    while (host_.pop_notice(note)) {
+        shell.console(now_ms, [&](Context& c) { c.notice(ui::Icon::Din, note); });
+    }
+}
+
+void ControllerBridge::publish_pads(const std::array<Rgb, 16>& pads_lit) {
+    std::lock_guard<std::mutex> lock(state_lock_);
+    latest_pads_ = pads_lit;
+    have_pads_ = true;
+}
+
+void ControllerBridge::publish_snapshot(const Snapshot& s, uint32_t now_ms) {
+    HostState next;
+    const unsigned tr_idx = s.ui.track % track_count;
+    const auto& tr = s.track();
+    next.track_index = int(tr_idx);
+    next.track_name = move_screens::track_name(s, tr_idx);
+    next.track_color = ui::track_shades[track_colour_slot(tr, tr_idx)][0];
+
+    const auto look = move_screens::page_look(s);
+    next.page_name = menu_page_name(s.ui.page);
+    next.stage_name = (s.ui.page == PageId::Stage) ? look.name : look.tag;
+    next.bpm = double(s.tempo) / 10.0;
+    next.playing = s.playing;
+    next.recording = s.ui.recording || s.ui.rec_armed;
+    next.shift = s.ui.shift;
+    next.pad_bank = int(tr.engine == EngineKind::Sampler ? tr.bank : s.ui.pattern_bank);
+
+    const auto play = pad_play_knobs(s.project, s.ui);
+    next.knob_mode = play.on ? "play8" : "cards";
+
+    const auto cells = move_screens::knob_cells(s);
+    for (int i = 0; i < 8; ++i) {
+        auto& k = next.knobs[size_t(i)];
+        k.index = i;
+        if (cells[size_t(i)].bound) {
+            k.label = cells[size_t(i)].label;
+            k.short_label = make_short_label(k.label);
+            k.value = cells[size_t(i)].value;
+            k.fill = std::clamp(cells[size_t(i)].fill, 0.0f, 1.0f);
+            k.bipolar = cells[size_t(i)].bipolar;
+            k.active = true;
+        } else if (i == 7 && !play.on) {
+            k.label = "TRACK VOL";
+            k.short_label = "VOL";
+            char val[16];
+            std::snprintf(val, sizeof(val), "%d%%", int(tr.mix.level) * 100 / 127);
+            k.value = val;
+            k.fill = float(tr.mix.level) / 127.0f;
+            k.bipolar = false;
+            k.active = tr.used();
+        }
+    }
+
+    // Touched knob (prefer explicit controller knob turn within 1500 ms, else move_screens::touched).
+    if (s.ui.controller_knob >= 0 && s.ui.controller_knob_at && now_ms >= s.ui.controller_knob_at &&
+        now_ms - s.ui.controller_knob_at < 1500) {
+        next.touched_knob = int(s.ui.controller_knob);
+        next.touched_age_ms = now_ms - s.ui.controller_knob_at;
+        if (s.ui.controller_knob_label[0] && next.touched_knob >= 0 && next.touched_knob < 8) {
+            auto& tk = next.knobs[size_t(next.touched_knob)];
+            tk.label = s.ui.controller_knob_label;
+            tk.short_label = make_short_label(tk.label);
+            tk.value = s.ui.controller_knob_value;
+            tk.fill = s.ui.controller_knob_fill;
+            tk.bipolar = s.ui.controller_knob_bipolar;
+            tk.active = true;
+        }
+    } else if (const auto t = move_screens::touched(s); t.knob > 0) {
+        next.touched_knob = t.knob - 1;
+        uint32_t at = (t.knob == 7) ? s.ui.fader_moved_at : (play.on ? s.ui.knob_turned_at : s.ui.turned_at);
+        next.touched_age_ms = (at && now_ms >= at) ? (now_ms - at) : 0;
+    }
+
+    std::array<Rgb, 16> pads_rgb {};
+    bool use_pads_rgb = false;
+    {
+        std::lock_guard<std::mutex> lock(state_lock_);
+        pads_rgb = latest_pads_;
+        use_pads_rgb = have_pads_;
+    }
+
+    const bool kit = (tr.engine == EngineKind::Sampler);
+    const unsigned bank_base = unsigned(tr.bank % sampler_banks) * 16u;
+    for (unsigned i = 0; i < 16; ++i) {
+        auto& p = next.pads[i];
+        p.index = int(i);
+        if (kit) {
+            const unsigned pad = (bank_base + i) % sampler_pads;
+            p.populated = tr.pads[pad].used();
+            p.muted = tr.pad_muted(pad);
+            p.active = ((s.ui.held_pads >> i) & 1u) != 0 || tr.last_pad == pad;
+        } else {
+            p.populated = i < track_count && s.project.tracks[i].used();
+            p.muted = i < track_count && s.track_muted(i);
+            p.active = ((s.ui.held_pads >> i) & 1u) != 0 || i == tr_idx;
+        }
+        p.color = use_pads_rgb ? rgb_to_hex(pads_rgb[i]) : (p.populated ? next.track_color : 0u);
+    }
+
+    std::lock_guard<std::mutex> lock(state_lock_);
+    latest_state_ = std::move(next);
+    have_state_ = true;
+}
+
+void ControllerBridge::service(const Hardware& hardware, const std::string& card_root, uint32_t now_ms) {
+    const std::string dir = (hardware.card.status().state == CardShareState::Home && !card_root.empty())
+                                ? (card_root + "/Melodee/Controllers")
+                                : std::string();
+    if (dir != last_controllers_dir_) {
+        last_controllers_dir_ = dir;
+        host_.set_controllers_dir(dir);
+    }
+
+    // Reconcile open MIDI ports at ~2 Hz (or immediately on first scan).
+    if (!last_port_scan_ms_ || now_ms - last_port_scan_ms_ >= 500) {
+        last_port_scan_ms_ = now_ms ? now_ms : 1;
+        std::vector<PortInfo> ports;
+        ports.reserve(hardware.midi.ports.size());
+        for (const auto& mp : hardware.midi.ports) {
+            ports.push_back({mp.address, mp.card, mp.name, mp.driver, mp.input, mp.output, mp.surface});
+        }
+        host_.update_ports(ports, uint64_t(now_ms));
+        active_count_.store(unsigned(host_.active_count()), std::memory_order_relaxed);
+    }
+
+    HostState state_copy;
+    bool push_state = false;
+    {
+        std::lock_guard<std::mutex> lock(state_lock_);
+        if (have_state_) {
+            state_copy = latest_state_;
+            push_state = true;
+        }
+    }
+    host_.tick(uint64_t(now_ms), push_state ? &state_copy : nullptr);
+}
+
+void ControllerBridge::shutdown() {
+    host_.shutdown();
+    active_count_.store(0, std::memory_order_relaxed);
+}
+
+std::string ControllerBridge::status() const {
+    return "melodee_controllers=" + std::to_string(active_count_.load(std::memory_order_relaxed));
+}
+
+void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_ms) {
+    switch (a.kind) {
+    case Action::Kind::KnobTurn: {
+        const int index = std::clamp(a.index, 0, 7);
+        if (a.delta == 0) return;
+        if (a.layer == "mixer") {
+            shell.console(now_ms, [&](Context& c) {
+                const unsigned base = (c.ui.track / 8u) * 8u;
+                const unsigned t = (base + unsigned(index)) % track_count;
+                const int next = std::clamp(int(c.project.tracks[t].mix.level) + a.delta, 0, 127);
+                apply_track_level(c, t, next, index, now_ms, true);
+            });
+            return;
+        }
+        if (shell.console_knob_turn(unsigned(index), a.delta, a.fine, now_ms)) {
+            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, index, now_ms); });
+            return;
+        }
+        if (index < 6) {
+            bool handled_plugin = false;
+            shell.console(now_ms, [&](Context& c) {
+                auto& ui = c.ui;
+                const auto win = plugin_window_knobs(c.project, ui, c.pattern());
+                if (!win.on) return;
+                handled_plugin = true;
+                if (ui.loading || ui.update.phase != 0 || card_owns_controls(ui) || ui.menu || ui.history ||
+                    ui.options != UiState::Options::None || ui.ask != UiState::Ask::None) {
+                    return;
+                }
+                const auto& b = win.knobs[size_t(index)];
+                if (!b.bound()) return;
+                if (ui.shift) ui.shift_used = true;
+                ui.turning = -1;
+                if (a.fine) {
+                    c.fine_edit(b, a.delta);
+                } else {
+                    const auto* card = plugin_card(ui.plugin_panel, b.id);
+                    if (card && card->steps >= 2) c.apply(b, plugin_param_step(*card, b.value, a.delta));
+                    else c.apply(b, std::clamp(b.value + a.delta * 8, b.min, b.max));
+                }
+                mark_controller_knob(ui, index, now_ms);
+            });
+            if (handled_plugin) return;
+        }
+        if (index < 3) {
+            shell.console_turn(unsigned(index), false, a.delta, a.fine, now_ms);
+            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, index, now_ms); });
+        } else if (index < 6) {
+            bool distinct_shift = false;
+            shell.view([&](const Context& c) {
+                const unsigned card = unsigned(index - 3);
+                const unsigned tr = c.ui.track % track_count;
+                const auto& pat = c.patterns.at[tr][c.project.tracks[tr].pattern % pattern_count];
+                const auto main_b = page_bindings(c.project, c.ui, pat, false)[card];
+                const auto shift_b = page_bindings(c.project, c.ui, pat, true)[card];
+                distinct_shift = shift_b.bound() && !(shift_b.kind == main_b.kind && shift_b.id == main_b.id);
+                return 0;
+            });
+            if (!distinct_shift) return;
+            shell.console_turn(unsigned(index - 3), true, a.delta, a.fine, now_ms);
+            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, index, now_ms); });
+        } else if (index == 6) {
+            shell.console_turn(3, false, a.delta, a.fine, now_ms);
+            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, 6, now_ms); });
+        } else {
+            shell.console(now_ms, [&](Context& c) {
+                const unsigned t = c.ui.track % track_count;
+                const int next = std::clamp(int(c.project.tracks[t].mix.level) + a.delta, 0, 127);
+                apply_track_level(c, t, next, 7, now_ms, false);
+            });
+        }
+        return;
+    }
+    case Action::Kind::KnobSet: {
+        const int index = std::clamp(a.index, 0, 7);
+        const int pos = std::clamp(a.value, 0, 127);
+        if (a.layer == "mixer") {
+            shell.console(now_ms, [&](Context& c) {
+                const unsigned base = (c.ui.track / 8u) * 8u;
+                const unsigned t = (base + unsigned(index)) % track_count;
+                apply_track_level(c, t, pos, index, now_ms, true);
+            });
+            return;
+        }
+        shell.console(now_ms, [&](Context& c) {
+            auto& ui = c.ui;
+            if (ui.loading || ui.update.phase != 0 || card_owns_controls(ui) || ui.menu || ui.history ||
+                ui.options != UiState::Options::None || ui.ask != UiState::Ask::None) {
+                return;
+            }
+            if (const auto play = pad_play_knobs(c.project, ui); play.on) {
+                const auto& b = play.knobs[size_t(index)];
+                if (!b.bound()) return;
+                ui.knob_turned = int8_t(index);
+                ui.knob_turned_at = now_ms;
+                ui.turning = -1;
+                c.apply(b, b.at(pos));
+                mark_controller_knob(ui, index, now_ms);
+                return;
+            }
+            if (index < 6) {
+                if (const auto win = plugin_window_knobs(c.project, ui, c.pattern()); win.on) {
+                    const auto& b = win.knobs[size_t(index)];
+                    if (!b.bound()) return;
+                    if (ui.shift) ui.shift_used = true;
+                    ui.turning = -1;
+                    c.apply(b, b.at(pos));
+                    mark_controller_knob(ui, index, now_ms);
+                    return;
+                }
+                const bool shifted = index >= 3;
+                const unsigned card = unsigned(index % 3);
+                const auto main_b = page_bindings(c.project, ui, c.pattern(), false)[card];
+                const auto b = shifted ? page_bindings(c.project, ui, c.pattern(), true)[card] : main_b;
+                if (!b.bound()) return;
+                if (shifted && b.kind == main_b.kind && b.id == main_b.id) return;
+                if (shifted) ui.shift_used = true;
+                ui.turning = int8_t(card);
+                ui.turned_at = now_ms;
+                ui.last_pot = int8_t(card);
+                ui.last_pot_shift = shifted;
+                c.apply(b, b.at(pos));
+                release(ui.pots[card]);
+                mark_controller_knob(ui, index, now_ms);
+            } else if (index == 6) {
+                const auto job = fader_job(c.project, ui);
+                if (!job.binding.bound()) return;
+                ui.fader_moved_at = now_ms;
+                c.apply(job.binding, job.binding.at(pos));
+                mark_controller_knob(ui, 6, now_ms);
+            } else {
+                apply_track_level(c, ui.track % track_count, pos, 7, now_ms, false);
+            }
+        });
+        return;
+    }
+    case Action::Kind::Wheel: {
+        if (a.delta == 0) return;
+        bool need_shift = false;
+        if (a.shift) {
+            shell.view([&](const Context& c) { need_shift = !c.ui.shift; return 0; });
+        }
+        if (need_shift) send_button(shell, SurfaceButton::Shift, true, now_ms);
+        shell.console_wheel(a.delta, now_ms);
+        if (need_shift) send_button(shell, SurfaceButton::Shift, false, now_ms);
+        return;
+    }
+    case Action::Kind::Shift: {
+        send_button(shell, SurfaceButton::Shift, a.down, now_ms);
+        return;
+    }
+    case Action::Kind::Press: {
+        const std::string& ctl = a.control;
+        if (ctl == "wheel_push") send_button(shell, SurfaceButton::WheelPush, a.down, now_ms);
+        else if (ctl == "minus") send_button(shell, SurfaceButton::Minus, a.down, now_ms);
+        else if (ctl == "plus") send_button(shell, SurfaceButton::Plus, a.down, now_ms);
+        else if (ctl == "play") send_button(shell, SurfaceButton::Play, a.down, now_ms);
+        else if (ctl == "play_continue") {
+            if (a.down) shell.console(now_ms, [](Context& c) { if (c.ui.shift) c.ui.shift_used = true; c.play_continue(); });
+        }
+        else if (ctl == "stop") send_button(shell, SurfaceButton::Stop, a.down, now_ms);
+        else if (ctl == "record") send_button(shell, SurfaceButton::SeqRecord, a.down, now_ms);
+        else if (ctl == "sample_record" || ctl == "overdub") send_button(shell, SurfaceButton::SampleRecord, a.down, now_ms);
+        else if (ctl == "quantize") {
+            if (a.down) shell.console(now_ms, [](Context& c) { if (c.ui.shift) c.ui.shift_used = true; c.time_correct(); });
+        }
+        else if (ctl == "rec_quantize") {
+            if (a.down) {
+                shell.console(now_ms, [](Context& c) {
+                    if (c.ui.shift) c.ui.shift_used = true;
+                    auto& settings = c.ui.settings;
+                    settings.rec_quantize = !settings.rec_quantize;
+                    const std::string said = std::string("Rec Quantize") + (settings.rec_quantize ? " on" : " off");
+                    c.notice(ui::Icon::Magnet, said, said);
+                    if (c.store) c.store->save_settings(settings.text());
+                    if (stock_sequencer()) {
+                        c.project.stock_seq.on = true;
+                        c.project.stock_seq.rec_quantize = settings.rec_quantize;
+                        c.dirty = true;
+                    }
+                });
+            }
+        }
+        else if (ctl == "capture") {
+            if (a.down) shell.console(now_ms, [](Context& c) { if (c.ui.shift) c.ui.shift_used = true; c.capture(); });
+        }
+        else if (ctl == "metronome") {
+            if (a.down) {
+                shell.console(now_ms, [](Context& c) {
+                    if (c.ui.shift) c.ui.shift_used = true;
+                    c.set_click((c.ui.settings.click + 1u) % 3u);
+                    static const char* const modes[] {"Metronome off", "Metronome on", "Metronome on rec"};
+                    static const char* const stock[] {"Metronome off", "Metronome on", "Metronome: rec"};
+                    c.notice(ui::Icon::Metro, modes[c.ui.settings.click % 3u], stock[c.ui.settings.click % 3u]);
+                });
+            }
+        }
+        else if (ctl == "loop") send_button(shell, SurfaceButton::Loop, a.down, now_ms);
+        else if (ctl == "tap_tempo") send_button(shell, SurfaceButton::TapTempo, a.down, now_ms);
+        else if (ctl == "bank_next") send_button(shell, SurfaceButton::PadBank, a.down, now_ms);
+        else if (ctl == "undo") { if (a.down) shell.console(now_ms, [](Context& c) { c.undo(); }); }
+        else if (ctl == "redo") { if (a.down) shell.console(now_ms, [](Context& c) { c.redo(); }); }
+        else if (ctl == "panic") { if (a.down) shell.midi_panic(now_ms); }
+        else if (ctl == "back") { if (a.down) shell.console(now_ms, [](Context& c) { c.back(); }); }
+        return;
+    }
+    case Action::Kind::None:
+        return;
+    }
+}
+
+} // namespace melodee::controllers

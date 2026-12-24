@@ -3,6 +3,7 @@
 #pragma once
 #include "melodee/console/console.h"
 #include "melodee/console/frame.h"
+#include "melodee/controllers/controller_bridge.h"
 #include "melodee/move/move_layer.h"
 #include "melodee/shell/screen_reader.h"
 #include "melodee/move_screens/screen.h"
@@ -78,6 +79,7 @@ private:
     melodee::Shell shell;
     melodee::console::Console console {shell}; // a game controller's NAV and LIVE (melodee/console/), on the shell
     melodee::move::MoveLayer move_layer {shell}; // Ableton Move's controls (melodee/move/), on the shell
+    melodee::controllers::ControllerBridge controllers; // external USB MIDI controller plugins (Melodee/Controllers/)
     std::atomic<bool> console_home {false};    // the screen found a panel with room: the MIDI thread opens the home once
     bool console_homed = false;                // screen thread: asked already
     melodee::SampleLibrary library; // service thread: files on the card

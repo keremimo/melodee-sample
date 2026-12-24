@@ -173,6 +173,8 @@ struct Settings {
     // USB-C port role: 0 off = gadget (peripheral, as the stock app) and 1 on = host. Changed in Settings'
     // SYSTEM door: and the new role is applied at once (shell/usb_host.cpp).
     uint8_t usb_port = 0;
+    // Opt-in persistence for USB host mode at boot (off by default, written as usb_host_boot=1 in Melodee/settings).
+    bool usb_host_boot = false;
     // The USB DEVICE page (SYSTEM, DEVICES, Push): the audio device in use on the port while it is a USB host, and its
     // three cards: where the main mix plays (0 the jacks, 1 the device, 2 both), the device's out level after MAIN
     // VOLUME (-24..+6 dB) and the gain on what it sends in (-24..+24 dB). Kept per device name (usb_dev_kept, the
@@ -628,6 +630,7 @@ struct Settings {
             << "\nscreen_mirror=" << int(mirror) << "\nmirror_size=" << int(mirror_size) << "\nmirror_fps=" << int(mirror_fps)
             << "\nfile_sharing_on=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nshelf_order=" << int(shelf_order)
             << "\nscale_keys=" << int(scale_keys) << '\n';
+        if (usb_host_boot) out << "usb_host_boot=1\n";
         if (stock_levels_scale) out << "stock_levels_scale=" << int(stock_levels_scale) << '\n';
         if (stock_levels_origin != 3) out << "stock_levels_origin=" << int(stock_levels_origin) << '\n';
         if (!stock_fader_on) out << "stock_fader_on=0\n";
@@ -760,6 +763,7 @@ struct Settings {
             else if (key == "mirror_size") mirror_size = uint8_t(std::clamp(value, 0, int(ScreenMirror::size_count) - 1)); // 1920 x 1440 and up: 1280 x 960
             else if (key == "mirror_fps") mirror_fps = value >= 60 ? 60 : 30;
             else if (key == "scale_keys") scale_keys = value != 0;
+            else if (key == "usb_host_boot") usb_host_boot = value != 0;
             else if (key == "stock_levels_scale") stock_levels_scale = uint8_t(std::clamp(value, 0, 18));
             else if (key == "stock_fader_on") stock_fader_on = value != 0;
             else if (key == "stock_fader_target") stock_fader_target = uint8_t(std::clamp(value, 0, 6));
