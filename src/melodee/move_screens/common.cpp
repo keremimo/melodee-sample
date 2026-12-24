@@ -120,12 +120,16 @@ std::array<Cell, 8> knob_cells(const Snapshot& s) {
         if (knob_turned(s)) out[size_t(s.ui.knob_turned) % 8].turning = true;
         return out;
     }
-    const auto main = page_bindings(s.project, s.ui, s.pattern, false);
-    const auto shifted = page_bindings(s.project, s.ui, s.pattern, true);
-    for (unsigned n = 0; n < 3; ++n) {
-        out[n] = cell_of(s, main[n]);
-        // A knob 4-6 whose card has no Shift job turns the card itself: its cell stays empty.
-        if (shifted[n].bound() && !(shifted[n].kind == main[n].kind && shifted[n].id == main[n].id)) out[n + 3] = cell_of(s, shifted[n]);
+    if (const auto win = plugin_window_knobs(s.project, s.ui, s.pattern); win.on) {
+        for (unsigned n = 0; n < 6; ++n) out[n] = cell_of(s, win.knobs[n]);
+    } else {
+        const auto main = page_bindings(s.project, s.ui, s.pattern, false);
+        const auto shifted = page_bindings(s.project, s.ui, s.pattern, true);
+        for (unsigned n = 0; n < 3; ++n) {
+            out[n] = cell_of(s, main[n]);
+            // A knob 4-6 whose card has no Shift job turns the card itself: its cell stays empty.
+            if (shifted[n].bound() && !(shifted[n].kind == main[n].kind && shifted[n].id == main[n].id)) out[n + 3] = cell_of(s, shifted[n]);
+        }
     }
     const auto f = fader_shown(s);
     if (f.value) {
