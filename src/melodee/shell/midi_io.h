@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <vector>
 
 // MIDI in and out on the MIDI thread (parity phase 9), as MIDI Config says.
@@ -109,8 +109,17 @@ private:
     std::atomic<bool> mtc_leads {false};
     std::atomic<unsigned> mtc_state {0}, mtc_rate {25}, mtc_code {0}, mtc_jumps {0};
     ControllerFilter controller_filter;
-    // Per-port held note tracking so a claimed NoteOff only releases notes started by that port.
-    std::unordered_map<std::string, std::array<std::bitset<128>, track_count>> held_by_port_;
+    // Fixed-capacity per-port held note table (zero heap allocation on MIDI thread)
+    // so a claimed NoteOff or AllNotesOff only releases notes started by that port.
+    static constexpr size_t max_tracked_ports = 32;
+    struct PortHeld {
+        char address[64] {};
+        bool used = false;
+        std::array<std::bitset<128>, track_count> tracks {};
+    };
+    std::array<PortHeld, max_tracked_ports> held_by_port_ {};
+    PortHeld* find_port_held(std::string_view address, bool create);
+    void clear_held_by_port();
 };
 
 } // namespace melodee

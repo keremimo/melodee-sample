@@ -888,7 +888,16 @@ void MelodeeApp::service(Hardware& hardware) {
         store.service(hardware);
     }
     modules_service(hardware);
-    controllers.service(hardware, library.card(), now_ms());
+    if (shell.leaving() || shell.powering_off()) {
+        if (!controllers_stopped) {
+            controllers.shutdown();
+            controllers_stopped = true;
+            controllers_stopped_at = now_ms();
+            session().wake_midi();
+        }
+    } else {
+        controllers.service(hardware, library.card(), now_ms());
+    }
     // POWER OFF on the Exit sheet, once the project is saved; if the MPC will not turn off, the stock app instead. A
     // device whose power key asks (Ableton Move) is answered yes, and turns itself off.
     if (shell.powering_off() && !power_off_asked) {
@@ -1040,6 +1049,7 @@ void MelodeeApp::card_access(Hardware& hardware) {
         card_looked_at = 0;
         library.rescan();
         store.rescan();
+        shell.notify_card_returned();
     }
     CardNote note = card_note;
     if (note == CardNote::None && !now.message.empty()) {
@@ -1264,6 +1274,7 @@ void MelodeeApp::web_service(Hardware& hardware) {
     if (web.take_files_changed()) { // the page added or deleted something: the browser, projects and plug-ins look again
         library.rescan();
         store.rescan();
+        shell.notify_card_returned();
         plugins.card_changed();
     }
 }

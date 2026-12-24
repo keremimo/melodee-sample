@@ -1577,7 +1577,11 @@ void Context::change_setting(unsigned row, int way) {
     if (row == Settings::MuteKind) send_mute_kind();
     if (row == Settings::SliceFade) send_slice_fade();
     if (row == Settings::MetronomeSound) send_click(true); // heard as it is picked
-    if (row == Settings::UsbPort) { ui.usb_port_user_set = true; apply_usb_port(); }
+    if (row == Settings::UsbPort) {
+        ui.usb_port_user_set = true;
+        if (ui.settings.usb_port == 0) ui.settings.usb_host_boot = false;
+        apply_usb_port();
+    }
     if (row == Settings::UsbDevOut || row == Settings::UsbDevLevel || row == Settings::UsbDevGain) ui.settings.keep_usb_device();
     if (store) store->save_settings(ui.settings.text());
 }
@@ -1629,7 +1633,11 @@ void Context::set_setting(unsigned row, unsigned value) {
     if (row == Settings::MuteKind) send_mute_kind();
     if (row == Settings::SliceFade) send_slice_fade();
     if (row == Settings::MetronomeSound) send_click(true); // heard as it is picked
-    if (row == Settings::UsbPort) { ui.usb_port_user_set = true; apply_usb_port(); }
+    if (row == Settings::UsbPort) {
+        ui.usb_port_user_set = true;
+        if (ui.settings.usb_port == 0) ui.settings.usb_host_boot = false;
+        apply_usb_port();
+    }
     if (row == Settings::UsbDevOut || row == Settings::UsbDevLevel || row == Settings::UsbDevGain) ui.settings.keep_usb_device();
     settings_save_at = std::max<uint32_t>(now, 1) + 1000; // pots move in many steps: the card gets the last
 }

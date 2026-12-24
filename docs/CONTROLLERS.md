@@ -16,11 +16,14 @@ Melodee scans the SD card at:
     driver.js
 ```
 
-Folders are read in name order when the card is mounted. Because everything
+Folders are read in name order when the card is mounted (adding or editing a
+driver on the card takes effect after remounting the card or restarting
+Melodee). Because everything
 lives under `Melodee/`, controller drivers survive Melodee updates untouched.
 Direct USB controllers on the MPC Sample require **Settings > SYSTEM > USB
 host** (`On`) with a powered USB hub; adding `usb_host_boot=1` to
-`Melodee/settings` opts into enabling USB host mode automatically at boot.
+`Melodee/settings` opts into enabling USB host mode automatically at boot
+(switching **USB host** back to `Off` in Settings clears `usb_host_boot`).
 
 ## Manifest (`controller.json`)
 
@@ -60,12 +63,23 @@ host** (`On`) with a powered USB hub; adding `usb_host_boot=1` to
 QuickJS never runs on the audio thread or the real-time MIDI thread:
 
 - The MIDI thread only checks whether an inbound port address is claimed
-  (`consume_ports`), copies watched packets into a bounded queue, and drains
-  outbound MIDI packets, shell actions and header notices produced by scripts.
+  (`consume_ports`) or listened to via `onMidi`, copies watched packets into a
+  fixed-capacity ring buffer with zero heap allocations, and drains outbound
+  MIDI packets, shell actions (capped per pass with `KnobTurn` coalescing and
+  protected `down: false` release edges) and header notices produced by scripts.
 - The service thread scans `Melodee/Controllers/`, reconciles hotplugged ports,
   drains inbound MIDI into `onMidi`, runs interval timers, and pushes state
   diffs to `onState`. Each driver runs in an isolated QuickJS runtime with an
-  8 MB memory cap; uncaught JS exceptions are logged without crashing Melodee.
+  8 MB memory cap, a 50 ms per-call execution deadline, and a 60 ms per-tick
+  total budget (deferring excess inbound packets to the next tick). Uncaught JS
+  exceptions are logged without crashing Melodee.
+- If a driver exceeds the 50 ms per-call deadline, it is marked faulted: held
+  `shift` and `press` controls are released natively, a timeout notice is
+  flashed, `onDisconnect` is skipped so a hung script cannot block shutdown,
+  and its `consume_ports` remain claimed until unplugged or remounted so
+  mirrored control ports do not double-trigger notes. Drivers that fail during
+  startup are blacklisted for their current port set instead of being retried
+  on every port scan.
 
 ## Script API (`host`)
 
@@ -81,6 +95,7 @@ QuickJS never runs on the audio thread or the real-time MIDI thread:
     trackIndex, trackName, trackColor, pageName, stageName,
     bpm, playing, recording, shift, padBank, knobMode,
     knobs: [{ index, label, shortLabel, value, fill, bipolar, active }],
+    mixerLevels: [0..127, ...], // 8 track levels for the active bank of 8 tracks
     touchedKnob, touchedAgeMs,
     pads: [{ index, active, populated, muted, color }]
   }
@@ -90,7 +105,7 @@ QuickJS never runs on the audio thread or the real-time MIDI thread:
   for `role`. Returns `true` when queued.
 - `host.action(name, arg)`: queues a shell action:
   - `"knob_turn"`: `{ index: 0..7, delta: int, fine: bool, layer: "page"|"mixer" }`
-  - `"knob_set"`: `{ index: 0..7, value: 0..127, fine: bool, layer: "page"|"mixer" }`
+  - `"knob_set"`: `{ index: 0..7, value: 0..127, layer: "page"|"mixer" }` (`fine` is ignored for absolute `knob_set`)
   - `"wheel"`: `{ delta: int, shift: bool }`
   - `"shift"`: `{ held: bool }`
   - `"press"`: `{ control, down: bool }` where `control` is one of:

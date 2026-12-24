@@ -178,7 +178,7 @@ void test_core_host(const std::filesystem::path& tmp_dir) {
     check(host.claims_input("hw:1,0,2"), "plugin port claimed in consume_ports");
 
     auto out = drain_outbound(host);
-    check(out.size() == 1 && out[0].address == "hw:1,0,1" && out[0].packet.size == 6 && out[0].packet.bytes[0] == 0xF0,
+    check(out.size() == 1 && std::string_view(out[0].address) == "hw:1,0,1" && out[0].packet.size == 6 && out[0].packet.bytes[0] == 0xF0,
           "onConnect emitted Inquiry SysEx on daw port");
     check(wakes >= 1, "wake callback invoked on outbound sendMidi");
 
@@ -207,13 +207,13 @@ void test_core_host(const std::filesystem::path& tmp_dir) {
     auto acts = drain_actions(host);
     check(acts.size() == 5, "5 actions decoded (knob_turn, knob_set, wheel, press, shift)");
     if (acts.size() == 5) {
-        check(acts[0].kind == Action::Kind::KnobTurn && acts[0].index == 0 && acts[0].delta == -1 && acts[0].layer == "page",
+        check(acts[0].kind == Action::Kind::KnobTurn && acts[0].index == 0 && acts[0].delta == -1 && std::string_view(acts[0].layer) == "page",
               "knob_turn relative -1 decoded");
-        check(acts[1].kind == Action::Kind::KnobSet && acts[1].index == 1 && acts[1].value == 64 && acts[1].fine && acts[1].layer == "mixer",
+        check(acts[1].kind == Action::Kind::KnobSet && acts[1].index == 1 && acts[1].value == 64 && acts[1].fine && std::string_view(acts[1].layer) == "mixer",
               "knob_set mixer decoded");
         check(acts[2].kind == Action::Kind::Wheel && acts[2].delta == 1 && acts[2].shift,
               "wheel shift+1 decoded");
-        check(acts[3].kind == Action::Kind::Press && acts[3].control == "play" && acts[3].down,
+        check(acts[3].kind == Action::Kind::Press && std::string_view(acts[3].control) == "play" && acts[3].down,
               "press play down decoded");
         check(acts[4].kind == Action::Kind::Shift && acts[4].down,
               "shift held decoded");
@@ -240,7 +240,7 @@ void test_core_host(const std::filesystem::path& tmp_dir) {
     // Timers: setInterval(500) created at 1000ms -> fires at 1500ms, 2000ms, then cleared
     host.tick(1500, &st);
     auto t1 = drain_outbound(host);
-    check(t1.size() == 1 && t1[0].address == "hw:1,0,2" && t1[0].packet.bytes[2] == 1, "timer fired #1 at 1500ms");
+    check(t1.size() == 1 && std::string_view(t1[0].address) == "hw:1,0,2" && t1[0].packet.bytes[2] == 1, "timer fired #1 at 1500ms");
 
     host.tick(2000, &st);
     auto t2 = drain_outbound(host);
@@ -411,7 +411,7 @@ void test_generic_control_surface(const std::filesystem::path& tmp_dir) {
     host.tick(1100, &st);
 
     auto state_out = drain_outbound(host);
-    check(state_out.size() == 2 && state_out[0].packet.size == 208 && state_out[1].address == "hw:2,0,0",
+    check(state_out.size() == 2 && state_out[0].packet.size == 208 && std::string_view(state_out[1].address) == "hw:2,0,0",
           "onState emitted 208-byte SysEx display update and pad LED feedback");
 
     // Relative encoder, wheel, momentary click, layer toggle, and pulse transport + Shift combos
@@ -434,14 +434,14 @@ void test_generic_control_surface(const std::filesystem::path& tmp_dir) {
     auto acts = drain_actions(host);
     auto has_press = [&](const std::string& ctl, bool down) {
         return std::any_of(acts.begin(), acts.end(), [&](const Action& a) {
-            return a.kind == Action::Kind::Press && a.control == ctl && a.down == down;
+            return a.kind == Action::Kind::Press && std::string_view(a.control) == ctl && a.down == down;
         });
     };
     check(std::any_of(acts.begin(), acts.end(), [](const Action& a) {
-        return a.kind == Action::Kind::KnobTurn && a.index == 1 && a.delta == 3 && a.layer == "page";
+        return a.kind == Action::Kind::KnobTurn && a.index == 1 && a.delta == 3 && std::string_view(a.layer) == "page";
     }), "relative encoder emitted knob_turn");
     check(std::any_of(acts.begin(), acts.end(), [](const Action& a) {
-        return a.kind == Action::Kind::KnobSet && a.index == 0 && a.value == 90 && a.layer == "mixer";
+        return a.kind == Action::Kind::KnobSet && a.index == 0 && a.value == 90 && std::string_view(a.layer) == "mixer";
     }), "absolute encoder emitted knob_set on active mixer layer");
     check(std::any_of(acts.begin(), acts.end(), [](const Action& a) {
         return a.kind == Action::Kind::Wheel && a.delta == -1;
@@ -489,6 +489,11 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         host.update_ports(ports, 100);
         check(host.active_count() == 0, "eval infinite loop fails to attach");
         check(logs.size() == 1 && logs[0].find("timed out") != std::string::npos, "eval timeout logged once");
+
+        // Re-running update_ports with identical ports must NOT retry the failed driver
+        host.update_ports(ports, 600);
+        check(host.active_count() == 0, "blacklisted eval-failed driver not retried");
+        check(logs.size() == 1, "blacklisted driver produced no retry log spam");
     }
 
     // 2. Callback-time infinite loop faults driver, releases held controls, emits notice,
@@ -533,13 +538,14 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         host.tick(105);
         auto held_actions = drain_actions(host);
         check(held_actions.size() == 2 && held_actions[0].kind == Action::Kind::Shift && held_actions[0].down &&
-                  held_actions[1].kind == Action::Kind::Press && held_actions[1].control == "minus" && held_actions[1].down,
+                  held_actions[1].kind == Action::Kind::Press && std::string_view(held_actions[1].control) == "minus" && held_actions[1].down,
               "driver held shift and minus prior to fault");
 
         // Trigger timeout in onMidi
         host.on_midi("hw:9,1,0", make_packet({0xB0, 0x02, 0x01}));
         host.tick(110);
         check(logs.size() == 1 && logs[0].find("timed out") != std::string::npos, "callback timeout logged once");
+        check(host.active_count() == 0, "active_count excludes faulted instance");
         check(host.claims_input("hw:9,1,0"), "faulted driver keeps consume_ports claimed");
 
         auto fault_notices = drain_notices(host);
@@ -550,7 +556,7 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         bool shift_up = false, minus_up = false;
         for (const auto& a : released) {
             if (a.kind == Action::Kind::Shift && !a.down) shift_up = true;
-            if (a.kind == Action::Kind::Press && a.control == "minus" && !a.down) minus_up = true;
+            if (a.kind == Action::Kind::Press && std::string_view(a.control) == "minus" && !a.down) minus_up = true;
         }
         check(shift_up && minus_up, "timeout natively releases held shift and minus");
 
@@ -595,9 +601,84 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         bool shift_up = false, plus_up = false;
         for (const auto& a : released) {
             if (a.kind == Action::Kind::Shift && !a.down) shift_up = true;
-            if (a.kind == Action::Kind::Press && a.control == "plus" && !a.down) plus_up = true;
+            if (a.kind == Action::Kind::Press && std::string_view(a.control) == "plus" && !a.down) plus_up = true;
         }
         check(shift_up && plus_up, "disconnect natively releases held shift and plus");
+    }
+
+    // 4. Action ring coalescing, release-edge protection, role-filtered watching, and mixerLevels
+    {
+        const auto dir = tmp_root / "safety_ring_and_mixer";
+        const auto drv = dir / "ring-drv";
+        write_text(drv / "controller.json", R"({
+            "api_version": 1,
+            "id": "ring-drv",
+            "name": "Ring & Mixer",
+            "entry": "driver.js",
+            "ports": {
+                "midi": { "match": ["RingDev", "MIDI"] },
+                "ctrl": { "match": ["RingDev", "CTRL"] }
+            },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv / "driver.js", R"(
+            host.onMidi("ctrl", function(bytes) {
+                if (bytes[0] === 0xB0 && bytes[1] === 0x01) {
+                    for (var i = 0; i < 5; i++) {
+                        host.action("knob_turn", { index: 2, delta: 1, fine: false, layer: "page" });
+                    }
+                } else if (bytes[0] === 0xB0 && bytes[1] === 0x02) {
+                    host.action("shift", { held: false });
+                    for (var j = 0; j < 300; j++) {
+                        host.action("wheel", { delta: 1, shift: false });
+                    }
+                }
+            });
+            host.onState(function(st) {
+                host.notice("MIX:" + st.mixerLevels.join(","));
+            });
+        )");
+
+        ControllerHost host;
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {
+            {"hw:8,0,0", "RingDev", "RingDev MIDI", "usb", true, true, false},
+            {"hw:8,0,1", "RingDev", "RingDev CTRL", "usb", true, true, false},
+        };
+        host.update_ports(ports, 100);
+        check(host.active_count() == 1, "ring-drv attached");
+
+        // Flood 600 notes on unlistened non-consumed "midi" port after 1 ctrl message:
+        // because "midi" has no onMidi listener, it must NOT evict the "ctrl" packet!
+        host.on_midi("hw:8,0,1", make_packet({0xB0, 0x01, 0x01}));
+        bool all_passed = true;
+        for (int i = 0; i < 600; ++i) {
+            if (host.on_midi("hw:8,0,0", make_packet({0x90, 60, 100}))) all_passed = false;
+        }
+        check(all_passed, "unlistened non-consumed midi passes through");
+
+        HostState st;
+        st.mixer_levels = {10, 20, 30, 40, 50, 60, 70, 127};
+        host.tick(110, &st);
+
+        auto coalesced = drain_actions(host);
+        check(coalesced.size() == 1 && coalesced[0].kind == Action::Kind::KnobTurn &&
+                  coalesced[0].index == 2 && coalesced[0].delta == 5,
+              "consecutive KnobTurns coalesced & unlistened midi did not flood inbound ring");
+
+        auto mix_notices = drain_notices(host);
+        check(mix_notices.size() == 1 && mix_notices[0] == "MIX:10,20,30,40,50,60,70,127",
+              "state.mixerLevels exposed accurately to JS");
+
+        // Overflow action ring: Shift(false) release edge must survive 300 wheel actions
+        host.on_midi("hw:8,0,1", make_packet({0xB0, 0x02, 0x01}));
+        host.tick(120, &st);
+        auto overflow_acts = drain_actions(host);
+        bool release_survived = std::any_of(overflow_acts.begin(), overflow_acts.end(), [](const Action& a) {
+            return a.kind == Action::Kind::Shift && !a.down;
+        });
+        check(overflow_acts.size() == 256 && release_survived,
+              "down=false release edge survived action ring overflow");
     }
 
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect

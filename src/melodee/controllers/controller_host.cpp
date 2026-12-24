@@ -21,6 +21,28 @@ uint64_t monotonic_ms() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+template <size_t N>
+void copy_cstr(char (&dst)[N], std::string_view src) {
+    const size_t len = std::min(src.size(), N - 1);
+    if (len > 0) std::memcpy(dst, src.data(), len);
+    dst[len] = '\0';
+}
+
+std::string ports_signature(const std::unordered_map<std::string, MatchedPort>& matched) {
+    std::vector<std::string> parts;
+    parts.reserve(matched.size());
+    for (const auto& [role, mp] : matched) {
+        parts.push_back(role + "=" + mp.input_address + "|" + mp.output_address);
+    }
+    std::sort(parts.begin(), parts.end());
+    std::string sig;
+    for (const auto& p : parts) {
+        sig += p;
+        sig += ';';
+    }
+    return sig;
+}
+
 std::string to_lower_ascii(std::string s) {
     for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -333,6 +355,12 @@ JSValue build_state_object(JSContext* ctx, const HostState& s) {
     }
     JS_SetPropertyStr(ctx, obj, "knobs", knobs);
 
+    JSValue mixer = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < s.mixer_levels.size(); ++i) {
+        JS_SetPropertyUint32(ctx, mixer, i, JS_NewInt32(ctx, int32_t(s.mixer_levels[i])));
+    }
+    JS_SetPropertyStr(ctx, obj, "mixerLevels", mixer);
+
     JSValue pads = JS_NewArray(ctx);
     for (uint32_t i = 0; i < s.pads.size(); ++i) {
         const auto& p = s.pads[i];
@@ -414,6 +442,7 @@ bool state_differs(const HostState& a, const HostState& b) {
             return true;
         }
     }
+    if (a.mixer_levels != b.mixer_levels) return true;
     for (size_t i = 0; i < a.pads.size(); ++i) {
         const auto& pa = a.pads[i];
         const auto& pb = b.pads[i];
@@ -456,6 +485,7 @@ struct ControllerHost::Instance {
     static constexpr size_t max_listeners_per_event = 64;
     static constexpr size_t max_timers = 32;
     static constexpr uint64_t js_call_budget_ms = 50;
+    static constexpr uint64_t js_tick_budget_ms = 60;
 
     bool state_sent = false;
     HostState last_state;
@@ -465,6 +495,14 @@ struct ControllerHost::Instance {
     bool held_shift = false;
     std::vector<std::string> held_press_controls;
 
+    bool listens_to_role(const std::string& role) const {
+        if (faulted) return false;
+        for (const auto& l : on_midi) {
+            if (l.role == role || l.role == "*") return true;
+        }
+        return false;
+    }
+
     void release_held_controls() {
         if (!host) return;
         if (held_shift) {
@@ -472,16 +510,30 @@ struct ControllerHost::Instance {
             Action a;
             a.kind = Action::Kind::Shift;
             a.down = false;
-            host->enqueue_action(std::move(a));
+            host->enqueue_action(a);
         }
         for (const auto& ctl : held_press_controls) {
             Action a;
             a.kind = Action::Kind::Press;
-            a.control = ctl;
+            copy_cstr(a.control, ctl);
             a.down = false;
-            host->enqueue_action(std::move(a));
+            host->enqueue_action(a);
         }
         held_press_controls.clear();
+    }
+
+    void free_callbacks() {
+        if (!ctx) return;
+        for (auto& v : on_connect) JS_FreeValue(ctx, v);
+        for (auto& v : on_disconnect) JS_FreeValue(ctx, v);
+        for (auto& v : on_state) JS_FreeValue(ctx, v);
+        for (auto& l : on_midi) JS_FreeValue(ctx, l.fn);
+        for (auto& t : timers) JS_FreeValue(ctx, t.fn);
+        on_connect.clear();
+        on_disconnect.clear();
+        on_state.clear();
+        on_midi.clear();
+        timers.clear();
     }
 
     static int interrupt_handler(JSRuntime*, void* opaque) {
@@ -491,6 +543,7 @@ struct ControllerHost::Instance {
             if (!self->faulted) {
                 self->faulted = true;
                 self->release_held_controls();
+                self->host->routing_dirty_ = true;
                 self->host->emit_log(self->manifest.id, "script execution timed out; disabling controller");
                 self->host->enqueue_notice(self->manifest.id + ": disabled after script timeout");
             }
@@ -517,6 +570,7 @@ struct ControllerHost::Instance {
 
     void teardown() {
         if (!ctx) return;
+        if (rt) JS_UpdateStackTop(rt);
         if (connected && !faulted) {
             connected = false;
             const size_t count = on_disconnect.size();
@@ -530,16 +584,7 @@ struct ControllerHost::Instance {
             connected = false;
         }
         release_held_controls();
-        for (auto& v : on_connect) JS_FreeValue(ctx, v);
-        for (auto& v : on_disconnect) JS_FreeValue(ctx, v);
-        for (auto& v : on_state) JS_FreeValue(ctx, v);
-        for (auto& l : on_midi) JS_FreeValue(ctx, l.fn);
-        for (auto& t : timers) JS_FreeValue(ctx, t.fn);
-        on_connect.clear();
-        on_disconnect.clear();
-        on_state.clear();
-        on_midi.clear();
-        timers.clear();
+        free_callbacks();
         JS_FreeContext(ctx);
         ctx = nullptr;
         if (rt) {
@@ -618,6 +663,7 @@ struct ControllerHost::Instance {
                 return JS_ThrowRangeError(ctx, "onMidi listener limit exceeded");
             }
             self->on_midi.push_back({js_to_string(ctx, argv[0]), JS_DupValue(ctx, argv[1])});
+            self->host->routing_dirty_ = true;
         }
         return JS_UNDEFINED;
     }
@@ -630,12 +676,12 @@ struct ControllerHost::Instance {
         if (it == self->matched.end() || it->second.output_address.empty()) return JS_FALSE;
 
         OutboundMidi out;
-        out.address = it->second.output_address;
+        copy_cstr(out.address, it->second.output_address);
         if (!extract_midi_bytes(ctx, argv[1], out.packet)) {
             self->host->emit_log(self->manifest.id, "sendMidi(" + role + "): invalid or >256-byte payload");
             return JS_FALSE;
         }
-        self->host->enqueue_outbound(std::move(out));
+        self->host->enqueue_outbound(out);
         return JS_TRUE;
     }
 
@@ -647,21 +693,23 @@ struct ControllerHost::Instance {
         Action a;
         if (name == "knob_turn") {
             a.kind = Action::Kind::KnobTurn;
-            a.layer = "page";
+            copy_cstr(a.layer, "page");
             if (JS_IsObject(arg)) {
                 get_prop_int(ctx, arg, "index", a.index);
                 get_prop_int(ctx, arg, "delta", a.delta);
                 get_prop_bool(ctx, arg, "fine", a.fine);
-                get_prop_string(ctx, arg, "layer", a.layer);
+                std::string layer;
+                if (get_prop_string(ctx, arg, "layer", layer)) copy_cstr(a.layer, layer);
             }
         } else if (name == "knob_set") {
             a.kind = Action::Kind::KnobSet;
-            a.layer = "page";
+            copy_cstr(a.layer, "page");
             if (JS_IsObject(arg)) {
                 get_prop_int(ctx, arg, "index", a.index);
                 get_prop_int(ctx, arg, "value", a.value);
                 get_prop_bool(ctx, arg, "fine", a.fine);
-                get_prop_string(ctx, arg, "layer", a.layer);
+                std::string layer;
+                if (get_prop_string(ctx, arg, "layer", layer)) copy_cstr(a.layer, layer);
             }
         } else if (name == "wheel") {
             a.kind = Action::Kind::Wheel;
@@ -672,14 +720,16 @@ struct ControllerHost::Instance {
         } else if (name == "press") {
             a.kind = Action::Kind::Press;
             a.down = true;
+            std::string ctl;
             if (JS_IsObject(arg)) {
-                get_prop_string(ctx, arg, "control", a.control);
+                get_prop_string(ctx, arg, "control", ctl);
                 get_prop_bool(ctx, arg, "down", a.down);
             }
-            if (!a.control.empty()) {
-                auto it = std::find(self->held_press_controls.begin(), self->held_press_controls.end(), a.control);
+            copy_cstr(a.control, ctl);
+            if (!ctl.empty()) {
+                auto it = std::find(self->held_press_controls.begin(), self->held_press_controls.end(), ctl);
                 if (a.down) {
-                    if (it == self->held_press_controls.end()) self->held_press_controls.push_back(a.control);
+                    if (it == self->held_press_controls.end()) self->held_press_controls.push_back(ctl);
                 } else if (it != self->held_press_controls.end()) {
                     self->held_press_controls.erase(it);
                 }
@@ -694,7 +744,7 @@ struct ControllerHost::Instance {
             self->host->emit_log(self->manifest.id, "unknown action: " + name);
             return JS_UNDEFINED;
         }
-        self->host->enqueue_action(std::move(a));
+        self->host->enqueue_action(a);
         return JS_UNDEFINED;
     }
 
@@ -732,7 +782,7 @@ struct ControllerHost::Instance {
         auto* self = self_of(ctx);
         if (argc < 1) return JS_UNDEFINED;
         std::string text = js_to_string(ctx, argv[0]);
-        if (!text.empty()) self->host->enqueue_notice(std::move(text));
+        if (!text.empty()) self->host->enqueue_notice(text);
         return JS_UNDEFINED;
     }
 
@@ -957,6 +1007,7 @@ void ControllerHost::set_controllers_dir(const std::string& dir) {
 
 void ControllerHost::rescan() {
     shutdown();
+    failed_signatures_.clear();
     manifests_ = discover_controllers(controllers_dir_);
     if (ports_known_) {
         update_ports(last_ports_, current_now_ms_);
@@ -985,6 +1036,7 @@ void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint6
         const auto m_it = std::find_if(manifests_.begin(), manifests_.end(),
                                        [&](const ControllerManifest& m) { return m.id == (*it)->manifest.id; });
         if (m_it == manifests_.end()) {
+            failed_signatures_.erase((*it)->manifest.id);
             it = instances_.erase(it);
             changed = true;
             continue;
@@ -996,8 +1048,30 @@ void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint6
             if (mp.matched()) { any = true; break; }
         }
         if (!any || !map_same((*it)->matched, now_matched)) {
+            failed_signatures_.erase((*it)->manifest.id);
             it = instances_.erase(it);
             changed = true;
+            continue;
+        }
+        ++it;
+    }
+
+    // Clear stale failure entries whose ports vanished or changed.
+    for (auto it = failed_signatures_.begin(); it != failed_signatures_.end();) {
+        const auto m_it = std::find_if(manifests_.begin(), manifests_.end(),
+                                       [&](const ControllerManifest& m) { return m.id == it->first; });
+        if (m_it == manifests_.end()) {
+            it = failed_signatures_.erase(it);
+            continue;
+        }
+        auto now_matched = match_ports(*m_it, open_ports);
+        bool any = false;
+        for (const auto& [role, mp] : now_matched) {
+            (void)role;
+            if (mp.matched()) { any = true; break; }
+        }
+        if (!any || ports_signature(now_matched) != it->second) {
+            it = failed_signatures_.erase(it);
             continue;
         }
         ++it;
@@ -1016,59 +1090,97 @@ void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint6
         }
         if (!any) continue;
 
+        const std::string sig = ports_signature(matched);
+        auto fit = failed_signatures_.find(m.id);
+        if (fit != failed_signatures_.end() && fit->second == sig) continue;
+
         auto inst = std::make_unique<Instance>();
         if (inst->start(this, m, std::move(matched))) {
             instances_.push_back(std::move(inst));
             changed = true;
+        } else {
+            failed_signatures_[m.id] = sig;
         }
     }
 
-    if (changed) rebuild_routing_tables();
+    if (changed || routing_dirty_) {
+        routing_dirty_ = false;
+        rebuild_routing_tables();
+    }
 }
 
 void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
     current_now_ms_ = now_ms;
+    const uint64_t tick_deadline = monotonic_ms() + Instance::js_tick_budget_ms;
 
-    // 1. Drain inbound MIDI queue without holding lock while executing JS.
-    std::deque<InboundMidi> batch;
-    {
-        std::lock_guard<std::mutex> lock(in_lock_);
-        batch.swap(inbound_);
-    }
-    for (const auto& msg : batch) {
+    // 1. Drain inbound MIDI queue within per-tick wall-clock budget (leave remainder queued).
+    for (;;) {
+        if (monotonic_ms() >= tick_deadline) break;
+        InboundMidi msg;
+        {
+            std::lock_guard<std::mutex> lock(in_lock_);
+            if (in_count_ == 0) break;
+            msg = inbound_[in_head_];
+            in_head_ = (in_head_ + 1) % max_inbound;
+            --in_count_;
+        }
+        const std::string addr(msg.address);
         for (auto& inst : instances_) {
-            inst->dispatch_midi(msg.address, msg.packet);
+            inst->dispatch_midi(addr, msg.packet);
         }
     }
 
-    // 2. Fire due JS interval timers.
+    // 2. Fire due JS interval timers (within tick budget).
     for (auto& inst : instances_) {
+        if (monotonic_ms() >= tick_deadline) break;
         inst->fire_timers(now_ms);
     }
 
-    // 3. Push state diffs to onState listeners.
+    // 3. Push state diffs to onState listeners (within tick budget).
     if (state) {
         for (auto& inst : instances_) {
+            if (monotonic_ms() >= tick_deadline) break;
             inst->push_state(*state);
         }
+    }
+
+    // 4. Clean up newly faulted instances (free callbacks & timers, keep consume_ports claimed).
+    for (auto& inst : instances_) {
+        if (inst->faulted && (!inst->on_midi.empty() || !inst->timers.empty() || !inst->on_state.empty())) {
+            inst->free_callbacks();
+            failed_signatures_[inst->manifest.id] = ports_signature(inst->matched);
+            routing_dirty_ = true;
+        }
+    }
+    if (routing_dirty_) {
+        routing_dirty_ = false;
+        rebuild_routing_tables();
     }
 }
 
 void ControllerHost::shutdown() {
     instances_.clear();
+    routing_dirty_ = false;
     rebuild_routing_tables();
     std::lock_guard<std::mutex> lock(in_lock_);
-    inbound_.clear();
+    in_head_ = 0;
+    in_count_ = 0;
 }
 
 size_t ControllerHost::active_count() const {
-    return instances_.size();
+    size_t n = 0;
+    for (const auto& inst : instances_) {
+        if (!inst->faulted) ++n;
+    }
+    return n;
 }
 
 std::vector<std::string> ControllerHost::active_ids() const {
     std::vector<std::string> ids;
     ids.reserve(instances_.size());
-    for (const auto& inst : instances_) ids.push_back(inst->manifest.id);
+    for (const auto& inst : instances_) {
+        if (!inst->faulted) ids.push_back(inst->manifest.id);
+    }
     return ids;
 }
 
@@ -1078,13 +1190,14 @@ void ControllerHost::rebuild_routing_tables() {
     for (const auto& inst : instances_) {
         for (const auto& [role, mp] : inst->matched) {
             if (mp.input_address.empty()) continue;
-            if (std::find(watched.begin(), watched.end(), mp.input_address) == watched.end()) {
-                watched.push_back(mp.input_address);
-            }
             const bool is_consumed = std::find(inst->manifest.consume_ports.begin(),
                                                inst->manifest.consume_ports.end(), role) != inst->manifest.consume_ports.end();
             if (is_consumed && std::find(consumed.begin(), consumed.end(), mp.input_address) == consumed.end()) {
                 consumed.push_back(mp.input_address);
+            }
+            if (!inst->faulted && inst->listens_to_role(role) &&
+                std::find(watched.begin(), watched.end(), mp.input_address) == watched.end()) {
+                watched.push_back(mp.input_address);
             }
         }
     }
@@ -1093,57 +1206,90 @@ void ControllerHost::rebuild_routing_tables() {
     watched_inputs_ = std::move(watched);
 }
 
-bool ControllerHost::claims_input(const std::string& address) const {
+bool ControllerHost::claims_input(std::string_view address) const {
     std::lock_guard<std::mutex> lock(route_lock_);
-    return std::find(consumed_inputs_.begin(), consumed_inputs_.end(), address) != consumed_inputs_.end();
+    for (const auto& s : consumed_inputs_) {
+        if (s == address) return true;
+    }
+    return false;
 }
 
-bool ControllerHost::on_midi(const std::string& address, const MidiPacket& packet) {
+bool ControllerHost::on_midi(std::string_view address, const MidiPacket& packet) {
     if (!packet.size) return false;
     bool consumed = false;
     bool watched = false;
     {
         std::lock_guard<std::mutex> lock(route_lock_);
-        consumed = std::find(consumed_inputs_.begin(), consumed_inputs_.end(), address) != consumed_inputs_.end();
-        watched = consumed || std::find(watched_inputs_.begin(), watched_inputs_.end(), address) != watched_inputs_.end();
+        for (const auto& s : consumed_inputs_) {
+            if (s == address) { consumed = true; break; }
+        }
+        for (const auto& s : watched_inputs_) {
+            if (s == address) { watched = true; break; }
+        }
     }
     if (watched) {
         std::lock_guard<std::mutex> lock(in_lock_);
-        if (inbound_.size() >= max_inbound) inbound_.pop_front();
-        inbound_.push_back({address, packet});
+        if (in_count_ == max_inbound) {
+            in_head_ = (in_head_ + 1) % max_inbound;
+            --in_count_;
+        }
+        const size_t tail = (in_head_ + in_count_) % max_inbound;
+        copy_cstr(inbound_[tail].address, address);
+        inbound_[tail].packet = packet;
+        ++in_count_;
     }
     return consumed;
 }
 
 bool ControllerHost::pop_outbound(OutboundMidi& out) {
     std::lock_guard<std::mutex> lock(out_lock_);
-    if (outbound_.empty()) return false;
-    out = std::move(outbound_.front());
-    outbound_.pop_front();
+    if (out_count_ == 0) return false;
+    out = outbound_[out_head_];
+    out_head_ = (out_head_ + 1) % max_outbound;
+    --out_count_;
     return true;
 }
 
 bool ControllerHost::pop_action(Action& out) {
     std::lock_guard<std::mutex> lock(out_lock_);
-    if (actions_.empty()) return false;
-    out = std::move(actions_.front());
-    actions_.pop_front();
+    if (act_count_ == 0) return false;
+    out = actions_[act_head_];
+    act_head_ = (act_head_ + 1) % max_actions;
+    --act_count_;
+    return true;
+}
+
+bool ControllerHost::pop_notice(Notice& out) {
+    std::lock_guard<std::mutex> lock(out_lock_);
+    if (notice_count_ == 0) return false;
+    out = notices_[notice_head_];
+    notice_head_ = (notice_head_ + 1) % max_notices;
+    --notice_count_;
     return true;
 }
 
 bool ControllerHost::pop_notice(std::string& out) {
-    std::lock_guard<std::mutex> lock(out_lock_);
-    if (notices_.empty()) return false;
-    out = std::move(notices_.front());
-    notices_.pop_front();
+    Notice n;
+    if (!pop_notice(n)) return false;
+    out = n.text;
     return true;
 }
 
-void ControllerHost::enqueue_outbound(OutboundMidi msg) {
+bool ControllerHost::has_pending_outbound() const {
+    std::lock_guard<std::mutex> lock(out_lock_);
+    return out_count_ > 0;
+}
+
+void ControllerHost::enqueue_outbound(const OutboundMidi& msg) {
     {
         std::lock_guard<std::mutex> lock(out_lock_);
-        if (outbound_.size() >= max_outbound) outbound_.pop_front();
-        outbound_.push_back(std::move(msg));
+        if (out_count_ == max_outbound) {
+            out_head_ = (out_head_ + 1) % max_outbound;
+            --out_count_;
+        }
+        const size_t tail = (out_head_ + out_count_) % max_outbound;
+        outbound_[tail] = msg;
+        ++out_count_;
     }
     WakeCallback wake;
     {
@@ -1153,11 +1299,43 @@ void ControllerHost::enqueue_outbound(OutboundMidi msg) {
     if (wake) wake();
 }
 
-void ControllerHost::enqueue_action(Action action) {
+void ControllerHost::enqueue_action(const Action& action) {
     {
         std::lock_guard<std::mutex> lock(out_lock_);
-        if (actions_.size() >= max_actions) actions_.pop_front();
-        actions_.push_back(std::move(action));
+        // Coalesce consecutive matching KnobTurn deltas into the tail entry.
+        if (action.kind == Action::Kind::KnobTurn && act_count_ > 0) {
+            const size_t last = (act_head_ + act_count_ - 1) % max_actions;
+            auto& prev = actions_[last];
+            if (prev.kind == Action::Kind::KnobTurn && prev.index == action.index &&
+                prev.fine == action.fine && std::strcmp(prev.layer, action.layer) == 0) {
+                prev.delta += action.delta;
+                return;
+            }
+        }
+        if (act_count_ == max_actions) {
+            // Never evict a Shift/Press down=false release edge if any non-release entry exists.
+            size_t victim = 0;
+            bool found_non_release = false;
+            for (size_t i = 0; i < act_count_; ++i) {
+                if (!actions_[(act_head_ + i) % max_actions].is_release()) {
+                    victim = i;
+                    found_non_release = true;
+                    break;
+                }
+            }
+            if (!found_non_release) {
+                act_head_ = (act_head_ + 1) % max_actions;
+                --act_count_;
+            } else {
+                for (size_t i = victim; i + 1 < act_count_; ++i) {
+                    actions_[(act_head_ + i) % max_actions] = actions_[(act_head_ + i + 1) % max_actions];
+                }
+                --act_count_;
+            }
+        }
+        const size_t tail = (act_head_ + act_count_) % max_actions;
+        actions_[tail] = action;
+        ++act_count_;
     }
     WakeCallback wake;
     {
@@ -1167,11 +1345,16 @@ void ControllerHost::enqueue_action(Action action) {
     if (wake) wake();
 }
 
-void ControllerHost::enqueue_notice(std::string text) {
+void ControllerHost::enqueue_notice(std::string_view text) {
     {
         std::lock_guard<std::mutex> lock(out_lock_);
-        if (notices_.size() >= max_notices) notices_.pop_front();
-        notices_.push_back(std::move(text));
+        if (notice_count_ == max_notices) {
+            notice_head_ = (notice_head_ + 1) % max_notices;
+            --notice_count_;
+        }
+        const size_t tail = (notice_head_ + notice_count_) % max_notices;
+        copy_cstr(notices_[tail].text, text);
+        ++notice_count_;
     }
     WakeCallback wake;
     {

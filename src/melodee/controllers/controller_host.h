@@ -4,11 +4,12 @@
 #include "surface/midi.h"
 #include <array>
 #include <cstdint>
-#include <deque>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -89,6 +90,7 @@ struct HostState {
     int pad_bank = 0;
     std::string knob_mode = "cards";
     std::array<KnobState, 8> knobs {};
+    std::array<uint8_t, 8> mixer_levels {};
     int touched_knob = -1;
     uint32_t touched_age_ms = 0;
     std::array<PadState, 16> pads {};
@@ -103,13 +105,21 @@ struct Action {
     bool fine = false;
     bool shift = false;
     bool down = false;
-    std::string layer;
-    std::string control;
+    char layer[16] {};
+    char control[24] {};
+
+    bool is_release() const {
+        return (kind == Kind::Shift || kind == Kind::Press) && !down;
+    }
 };
 
 struct OutboundMidi {
-    std::string address;
+    char address[64] {};
     MidiPacket packet;
+};
+
+struct Notice {
+    char text[96] {};
 };
 
 // Case-insensitive substring check and port matcher (exposed for unit tests).
@@ -152,24 +162,26 @@ public:
     size_t active_count() const;
     std::vector<std::string> active_ids() const;
 
-    // --- RT-safe MIDI thread methods (never execute JS) ---
+    // --- RT-safe MIDI thread methods (never execute JS, zero heap allocations) ---
 
-    // True if `address` is in any active controller's `consume_ports`.
-    bool claims_input(const std::string& address) const;
+    // True if `address` is in any active (or faulted) controller's `consume_ports`.
+    bool claims_input(std::string_view address) const;
 
-    // Enqueues inbound MIDI for any active controller watching `address`.
+    // Enqueues inbound MIDI for any active controller listening on `address`.
     // Returns true if `address` is claimed (`consume_ports`) and must be dropped from MidiIo.
-    bool on_midi(const std::string& address, const MidiPacket& packet);
+    bool on_midi(std::string_view address, const MidiPacket& packet);
 
     // Drain outbound MIDI packets, shell actions, and header notices.
     bool pop_outbound(OutboundMidi& out);
     bool pop_action(Action& out);
+    bool pop_notice(Notice& out);
     bool pop_notice(std::string& out);
+    bool has_pending_outbound() const;
 
 private:
     struct Instance;
     struct InboundMidi {
-        std::string address;
+        char address[64] {};
         MidiPacket packet;
     };
 
@@ -179,16 +191,18 @@ private:
     static constexpr size_t max_notices = 32;
 
     void rebuild_routing_tables();
-    void enqueue_outbound(OutboundMidi msg);
-    void enqueue_action(Action action);
-    void enqueue_notice(std::string text);
+    void enqueue_outbound(const OutboundMidi& msg);
+    void enqueue_action(const Action& action);
+    void enqueue_notice(std::string_view text);
     void emit_log(const std::string& id, const std::string& message);
 
     std::string controllers_dir_;
     std::vector<ControllerManifest> manifests_;
     std::vector<std::unique_ptr<Instance>> instances_;
+    std::unordered_map<std::string, std::string> failed_signatures_;
     std::vector<PortInfo> last_ports_;
     bool ports_known_ = false;
+    bool routing_dirty_ = false;
     uint64_t current_now_ms_ = 0;
 
     mutable std::mutex route_lock_;
@@ -196,12 +210,20 @@ private:
     std::vector<std::string> watched_inputs_;
 
     mutable std::mutex in_lock_;
-    std::deque<InboundMidi> inbound_;
+    std::array<InboundMidi, max_inbound> inbound_ {};
+    size_t in_head_ = 0;
+    size_t in_count_ = 0;
 
     mutable std::mutex out_lock_;
-    std::deque<OutboundMidi> outbound_;
-    std::deque<Action> actions_;
-    std::deque<std::string> notices_;
+    std::array<OutboundMidi, max_outbound> outbound_ {};
+    size_t out_head_ = 0;
+    size_t out_count_ = 0;
+    std::array<Action, max_actions> actions_ {};
+    size_t act_head_ = 0;
+    size_t act_count_ = 0;
+    std::array<Notice, max_notices> notices_ {};
+    size_t notice_head_ = 0;
+    size_t notice_count_ = 0;
 
     mutable std::mutex cb_lock_;
     LogSink log_sink_;

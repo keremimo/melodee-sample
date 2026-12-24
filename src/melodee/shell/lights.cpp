@@ -392,8 +392,9 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         context_.user_sounds = std::move(v.sounds);
     }
     ui_.user_sound_count = uint16_t(context_.user_sound_count(project_->tracks[ui_.track].engine));
-    // Melodee's settings, once the card's file has been read.
-    if (store_ && store_->generation() != settings_seen) {
+    // Melodee's settings, once the card's file has been read (and once after SD card share returns).
+    if (store_ && (!settings_loaded || card_returned_sync_.load(std::memory_order_relaxed)) &&
+        store_->generation() != settings_seen) {
         settings_seen = store_->generation();
         ProjectStore::View v;
         store_->view(v);
@@ -404,6 +405,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                 apply_usb_host_boot();
                 if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
             } else {
+                card_returned_sync_.store(false, std::memory_order_relaxed);
                 // Keep external SD edits to usb_host_boot in sync without re-triggering host mode this session.
                 Settings disk;
                 disk.read(v.settings);

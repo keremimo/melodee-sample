@@ -59,18 +59,17 @@ public:
 
     // Shutdown cleanly before Shell/App teardown.
     void shutdown();
+    bool has_pending_outbound() const { return host_.has_pending_outbound(); }
 
     // Diagnostics for MelodeeApp::status().
     std::string status() const;
 
 private:
     void apply_action(Shell& shell, const Action& action, uint32_t now_ms);
-    void capture_controller_knob(Shell& shell, int index, uint32_t now_ms, uint8_t kind = 0, int32_t id = 0);
 
     ControllerHost host_;
     std::string last_controllers_dir_;
     uint32_t last_port_scan_ms_ = 0;
-    std::unique_ptr<Snapshot> scratch_snap_;
 
     mutable std::mutex state_lock_;
     HostState latest_state_;

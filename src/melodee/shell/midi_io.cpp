@@ -15,6 +15,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace melodee {
 using Type = Command::Type;
@@ -146,20 +147,54 @@ void Context::reset_settings() {
 
 // --- In ---
 
+MidiIo::PortHeld* MidiIo::find_port_held(std::string_view address, bool create) {
+    PortHeld* free_slot = nullptr;
+    for (auto& slot : held_by_port_) {
+        if (slot.used && address == slot.address) return &slot;
+        if (!slot.used && !free_slot) free_slot = &slot;
+    }
+    if (!create || !free_slot) return nullptr;
+    const size_t len = std::min(address.size(), sizeof(free_slot->address) - 1);
+    if (len > 0) std::memcpy(free_slot->address, address.data(), len);
+    free_slot->address[len] = '\0';
+    free_slot->used = true;
+    for (auto& bs : free_slot->tracks) bs.reset();
+    return free_slot;
+}
+
+void MidiIo::clear_held_by_port() {
+    for (auto& slot : held_by_port_) {
+        slot.used = false;
+        slot.address[0] = '\0';
+        for (auto& bs : slot.tracks) bs.reset();
+    }
+}
+
 void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& packet) {
     const auto& config = c.ui.settings.midi;
     if (!packet.size || port.surface) return;
     if (controller_filter && controller_filter(port, packet)) {
         if (packet.size <= 3 && packet.bytes[0] >= 0x80 && packet.bytes[0] < 0xf0) {
             juce::MidiMessage m(packet.bytes.data(), int(packet.size));
-            if (m.isNoteOff(true)) {
-                const int key = m.getNoteNumber();
-                auto it = held_by_port_.find(port.address);
-                if (it != held_by_port_.end() && key >= 0 && key < 128) {
+            if (auto* ph = find_port_held(port.address, false)) {
+                if (m.isNoteOff(true)) {
+                    const int key = m.getNoteNumber();
+                    if (key >= 0 && key < 128) {
+                        for (unsigned t = 0; t < track_count; ++t) {
+                            if (ph->tracks[t].test(size_t(key))) {
+                                ph->tracks[t].reset(size_t(key));
+                                if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+                            }
+                        }
+                    }
+                } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
                     for (unsigned t = 0; t < track_count; ++t) {
-                        if (it->second[t].test(size_t(key))) {
-                            it->second[t].reset(size_t(key));
-                            if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+                        if (ph->tracks[t].none()) continue;
+                        for (int k = 0; k < 128; ++k) {
+                            if (ph->tracks[t].test(size_t(k))) {
+                                ph->tracks[t].reset(size_t(k));
+                                if (c.midi_held[t].test(size_t(k))) c.midi_key(t, k, 0, false);
+                            }
                         }
                     }
                 }
@@ -294,7 +329,7 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
         for (unsigned t = 0; t < track_count; ++t) {
             int key = m.getNoteNumber();
             if (key >= 0 && key < 128) {
-                for (auto& [addr, tracks_held] : held_by_port_) tracks_held[t].reset(size_t(key));
+                for (auto& slot : held_by_port_) if (slot.used) slot.tracks[t].reset(size_t(key));
                 if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
             }
         }
@@ -302,12 +337,16 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     }
     if (m.isNoteOn()) {
         if (!config.pad_in) return;
+        PortHeld* ph = nullptr;
         for (unsigned t = 0; t < track_count; ++t) {
             if (!((tracks >> t) & 1)) continue;
             int key = note_key(c.project.tracks[t], m.getNoteNumber(), c.midi_every_key(c.project.tracks[t]));
             if (key >= 0) {
                 c.midi_key(t, key, m.getVelocity(), true);
-                if (key < 128 && c.midi_held[t].test(size_t(key))) held_by_port_[port.address][t].set(size_t(key));
+                if (key < 128 && c.midi_held[t].test(size_t(key))) {
+                    if (!ph) ph = find_port_held(port.address, true);
+                    if (ph) ph->tracks[t].set(size_t(key));
+                }
             }
         }
         return;
@@ -358,7 +397,7 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
                 c.send({Type::Wheel, uint8_t(t), 0, 0, int16_t(value * 1000 / 127)});
                 if (t == c.ui.track % track_count) c.record_motion(int(motion_wheel), value);
             } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
-                for (auto& [addr, tracks_held] : held_by_port_) tracks_held[t].reset();
+                for (auto& slot : held_by_port_) if (slot.used) slot.tracks[t].reset();
                 for (int k = 0; k < 128; ++k) if (c.midi_held[t].test(size_t(k))) c.midi_key(t, k, 0, false);
             } else if (tr.engine == EngineKind::Plugin || tr.sampled()) { // the sustain pedal and the rest, as they came
                 c.send({Type::Control, uint8_t(t), 0, uint16_t(number), int16_t(value)}); // (a MIDI track's went out above)
@@ -509,7 +548,7 @@ void MidiIo::follow_mtc(Context& c, const MtcReader::Event& e) {
 }
 
 void MidiIo::lost(Context& c) {
-    held_by_port_.clear();
+    clear_held_by_port();
     c.midi_release_all();
     if (ext_running.exchange(false)) c.send({Type::ExtSync, 0, 0, 4});
     follower.reset(); steady.reset();
@@ -576,7 +615,7 @@ bool MidiIo::send_all(Context& c, MidiOutput& out, const MidiPacket& packet, Mid
 }
 
 void MidiIo::panic(Context& c, MidiOutput& out) {
-    held_by_port_.clear();
+    clear_held_by_port();
     // Notes waiting for their frame would start again after it: they go; their offs, the clocks and the rest stay.
     pending.keep_if([](const MidiOutEvent& e) { return e.kind != MidiOutEvent::Kind::NoteOn; });
     for (const auto& port : out.ports()) {

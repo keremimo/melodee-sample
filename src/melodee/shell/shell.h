@@ -89,6 +89,7 @@ public:
         std::lock_guard<std::mutex> guard(lock);
         midi_io.set_controller_filter(std::move(fn));
     }
+    void notify_card_returned() { card_returned_sync_.store(true, std::memory_order_relaxed); }
     void midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now_ms);
     void midi_lost();
     void midi_output(MidiOutput& out, MidiIo::Clock::time_point now, uint32_t now_ms);
@@ -299,6 +300,7 @@ private:
     unsigned store_seen = ~0u, settings_seen = ~0u, sounds_seen = ~0u;
     bool settings_loaded = false;
     bool usb_host_boot_applied = false;
+    std::atomic<bool> card_returned_sync_ {false};
     void apply_usb_host_boot();
     bool open_seq_ = false; // the project just loaded was saved in SEQ (issue 201)
     int leave_after_save = -1; // the save (its number, Context::save_state(); 0 none) to wait for before leaving; -1 not leaving
