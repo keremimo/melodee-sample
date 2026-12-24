@@ -108,7 +108,7 @@ void Shell::start_settings(const std::string& text) {
 }
 
 void Shell::apply_usb_host_boot() {
-    if (!ui_.settings.usb_host_boot || usb_host_boot_applied) return;
+    if (!ui_.settings.usb_host_boot || usb_host_boot_applied || ui_.usb_port_user_set) return;
     usb_host_boot_applied = true;
     ui_.settings.usb_port = 1;
     context_.apply_usb_port();

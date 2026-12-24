@@ -5,6 +5,7 @@
 // rates, the Shift + K cards while Shift is held, and the Exit sheet after a
 // short press of Power; and over all of them the place bar.
 #include "melodee/pages/pages.h"
+#include "melodee/controllers/controller_bridge.h"
 #include "melodee/move_screens/common.h"
 #include "melodee/shell/screen_view.h"
 #include "melodee/shell/key_marks.h"
@@ -188,6 +189,8 @@ void draw_controller_knob_header(Paint& p, const Snapshot& s) {
     if (s.ui.controller_knob < 0 || !s.ui.controller_knob_at || s.now < s.ui.controller_knob_at ||
         s.now - s.ui.controller_knob_at >= 1500)
         return;
+    // Do not overwrite a newer fader header readout.
+    if (fader_moved(s) && fader_card(s) < 0 && s.ui.fader_moved_at > s.ui.controller_knob_at) return;
 
     juce::String param;
     juce::String val;
@@ -200,7 +203,7 @@ void draw_controller_knob_header(Paint& p, const Snapshot& s) {
         fill = std::clamp(s.ui.controller_knob_fill, 0.0f, 1.0f);
         bipolar = s.ui.controller_knob_bipolar;
     } else {
-        const auto cells = move_screens::knob_cells(s);
+        const auto cells = controllers::controller_knob_cells(s);
         const auto& cell = cells[size_t(s.ui.controller_knob) % cells.size()];
         if (cell.bound) {
             param = juce::String::fromUTF8(cell.label.c_str());

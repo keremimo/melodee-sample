@@ -467,6 +467,139 @@ void test_generic_control_surface(const std::filesystem::path& tmp_dir) {
     check(errors.empty(), "zero JS exceptions in generic control surface test");
 }
 
+void test_safety_guards(const std::filesystem::path& tmp_root) {
+    // 1. Eval-time infinite loop aborted by JS_SetInterruptHandler
+    {
+        const auto dir = tmp_root / "safety_eval_hang";
+        const auto drv = dir / "hang-eval";
+        write_text(drv / "controller.json", R"({
+            "api_version": 1,
+            "id": "hang-eval",
+            "name": "Hang Eval",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["HangEval"] } }
+        })");
+        write_text(drv / "driver.js", "while (true) {}");
+
+        ControllerHost host;
+        std::vector<std::string> logs;
+        host.set_log_sink([&](const std::string&, const std::string& msg) { logs.push_back(msg); });
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {{"hw:9,0,0", "HangEval", "HangEval MIDI", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        check(host.active_count() == 0, "eval infinite loop fails to attach");
+        check(logs.size() == 1 && logs[0].find("timed out") != std::string::npos, "eval timeout logged once");
+    }
+
+    // 2. Callback-time infinite loop faults driver and skips subsequent calls + onDisconnect
+    {
+        const auto dir = tmp_root / "safety_cb_hang";
+        const auto drv = dir / "hang-cb";
+        write_text(drv / "controller.json", R"({
+            "api_version": 1,
+            "id": "hang-cb",
+            "name": "Hang Callback",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["HangCb"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv / "driver.js", R"(
+            host.onMidi("ctrl", function(bytes) {
+                if (bytes[0] === 0xB0) { while (true) {} }
+                host.notice("AFTER_HANG");
+            });
+            host.onDisconnect(function() {
+                host.notice("DISCONNECT_SHOULD_SKIP");
+                while (true) {}
+            });
+        )");
+
+        ControllerHost host;
+        std::vector<std::string> logs;
+        host.set_log_sink([&](const std::string&, const std::string& msg) { logs.push_back(msg); });
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {{"hw:9,1,0", "HangCb", "HangCb MIDI", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        check(host.active_count() == 1, "callback-hang driver attached");
+
+        host.on_midi("hw:9,1,0", make_packet({0xB0, 0x01, 0x01}));
+        host.tick(110);
+        check(logs.size() == 1 && logs[0].find("timed out") != std::string::npos, "callback timeout logged once");
+
+        // Subsequent MIDI must be skipped cleanly
+        host.on_midi("hw:9,1,0", make_packet({0x90, 0x3C, 0x7F}));
+        host.tick(120);
+        check(drain_notices(host).empty(), "faulted driver skips subsequent onMidi");
+
+        // Shutdown / disconnect must skip onDisconnect (which would otherwise hang)
+        host.update_ports({}, 130);
+        check(drain_notices(host).empty(), "faulted driver skips onDisconnect on teardown");
+        check(logs.size() == 1, "faulted driver did not spam extra logs on teardown");
+    }
+
+    // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect
+    {
+        const auto dir = tmp_root / "safety_caps";
+        const auto drv = dir / "caps-driver";
+        write_text(drv / "controller.json", R"({
+            "api_version": 1,
+            "id": "caps-driver",
+            "name": "Caps Driver",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["CapsDev"] } }
+        })");
+        write_text(drv / "driver.js", R"(
+            var connectOrder = [];
+            host.onConnect(function() {
+                connectOrder.push("first");
+                host.onConnect(function() { connectOrder.push("reentrant"); });
+            });
+            host.onConnect(function() {
+                connectOrder.push("second");
+                host.notice("ORDER:" + connectOrder.join(","));
+
+                var midiThrew = false;
+                for (var i = 0; i < 65; i++) {
+                    try { host.onMidi("ctrl", function() {}); }
+                    catch (e) { if (i === 64) midiThrew = true; }
+                }
+                host.notice("MIDI_CAP:" + (midiThrew ? "OK" : "FAIL"));
+
+                var timerIds = [];
+                var timerThrew = false;
+                for (var t = 0; t < 33; t++) {
+                    try { timerIds.push(host.setInterval(1000, function() {})); }
+                    catch (e) { if (t === 32) timerThrew = true; }
+                }
+                host.clearInterval(timerIds[0]);
+                var reusedOk = false;
+                try {
+                    var id = host.setInterval(1000, function() {});
+                    reusedOk = id > 0;
+                } catch (e) { reusedOk = false; }
+                host.notice("TIMER_CAP:" + (timerThrew && reusedOk ? "OK" : "FAIL"));
+            });
+        )");
+
+        ControllerHost host;
+        std::vector<std::string> logs;
+        host.set_log_sink([&](const std::string&, const std::string& msg) { logs.push_back(msg); });
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {{"hw:9,2,0", "CapsDev", "CapsDev MIDI", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        check(host.active_count() == 1, "caps driver attached");
+
+        auto notices = drain_notices(host);
+        auto has_notice = [&](const std::string& s) {
+            return std::find(notices.begin(), notices.end(), s) != notices.end();
+        };
+        check(has_notice("ORDER:first,second"), "re-entrant onConnect snapshot ran initial listeners safely");
+        check(has_notice("MIDI_CAP:OK"), "onMidi listener cap rejected 65th listener with RangeError");
+        check(has_notice("TIMER_CAP:OK"), "setInterval cap rejected 33rd timer and allowed reuse after clearInterval");
+        check(logs.empty(), "caps & re-entrancy test had zero uncaught exceptions");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -518,6 +651,7 @@ int main() {
         check(bot2 && std::string(bot2->name) == "Param6", "plugin_card resolves active row when panel.row == 1");
     }
     test_generic_control_surface(tmp);
+    test_safety_guards(tmp);
 
     std::filesystem::remove_all(tmp, ec);
 

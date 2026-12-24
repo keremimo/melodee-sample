@@ -14,6 +14,7 @@
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/shell.h"
 #include "melodee/shell/snapshot.h"
+#include "melodee/shell/zoom_view.h"
 #include "melodee/ui/icon.h"
 #include "melodee/ui/shades.h"
 #include "runtime/app.h"
@@ -77,9 +78,32 @@ void mark_controller_knob(UiState& ui, int index, uint32_t now_ms, const char* l
     }
 }
 
+bool overlay_locked(const UiState& ui) {
+    return ui.loading || ui.update.phase != 0 || card_owns_controls(ui) || ui.menu || ui.history ||
+           ui.options != UiState::Options::None || ui.ask != UiState::Ask::None;
+}
+
+move_screens::Cell cell_of(const Snapshot& s, const Binding& b) {
+    move_screens::Cell c;
+    if (!b.bound()) return c;
+    ui::KnobCard card;
+    card.fill = b.fraction();
+    describe_card(s, b, card);
+    c.bound = true;
+    c.label = card.label.toStdString();
+    c.value = move_screens::card_value(card);
+    c.fill = card.fill;
+    c.bipolar = card.bipolar;
+    return c;
+}
+
 void apply_track_level(Context& c, unsigned track, int level, int knob_index, uint32_t now_ms, bool named_track) {
     track %= track_count;
     const int clamped = std::clamp(level, 0, 127);
+    const uint8_t prev_track = c.ui.track;
+    c.ui.track = uint8_t(track);
+    c.touch_gesture(Binding {Binding::Kind::Level});
+    c.ui.track = prev_track;
     auto& tr = c.project.tracks[track];
     tr.mix.level = uint8_t(clamped);
     c.send({Command::Type::Level, uint8_t(track), 0, 0, int16_t(clamped)});
@@ -93,6 +117,16 @@ void apply_track_level(Context& c, unsigned track, int level, int knob_index, ui
 }
 
 } // namespace
+
+std::array<move_screens::Cell, 8> controller_knob_cells(const Snapshot& s) {
+    auto out = move_screens::knob_cells(s);
+    if (!pad_play_knobs(s.project, s.ui).on) {
+        if (const auto win = plugin_window_knobs(s.project, s.ui, s.pattern); win.on) {
+            for (unsigned n = 0; n < 6; ++n) out[n] = cell_of(s, win.knobs[n]);
+        }
+    }
+    return out;
+}
 
 ControllerBridge::~ControllerBridge() {
     shutdown();
@@ -148,7 +182,7 @@ void ControllerBridge::publish_snapshot(const Snapshot& s, uint32_t now_ms) {
     const auto play = pad_play_knobs(s.project, s.ui);
     next.knob_mode = play.on ? "play8" : "cards";
 
-    const auto cells = move_screens::knob_cells(s);
+    const auto cells = controller_knob_cells(s);
     for (int i = 0; i < 8; ++i) {
         auto& k = next.knobs[size_t(i)];
         k.index = i;
@@ -264,6 +298,20 @@ std::string ControllerBridge::status() const {
     return "melodee_controllers=" + std::to_string(active_count_.load(std::memory_order_relaxed));
 }
 
+void ControllerBridge::capture_controller_knob(Shell& shell, int index, uint32_t now_ms) {
+    if (!scratch_snap_) scratch_snap_ = std::make_unique<Snapshot>();
+    shell.snapshot(*scratch_snap_, now_ms);
+    const auto cells = controller_knob_cells(*scratch_snap_);
+    const auto& cell = cells[size_t(std::clamp(index, 0, 7))];
+    shell.console(now_ms, [&](Context& c) {
+        if (cell.bound) {
+            mark_controller_knob(c.ui, index, now_ms, cell.label.c_str(), cell.value.c_str(), cell.fill, cell.bipolar);
+        } else {
+            mark_controller_knob(c.ui, index, now_ms);
+        }
+    });
+}
+
 void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_ms) {
     switch (a.kind) {
     case Action::Kind::KnobTurn: {
@@ -271,6 +319,7 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
         if (a.delta == 0) return;
         if (a.layer == "mixer") {
             shell.console(now_ms, [&](Context& c) {
+                if (overlay_locked(c.ui)) return;
                 const unsigned base = (c.ui.track / 8u) * 8u;
                 const unsigned t = (base + unsigned(index)) % track_count;
                 const int next = std::clamp(int(c.project.tracks[t].mix.level) + a.delta, 0, 127);
@@ -279,20 +328,18 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
             return;
         }
         if (shell.console_knob_turn(unsigned(index), a.delta, a.fine, now_ms)) {
-            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, index, now_ms); });
+            capture_controller_knob(shell, index, now_ms);
             return;
         }
         if (index < 6) {
             bool handled_plugin = false;
+            bool edited_plugin = false;
             shell.console(now_ms, [&](Context& c) {
                 auto& ui = c.ui;
                 const auto win = plugin_window_knobs(c.project, ui, c.pattern());
                 if (!win.on) return;
                 handled_plugin = true;
-                if (ui.loading || ui.update.phase != 0 || card_owns_controls(ui) || ui.menu || ui.history ||
-                    ui.options != UiState::Options::None || ui.ask != UiState::Ask::None) {
-                    return;
-                }
+                if (overlay_locked(ui)) return;
                 const auto& b = win.knobs[size_t(index)];
                 if (!b.bound()) return;
                 if (ui.shift) ui.shift_used = true;
@@ -304,13 +351,14 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                     if (card && card->steps >= 2) c.apply(b, plugin_param_step(*card, b.value, a.delta));
                     else c.apply(b, std::clamp(b.value + a.delta * 8, b.min, b.max));
                 }
-                mark_controller_knob(ui, index, now_ms);
+                edited_plugin = true;
             });
+            if (edited_plugin) capture_controller_knob(shell, index, now_ms);
             if (handled_plugin) return;
         }
         if (index < 3) {
             shell.console_turn(unsigned(index), false, a.delta, a.fine, now_ms);
-            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, index, now_ms); });
+            capture_controller_knob(shell, index, now_ms);
         } else if (index < 6) {
             bool distinct_shift = false;
             shell.view([&](const Context& c) {
@@ -324,12 +372,13 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
             });
             if (!distinct_shift) return;
             shell.console_turn(unsigned(index - 3), true, a.delta, a.fine, now_ms);
-            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, index, now_ms); });
+            capture_controller_knob(shell, index, now_ms);
         } else if (index == 6) {
             shell.console_turn(3, false, a.delta, a.fine, now_ms);
-            shell.console(now_ms, [&](Context& c) { mark_controller_knob(c.ui, 6, now_ms); });
+            capture_controller_knob(shell, 6, now_ms);
         } else {
             shell.console(now_ms, [&](Context& c) {
+                if (overlay_locked(c.ui)) return;
                 const unsigned t = c.ui.track % track_count;
                 const int next = std::clamp(int(c.project.tracks[t].mix.level) + a.delta, 0, 127);
                 apply_track_level(c, t, next, 7, now_ms, false);
@@ -342,18 +391,17 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
         const int pos = std::clamp(a.value, 0, 127);
         if (a.layer == "mixer") {
             shell.console(now_ms, [&](Context& c) {
+                if (overlay_locked(c.ui)) return;
                 const unsigned base = (c.ui.track / 8u) * 8u;
                 const unsigned t = (base + unsigned(index)) % track_count;
                 apply_track_level(c, t, pos, index, now_ms, true);
             });
             return;
         }
+        bool needs_capture = false;
         shell.console(now_ms, [&](Context& c) {
             auto& ui = c.ui;
-            if (ui.loading || ui.update.phase != 0 || card_owns_controls(ui) || ui.menu || ui.history ||
-                ui.options != UiState::Options::None || ui.ask != UiState::Ask::None) {
-                return;
-            }
+            if (overlay_locked(ui)) return;
             if (const auto play = pad_play_knobs(c.project, ui); play.on) {
                 const auto& b = play.knobs[size_t(index)];
                 if (!b.bound()) return;
@@ -361,7 +409,7 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                 ui.knob_turned_at = now_ms;
                 ui.turning = -1;
                 c.apply(b, b.at(pos));
-                mark_controller_knob(ui, index, now_ms);
+                needs_capture = true;
                 return;
             }
             if (index < 6) {
@@ -371,13 +419,26 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                     if (ui.shift) ui.shift_used = true;
                     ui.turning = -1;
                     c.apply(b, b.at(pos));
-                    mark_controller_knob(ui, index, now_ms);
+                    needs_capture = true;
                     return;
                 }
                 const bool shifted = index >= 3;
                 const unsigned card = unsigned(index % 3);
                 const auto main_b = page_bindings(c.project, ui, c.pattern(), false)[card];
-                const auto b = shifted ? page_bindings(c.project, ui, c.pattern(), true)[card] : main_b;
+                auto bindings = page_bindings(c.project, ui, c.pattern(), shifted);
+                if (!ui.browse.up() && ui.page == PageId::Samples &&
+                    (bindings[card].kind == Binding::Kind::BrowseStart ||
+                     bindings[card].kind == Binding::Kind::BrowseEnd ||
+                     bindings[card].kind == Binding::Kind::BrowseZoom) &&
+                    c.browse_open(bindings[card].kind == Binding::Kind::BrowseZoom
+                                      ? unsigned(bindings[card].id)
+                                      : bindings[card].kind == Binding::Kind::BrowseEnd)) {
+                    bindings = page_bindings(c.project, ui, c.pattern(), shifted);
+                }
+                if (focus_handle(ui, bindings[card])) {
+                    bindings = page_bindings(c.project, ui, c.pattern(), shifted);
+                }
+                const auto& b = bindings[card];
                 if (!b.bound()) return;
                 if (shifted && b.kind == main_b.kind && b.id == main_b.id) return;
                 if (shifted) ui.shift_used = true;
@@ -387,17 +448,18 @@ void ControllerBridge::apply_action(Shell& shell, const Action& a, uint32_t now_
                 ui.last_pot_shift = shifted;
                 c.apply(b, b.at(pos));
                 release(ui.pots[card]);
-                mark_controller_knob(ui, index, now_ms);
+                needs_capture = true;
             } else if (index == 6) {
                 const auto job = fader_job(c.project, ui);
                 if (!job.binding.bound()) return;
                 ui.fader_moved_at = now_ms;
                 c.apply(job.binding, job.binding.at(pos));
-                mark_controller_knob(ui, 6, now_ms);
+                needs_capture = true;
             } else {
                 apply_track_level(c, ui.track % track_count, pos, 7, now_ms, false);
             }
         });
+        if (needs_capture) capture_controller_knob(shell, index, now_ms);
         return;
     }
     case Action::Kind::Wheel: {

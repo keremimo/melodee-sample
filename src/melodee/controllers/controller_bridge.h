@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/controllers/controller_host.h"
+#include "melodee/move_screens/parts.h"
 #include "surface/leds.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -20,6 +22,10 @@ class Shell;
 struct Snapshot;
 
 namespace controllers {
+
+// Knob cells for external controllers: matches move_screens::knob_cells() except
+// on Plugin Edit, where K1-K6 follow the active 2x3 visible parameter window.
+std::array<move_screens::Cell, 8> controller_knob_cells(const Snapshot& s);
 
 // Glue connecting the standalone QuickJS ControllerHost to Melodee's Shell,
 // MidiIo, MidiOutput, Hardware, and Snapshot.
@@ -59,10 +65,12 @@ public:
 
 private:
     void apply_action(Shell& shell, const Action& action, uint32_t now_ms);
+    void capture_controller_knob(Shell& shell, int index, uint32_t now_ms);
 
     ControllerHost host_;
     std::string last_controllers_dir_;
     uint32_t last_port_scan_ms_ = 0;
+    std::unique_ptr<Snapshot> scratch_snap_;
 
     mutable std::mutex state_lock_;
     HostState latest_state_;

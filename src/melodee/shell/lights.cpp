@@ -393,15 +393,22 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     }
     ui_.user_sound_count = uint16_t(context_.user_sound_count(project_->tracks[ui_.track].engine));
     // Melodee's settings, once the card's file has been read.
-    if (store_ && !settings_loaded && store_->generation() != settings_seen) {
+    if (store_ && store_->generation() != settings_seen) {
         settings_seen = store_->generation();
         ProjectStore::View v;
         store_->view(v);
         if (v.settings_read) {
-            ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
-            main_volume_from_settings();
-            apply_usb_host_boot();
-            if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
+            if (!settings_loaded) {
+                ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
+                main_volume_from_settings();
+                apply_usb_host_boot();
+                if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
+            } else {
+                // Keep external SD edits to usb_host_boot in sync without re-triggering host mode this session.
+                Settings disk;
+                disk.read(v.settings);
+                ui_.settings.usb_host_boot = disk.usb_host_boot;
+            }
         }
     }
     // Issue 201: a project saved in SEQ opens there. At start its settings come after it, and they say which page that is

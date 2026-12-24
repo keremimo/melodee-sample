@@ -149,7 +149,20 @@ void Context::reset_settings() {
 void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& packet) {
     const auto& config = c.ui.settings.midi;
     if (!packet.size || port.surface) return;
-    if (controller_filter && controller_filter(port, packet)) return;
+    if (controller_filter && controller_filter(port, packet)) {
+        if (packet.size <= 3 && packet.bytes[0] >= 0x80 && packet.bytes[0] < 0xf0) {
+            juce::MidiMessage m(packet.bytes.data(), int(packet.size));
+            if (m.isNoteOff(true)) {
+                const int key = m.getNoteNumber();
+                if (key >= 0 && key < 128) {
+                    for (unsigned t = 0; t < track_count; ++t) {
+                        if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+                    }
+                }
+            }
+        }
+        return;
+    }
     // MIDI Config's port leads the selected track, the clocks, Thru and program changes; a track with a channel of its
     // own listens on its own input (Track::midi_in); Remote listens everywhere.
     const bool config_port = port_is(config.port, port.driver, port.surface);

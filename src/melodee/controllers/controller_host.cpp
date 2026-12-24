@@ -453,18 +453,58 @@ struct ControllerHost::Instance {
     std::vector<Timer> timers;
     int next_timer_id = 1;
 
+    static constexpr size_t max_listeners_per_event = 64;
+    static constexpr size_t max_timers = 32;
+    static constexpr uint64_t js_call_budget_ms = 50;
+
     bool state_sent = false;
     HostState last_state;
     bool connected = false;
+    bool faulted = false;
+    uint64_t call_deadline_ms = 0;
+
+    static int interrupt_handler(JSRuntime*, void* opaque) {
+        auto* self = static_cast<Instance*>(opaque);
+        if (!self || self->call_deadline_ms == 0) return 0;
+        if (monotonic_ms() >= self->call_deadline_ms) {
+            if (!self->faulted) {
+                self->faulted = true;
+                self->host->emit_log(self->manifest.id, "script execution timed out; disabling controller");
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    struct CallBudget {
+        Instance* self = nullptr;
+        uint64_t prev_deadline = 0;
+        explicit CallBudget(Instance* inst) : self(inst) {
+            if (self) {
+                prev_deadline = self->call_deadline_ms;
+                if (prev_deadline == 0) self->call_deadline_ms = monotonic_ms() + js_call_budget_ms;
+            }
+        }
+        ~CallBudget() {
+            if (self) self->call_deadline_ms = prev_deadline;
+        }
+    };
 
     ~Instance() { teardown(); }
 
     void teardown() {
         if (!ctx) return;
-        if (connected) {
+        if (connected && !faulted) {
             connected = false;
-            for (auto& fn : on_disconnect) call_fn(fn, 0, nullptr, "onDisconnect");
+            const size_t count = on_disconnect.size();
+            for (size_t i = 0; i < count && i < on_disconnect.size() && !faulted; ++i) {
+                JSValue fn = JS_DupValue(ctx, on_disconnect[i]);
+                call_fn(fn, 0, nullptr, "onDisconnect");
+                JS_FreeValue(ctx, fn);
+            }
             pump_jobs();
+        } else {
+            connected = false;
         }
         for (auto& v : on_connect) JS_FreeValue(ctx, v);
         for (auto& v : on_disconnect) JS_FreeValue(ctx, v);
@@ -485,23 +525,27 @@ struct ControllerHost::Instance {
     }
 
     void pump_jobs() {
-        if (!rt) return;
+        if (!rt || faulted) return;
+        CallBudget budget(this);
         JSContext* job_ctx = nullptr;
-        for (int n = 0; n < 64; ++n) {
+        for (int n = 0; n < 64 && !faulted; ++n) {
             int res = JS_ExecutePendingJob(rt, &job_ctx);
             if (res == 0) break;
             if (res < 0 && job_ctx) {
-                host->emit_log(manifest.id, "job exception: " + js_exception_string(job_ctx));
+                if (faulted) JS_FreeValue(job_ctx, JS_GetException(job_ctx));
+                else host->emit_log(manifest.id, "job exception: " + js_exception_string(job_ctx));
                 break;
             }
         }
     }
 
     void call_fn(JSValueConst fn, int argc, JSValueConst* argv, const char* where) {
-        if (!ctx || !JS_IsFunction(ctx, fn)) return;
+        if (!ctx || faulted || !JS_IsFunction(ctx, fn)) return;
+        CallBudget budget(this);
         JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, argc, argv);
         if (JS_IsException(r)) {
-            host->emit_log(manifest.id, std::string(where) + " exception: " + js_exception_string(ctx));
+            if (faulted) JS_FreeValue(ctx, JS_GetException(ctx));
+            else host->emit_log(manifest.id, std::string(where) + " exception: " + js_exception_string(ctx));
         }
         JS_FreeValue(ctx, r);
     }
@@ -512,25 +556,43 @@ struct ControllerHost::Instance {
 
     static JSValue js_on_connect(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         auto* self = self_of(ctx);
-        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) self->on_connect.push_back(JS_DupValue(ctx, argv[0]));
+        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) {
+            if (self->on_connect.size() >= max_listeners_per_event) {
+                return JS_ThrowRangeError(ctx, "onConnect listener limit exceeded");
+            }
+            self->on_connect.push_back(JS_DupValue(ctx, argv[0]));
+        }
         return JS_UNDEFINED;
     }
 
     static JSValue js_on_disconnect(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         auto* self = self_of(ctx);
-        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) self->on_disconnect.push_back(JS_DupValue(ctx, argv[0]));
+        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) {
+            if (self->on_disconnect.size() >= max_listeners_per_event) {
+                return JS_ThrowRangeError(ctx, "onDisconnect listener limit exceeded");
+            }
+            self->on_disconnect.push_back(JS_DupValue(ctx, argv[0]));
+        }
         return JS_UNDEFINED;
     }
 
     static JSValue js_on_state(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         auto* self = self_of(ctx);
-        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) self->on_state.push_back(JS_DupValue(ctx, argv[0]));
+        if (argc >= 1 && JS_IsFunction(ctx, argv[0])) {
+            if (self->on_state.size() >= max_listeners_per_event) {
+                return JS_ThrowRangeError(ctx, "onState listener limit exceeded");
+            }
+            self->on_state.push_back(JS_DupValue(ctx, argv[0]));
+        }
         return JS_UNDEFINED;
     }
 
     static JSValue js_on_midi(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         auto* self = self_of(ctx);
         if (argc >= 2 && JS_IsString(argv[0]) && JS_IsFunction(ctx, argv[1])) {
+            if (self->on_midi.size() >= max_listeners_per_event) {
+                return JS_ThrowRangeError(ctx, "onMidi listener limit exceeded");
+            }
             self->on_midi.push_back({js_to_string(ctx, argv[0]), JS_DupValue(ctx, argv[1])});
         }
         return JS_UNDEFINED;
@@ -606,6 +668,9 @@ struct ControllerHost::Instance {
     static JSValue js_set_interval(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         auto* self = self_of(ctx);
         if (argc < 2 || !JS_IsFunction(ctx, argv[1])) return JS_NewInt32(ctx, 0);
+        if (self->timers.size() >= max_timers) {
+            return JS_ThrowRangeError(ctx, "setInterval timer limit exceeded");
+        }
         int64_t ms = 100;
         if (JS_ToInt64(ctx, &ms, argv[0]) != 0) ms = 100;
         uint64_t period = uint64_t(std::max<int64_t>(1, ms));
@@ -675,6 +740,7 @@ struct ControllerHost::Instance {
         if (!rt) return false;
         JS_SetMemoryLimit(rt, 8 * 1024 * 1024);
         JS_SetMaxStackSize(rt, 256 * 1024);
+        JS_SetInterruptHandler(rt, interrupt_handler, this);
         ctx = JS_NewContext(rt);
         if (!ctx) {
             JS_FreeRuntime(rt);
@@ -713,15 +779,23 @@ struct ControllerHost::Instance {
         JS_SetPropertyStr(ctx, global, "console", console_obj);
         JS_FreeValue(ctx, global);
 
-        JSValue eval_res = JS_Eval(ctx, source.c_str(), source.size(), manifest.entry_path.c_str(), JS_EVAL_TYPE_GLOBAL);
-        if (JS_IsException(eval_res)) {
-            host->emit_log(manifest.id, "eval exception: " + js_exception_string(ctx));
+        {
+            CallBudget budget(this);
+            JSValue eval_res = JS_Eval(ctx, source.c_str(), source.size(), manifest.entry_path.c_str(), JS_EVAL_TYPE_GLOBAL);
+            if (JS_IsException(eval_res)) {
+                if (faulted) JS_FreeValue(ctx, JS_GetException(ctx));
+                else host->emit_log(manifest.id, "eval exception: " + js_exception_string(ctx));
+                JS_FreeValue(ctx, eval_res);
+                teardown();
+                return false;
+            }
             JS_FreeValue(ctx, eval_res);
+        }
+        pump_jobs();
+        if (faulted) {
             teardown();
             return false;
         }
-        JS_FreeValue(ctx, eval_res);
-        pump_jobs();
 
         // Fire onConnect({ ports: { <role>: true/false, ... } })
         connected = true;
@@ -731,17 +805,24 @@ struct ControllerHost::Instance {
             JS_SetPropertyStr(ctx, ports_obj, role.c_str(), JS_NewBool(ctx, mp.matched() ? 1 : 0));
         }
         JS_SetPropertyStr(ctx, info, "ports", ports_obj);
-        for (auto& fn : on_connect) {
+        const size_t connect_count = on_connect.size();
+        for (size_t i = 0; i < connect_count && i < on_connect.size() && !faulted; ++i) {
+            JSValue fn = JS_DupValue(ctx, on_connect[i]);
             JSValueConst args[1] = {info};
             call_fn(fn, 1, args, "onConnect");
+            JS_FreeValue(ctx, fn);
         }
         JS_FreeValue(ctx, info);
         pump_jobs();
+        if (faulted) {
+            teardown();
+            return false;
+        }
         return true;
     }
 
     void dispatch_midi(const std::string& address, const MidiPacket& packet) {
-        if (!ctx || on_midi.empty() || packet.size == 0) return;
+        if (!ctx || faulted || on_midi.empty() || packet.size == 0) return;
         auto it = input_to_role.find(address);
         if (it == input_to_role.end()) return;
         const std::string& role = it->second;
@@ -760,7 +841,7 @@ struct ControllerHost::Instance {
 
         // Snapshot listeners by index in case a callback registers another.
         const size_t count = on_midi.size();
-        for (size_t i = 0; i < count && i < on_midi.size(); ++i) {
+        for (size_t i = 0; i < count && i < on_midi.size() && !faulted; ++i) {
             if (on_midi[i].role == role || on_midi[i].role == "*") {
                 JSValue fn = JS_DupValue(ctx, on_midi[i].fn);
                 JSValueConst args[2] = {u8, role_v};
@@ -774,12 +855,13 @@ struct ControllerHost::Instance {
     }
 
     void fire_timers(uint64_t now_ms) {
-        if (!ctx || timers.empty()) return;
+        if (!ctx || faulted || timers.empty()) return;
         std::vector<int> due_ids;
         for (const auto& t : timers) {
             if (now_ms >= t.next_ms) due_ids.push_back(t.id);
         }
         for (int id : due_ids) {
+            if (faulted) break;
             JSValue fn = JS_UNDEFINED;
             for (auto& t : timers) {
                 if (t.id == id && now_ms >= t.next_ms) {
@@ -798,14 +880,14 @@ struct ControllerHost::Instance {
     }
 
     void push_state(const HostState& state) {
-        if (!ctx || on_state.empty()) return;
+        if (!ctx || faulted || on_state.empty()) return;
         if (state_sent && !state_differs(last_state, state)) return;
         last_state = state;
         state_sent = true;
 
         JSValue obj = build_state_object(ctx, state);
         const size_t count = on_state.size();
-        for (size_t i = 0; i < count && i < on_state.size(); ++i) {
+        for (size_t i = 0; i < count && i < on_state.size() && !faulted; ++i) {
             JSValue fn = JS_DupValue(ctx, on_state[i]);
             JSValueConst args[1] = {obj};
             call_fn(fn, 1, args, "onState");
