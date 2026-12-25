@@ -825,6 +825,94 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         check(saw_t1 && saw_t2, "timer rotation advanced fairly from T1 to T2 across budgeted ticks");
     }
 
+    // 7. Self-replenishing Promise microtask chain does not starve other controllers' MIDI/timers/state
+    {
+        const auto dir = tmp_root / "safety_promise_rotation";
+        const auto drv_busy = dir / "a-busy";
+        const auto drv_quiet = dir / "b-quiet";
+        write_text(drv_busy / "controller.json", R"({
+            "api_version": 1,
+            "id": "a-busy",
+            "name": "Busy",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["BusyDev"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv_busy / "driver.js", R"(
+            function burn(ms) {
+                var end = Date.now() + ms;
+                while (Date.now() < end) {}
+            }
+            var jobCount = 0;
+            function step() {
+                jobCount++;
+                burn(15);
+                if (jobCount < 6) Promise.resolve().then(step);
+            }
+            host.onMidi("ctrl", function() {
+                Promise.resolve().then(step);
+            });
+            host.onState(function(st) {
+                host.notice("BUSY_ST:" + st.trackIndex);
+            });
+        )");
+
+        write_text(drv_quiet / "controller.json", R"({
+            "api_version": 1,
+            "id": "b-quiet",
+            "name": "Quiet",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["QuietDev"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv_quiet / "driver.js", R"(
+            host.onMidi("ctrl", function(bytes) {
+                host.notice("Q_MIDI:" + bytes[2]);
+            });
+            host.setInterval(10, function() {
+                host.notice("Q_TMR");
+            });
+            host.onState(function(st) {
+                host.notice("Q_ST:" + st.trackIndex);
+            });
+        )");
+
+        ControllerHost host;
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {
+            {"hw:6,0,0", "BusyDev", "BusyDev CTRL", "usb", true, true, false},
+            {"hw:6,1,0", "QuietDev", "QuietDev CTRL", "usb", true, true, false},
+        };
+        host.update_ports(ports, 100);
+        check(host.active_count() == 2, "promise-rotation controllers attached");
+
+        // Kick off self-replenishing Promise chain first, then feed MIDI + Timer + State while it runs
+        host.on_midi("hw:6,0,0", make_packet({0xB0, 0x01, 1}));
+        host.tick(105);
+
+        host.on_midi("hw:6,1,0", make_packet({0xB0, 0x01, 77}));
+
+        HostState st;
+        st.track_index = 4;
+
+        bool saw_q_midi = false;
+        bool saw_q_tmr = false;
+        bool saw_q_st = false;
+        bool saw_busy_st = false;
+        // Run 2 ticks while the Promise chain is still churning to prove MIDI, Timers, and State are not starved.
+        for (int t = 0; t < 2; ++t) {
+            host.tick(uint64_t(120 + t * 20), &st);
+            for (const auto& n : drain_notices(host)) {
+                if (n == "Q_MIDI:77") saw_q_midi = true;
+                if (n == "Q_TMR") saw_q_tmr = true;
+                if (n == "Q_ST:4") saw_q_st = true;
+                if (n == "BUSY_ST:4") saw_busy_st = true;
+            }
+        }
+        check(saw_q_midi && saw_q_tmr && saw_q_st && saw_busy_st,
+              "4-phase rotation prevented Promise chain from starving MIDI, timers, or state");
+    }
+
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect
     {
         const auto dir = tmp_root / "safety_caps";

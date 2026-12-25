@@ -992,10 +992,7 @@ struct ControllerHost::Instance {
         }
         JS_FreeValue(ctx, role_v);
         JS_FreeValue(ctx, u8);
-        if (completed) {
-            midi_resume_idx = 0;
-            pump_jobs(tick_deadline, &ran_any);
-        }
+        if (completed) midi_resume_idx = 0;
         return completed;
     }
 
@@ -1030,7 +1027,6 @@ struct ControllerHost::Instance {
                 ran_any = true;
                 call_fn(fn, 0, nullptr, "setInterval");
                 JS_FreeValue(ctx, fn);
-                if (!pump_jobs(tick_deadline, &ran_any)) return false;
             }
         }
         return true;
@@ -1070,7 +1066,6 @@ struct ControllerHost::Instance {
             state_sent = true;
             state_pending = false;
             state_resume_idx = 0;
-            pump_jobs(tick_deadline, &ran_any);
         }
         return completed;
     }
@@ -1211,17 +1206,10 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
     bool ran_any = false;
     bool budget_ok = true;
 
-    // 0. Drain any pending JS microtasks left from a previous budgeted tick.
-    for (auto& inst : instances_) {
-        if (!inst->pump_jobs(tick_deadline, &ran_any)) {
-            budget_ok = false;
-            break;
-        }
-    }
-
-    // Run phases in circular order from phase_cursor_ so no phase can starve another across ticks.
-    for (unsigned p = 0; p < 3 && budget_ok; ++p) {
-        const unsigned phase = (phase_cursor_ + p) % 3;
+    // Run all 4 phases in circular order from phase_cursor_ so no phase (including
+    // self-replenishing microtask chains) can starve another across ticks.
+    for (unsigned p = 0; p < 4 && budget_ok; ++p) {
+        const unsigned phase = (phase_cursor_ + p) % 4;
         if (phase == 0) {
             // 1. Drain inbound MIDI queue: dequeue into in_flight_ BEFORE JS dispatch,
             //    tracking stable instance seq across hotplug.
@@ -1277,24 +1265,54 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
                 if (budget_ok) timer_inst_cursor_ = (start + 1) % n;
             }
         } else if (phase == 2 && state) {
-            // 3. Push state diffs to onState listeners.
-            for (auto& inst : instances_) {
-                if (!Instance::can_start_callback(tick_deadline, ran_any)) {
-                    budget_ok = false;
-                    break;
+            // 3. Push state diffs to onState listeners with fair instance rotation.
+            const size_t n = instances_.size();
+            if (n > 0) {
+                const size_t start = state_inst_cursor_ % n;
+                for (size_t k = 0; k < n; ++k) {
+                    const size_t idx = (start + k) % n;
+                    if (!Instance::can_start_callback(tick_deadline, ran_any)) {
+                        state_inst_cursor_ = idx;
+                        budget_ok = false;
+                        break;
+                    }
+                    if (!instances_[idx]->push_state(*state, tick_deadline, ran_any)) {
+                        state_inst_cursor_ = idx;
+                        budget_ok = false;
+                        break;
+                    }
                 }
-                if (!inst->push_state(*state, tick_deadline, ran_any)) {
-                    budget_ok = false;
-                    break;
+                if (budget_ok) state_inst_cursor_ = (start + 1) % n;
+            }
+        } else if (phase == 3) {
+            // 4. Drain pending QuickJS microtasks / jobs with fair instance rotation.
+            const size_t n = instances_.size();
+            if (n > 0) {
+                const size_t start = job_inst_cursor_ % n;
+                for (size_t k = 0; k < n; ++k) {
+                    const size_t idx = (start + k) % n;
+                    auto& inst = instances_[idx];
+                    if (!inst->rt || inst->faulted || !JS_IsJobPending(inst->rt)) continue;
+                    if (!Instance::can_start_callback(tick_deadline, ran_any)) {
+                        job_inst_cursor_ = idx;
+                        budget_ok = false;
+                        break;
+                    }
+                    if (!inst->pump_jobs(tick_deadline, &ran_any)) {
+                        job_inst_cursor_ = (idx + 1) % n;
+                        budget_ok = false;
+                        break;
+                    }
                 }
+                if (budget_ok) job_inst_cursor_ = (start + 1) % n;
             }
         }
         if (!budget_ok) {
-            phase_cursor_ = (phase + 1) % 3;
+            phase_cursor_ = (phase + 1) % 4;
         }
     }
 
-    // 4. Clean up newly faulted instances (free callbacks & timers, keep consume_ports claimed).
+    // 5. Clean up newly faulted instances (free callbacks & timers, keep consume_ports claimed).
     for (auto& inst : instances_) {
         if (inst->faulted && (!inst->on_midi.empty() || !inst->timers.empty() || !inst->on_state.empty())) {
             inst->free_callbacks();
@@ -1315,6 +1333,8 @@ void ControllerHost::shutdown() {
     in_flight_inst_seq_ = 0;
     phase_cursor_ = 0;
     timer_inst_cursor_ = 0;
+    state_inst_cursor_ = 0;
+    job_inst_cursor_ = 0;
     rebuild_routing_tables();
     std::lock_guard<std::mutex> lock(in_lock_);
     in_head_ = 0;

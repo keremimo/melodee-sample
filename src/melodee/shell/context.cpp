@@ -337,6 +337,7 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     auto keep = ui.pots;
     auto settings = ui.settings; // Melodee's own: they belong to no project
     const bool usb_port_user_set = ui.usb_port_user_set;
+    const bool usb_host_boot_user_cleared = ui.usb_host_boot_user_cleared;
     const uint32_t usb_role_rev = ui.usb_role_rev;
     auto pads_down = ui.held_pads; // the hand on the pads stays where it is
     // The browser's rows, cursor and drive: the library's folder in view, which a project does not change. The shell
@@ -355,6 +356,7 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     ui.held_pads = pads_down;
     ui.settings = settings;
     ui.usb_port_user_set = usb_port_user_set;
+    ui.usb_host_boot_user_cleared = usb_host_boot_user_cleared;
     ui.usb_role_rev = usb_role_rev;
     ui.files_cursor = files_cursor; ui.files_count = files_count; ui.files_drive = files_drive;
     ui.project_cursor = project_cursor; ui.project_rows = project_rows;
@@ -1584,7 +1586,12 @@ void Context::change_setting(unsigned row, int way) {
     if (row == Settings::UsbPort) {
         ui.usb_port_user_set = true;
         ++ui.usb_role_rev;
-        if (ui.settings.usb_port == 0) ui.settings.usb_host_boot = false;
+        if (ui.settings.usb_port == 0) {
+            ui.settings.usb_host_boot = false;
+            ui.usb_host_boot_user_cleared = true;
+        } else {
+            ui.usb_host_boot_user_cleared = false;
+        }
         apply_usb_port();
     }
     if (row == Settings::UsbDevOut || row == Settings::UsbDevLevel || row == Settings::UsbDevGain) ui.settings.keep_usb_device();
@@ -1641,7 +1648,12 @@ void Context::set_setting(unsigned row, unsigned value) {
     if (row == Settings::UsbPort) {
         ui.usb_port_user_set = true;
         ++ui.usb_role_rev;
-        if (ui.settings.usb_port == 0) ui.settings.usb_host_boot = false;
+        if (ui.settings.usb_port == 0) {
+            ui.settings.usb_host_boot = false;
+            ui.usb_host_boot_user_cleared = true;
+        } else {
+            ui.usb_host_boot_user_cleared = false;
+        }
         apply_usb_port();
     }
     if (row == Settings::UsbDevOut || row == Settings::UsbDevLevel || row == Settings::UsbDevGain) ui.settings.keep_usb_device();

@@ -889,6 +889,7 @@ struct UiState {
     // Set when the user explicitly toggles Settings > SYSTEM > USB host in this session,
     // so a delayed card load of usb_host_boot=1 does not override their choice.
     bool usb_port_user_set = false;
+    bool usb_host_boot_user_cleared = false;
     uint32_t usb_role_rev = 0;
 };
 // What the three pots turn changed under them (a new page of values): each picks its value up again.

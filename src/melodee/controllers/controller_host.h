@@ -209,6 +209,8 @@ private:
     uint64_t in_flight_inst_seq_ = 0;
     unsigned phase_cursor_ = 0;
     size_t timer_inst_cursor_ = 0;
+    size_t state_inst_cursor_ = 0;
+    size_t job_inst_cursor_ = 0;
     uint64_t current_now_ms_ = 0;
 
     mutable std::mutex route_lock_;
