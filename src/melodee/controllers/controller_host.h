@@ -203,7 +203,12 @@ private:
     std::vector<PortInfo> last_ports_;
     bool ports_known_ = false;
     bool routing_dirty_ = false;
-    size_t in_inst_resume_ = 0;
+    uint64_t next_instance_seq_ = 0;
+    bool has_in_flight_ = false;
+    InboundMidi in_flight_ {};
+    uint64_t in_flight_inst_seq_ = 0;
+    unsigned phase_cursor_ = 0;
+    size_t timer_inst_cursor_ = 0;
     uint64_t current_now_ms_ = 0;
 
     mutable std::mutex route_lock_;

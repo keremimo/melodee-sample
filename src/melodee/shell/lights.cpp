@@ -403,7 +403,11 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             store_->view(v);
             if (v.settings_read) {
                 if (!settings_loaded) {
-                    ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
+                    const bool preserve_boot = ui_.usb_port_user_set;
+                    const bool manual_boot = ui_.settings.usb_host_boot;
+                    ui_.settings.read(v.settings);
+                    if (preserve_boot) ui_.settings.usb_host_boot = manual_boot;
+                    settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
                     main_volume_from_settings();
                     apply_usb_host_boot();
                     if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);

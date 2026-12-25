@@ -483,6 +483,7 @@ struct ControllerHost::Instance {
     };
 
     ControllerHost* host = nullptr;
+    uint64_t seq = 0;
     ControllerManifest manifest;
     std::unordered_map<std::string, MatchedPort> matched;
     std::unordered_map<std::string, std::string> input_to_role;
@@ -495,11 +496,17 @@ struct ControllerHost::Instance {
     std::vector<MidiListener> on_midi;
     std::vector<Timer> timers;
     int next_timer_id = 1;
+    int last_timer_id = 0;
 
     static constexpr size_t max_listeners_per_event = 64;
     static constexpr size_t max_timers = 32;
     static constexpr uint64_t js_call_budget_ms = 50;
     static constexpr uint64_t js_tick_budget_ms = 60;
+
+    static bool can_start_callback(uint64_t tick_deadline, bool ran_any_in_tick) {
+        if (tick_deadline == 0 || !ran_any_in_tick) return true;
+        return monotonic_ms() + js_call_budget_ms <= tick_deadline;
+    }
 
     bool state_sent = false;
     bool state_pending = false;
@@ -615,12 +622,14 @@ struct ControllerHost::Instance {
         }
     }
 
-    bool pump_jobs(uint64_t tick_deadline = 0) {
+    bool pump_jobs(uint64_t tick_deadline = 0, bool* ran_any = nullptr) {
         if (!rt || faulted) return true;
         CallBudget budget(this);
         JSContext* job_ctx = nullptr;
         for (int n = 0; n < 64 && !faulted; ++n) {
-            if (tick_deadline && monotonic_ms() >= tick_deadline) return false;
+            if (!JS_IsJobPending(rt)) break;
+            if (!can_start_callback(tick_deadline, ran_any ? *ran_any : false)) return false;
+            if (ran_any) *ran_any = true;
             int res = JS_ExecutePendingJob(rt, &job_ctx);
             if (res == 0) break;
             if (res < 0 && job_ctx) {
@@ -937,7 +946,7 @@ struct ControllerHost::Instance {
         return true;
     }
 
-    bool dispatch_midi(const std::string& address, const MidiPacket& packet, uint64_t tick_deadline) {
+    bool dispatch_midi(const std::string& address, const MidiPacket& packet, uint64_t tick_deadline, bool& ran_any) {
         if (!ctx || faulted || on_midi.empty() || packet.size == 0) {
             midi_resume_idx = 0;
             return true;
@@ -968,12 +977,13 @@ struct ControllerHost::Instance {
         const size_t count = on_midi.size();
         bool completed = true;
         for (size_t i = midi_resume_idx; i < count && i < on_midi.size() && !faulted; ++i) {
-            if (tick_deadline && monotonic_ms() >= tick_deadline) {
-                midi_resume_idx = i;
-                completed = false;
-                break;
-            }
             if (on_midi[i].role == role || on_midi[i].role == "*") {
+                if (!can_start_callback(tick_deadline, ran_any)) {
+                    midi_resume_idx = i;
+                    completed = false;
+                    break;
+                }
+                ran_any = true;
                 JSValue fn = JS_DupValue(ctx, on_midi[i].fn);
                 JSValueConst args[2] = {u8, role_v};
                 call_fn(fn, 2, args, "onMidi");
@@ -984,39 +994,49 @@ struct ControllerHost::Instance {
         JS_FreeValue(ctx, u8);
         if (completed) {
             midi_resume_idx = 0;
-            pump_jobs(tick_deadline);
+            pump_jobs(tick_deadline, &ran_any);
         }
         return completed;
     }
 
-    bool fire_timers(uint64_t now_ms, uint64_t tick_deadline) {
+    bool fire_timers(uint64_t now_ms, uint64_t tick_deadline, bool& ran_any) {
         if (!ctx || faulted || timers.empty()) return true;
-        std::vector<int> due_ids;
+        std::vector<int> after_ids;
+        std::vector<int> wrap_ids;
         for (const auto& t : timers) {
-            if (now_ms >= t.next_ms) due_ids.push_back(t.id);
+            if (now_ms >= t.next_ms) {
+                if (t.id > last_timer_id) after_ids.push_back(t.id);
+                else wrap_ids.push_back(t.id);
+            }
         }
-        for (int id : due_ids) {
+        std::sort(after_ids.begin(), after_ids.end());
+        std::sort(wrap_ids.begin(), wrap_ids.end());
+        after_ids.insert(after_ids.end(), wrap_ids.begin(), wrap_ids.end());
+
+        for (int id : after_ids) {
             if (faulted) break;
-            if (tick_deadline && monotonic_ms() >= tick_deadline) return false;
+            if (!can_start_callback(tick_deadline, ran_any)) return false;
             JSValue fn = JS_UNDEFINED;
             for (auto& t : timers) {
                 if (t.id == id && now_ms >= t.next_ms) {
                     // Advance without burst catch-up after long pauses.
                     t.next_ms = now_ms + t.period_ms;
+                    last_timer_id = id;
                     fn = JS_DupValue(ctx, t.fn);
                     break;
                 }
             }
             if (!JS_IsUndefined(fn)) {
+                ran_any = true;
                 call_fn(fn, 0, nullptr, "setInterval");
                 JS_FreeValue(ctx, fn);
-                if (!pump_jobs(tick_deadline)) return false;
+                if (!pump_jobs(tick_deadline, &ran_any)) return false;
             }
         }
         return true;
     }
 
-    bool push_state(const HostState& state, uint64_t tick_deadline) {
+    bool push_state(const HostState& state, uint64_t tick_deadline, bool& ran_any) {
         if (!ctx || faulted || on_state.empty()) {
             state_pending = false;
             state_resume_idx = 0;
@@ -1033,11 +1053,12 @@ struct ControllerHost::Instance {
         const size_t count = on_state.size();
         bool completed = true;
         for (size_t i = state_resume_idx; i < count && i < on_state.size() && !faulted; ++i) {
-            if (tick_deadline && monotonic_ms() >= tick_deadline) {
+            if (!can_start_callback(tick_deadline, ran_any)) {
                 state_resume_idx = i;
                 completed = false;
                 break;
             }
+            ran_any = true;
             JSValue fn = JS_DupValue(ctx, on_state[i]);
             JSValueConst args[1] = {obj};
             call_fn(fn, 1, args, "onState");
@@ -1049,7 +1070,7 @@ struct ControllerHost::Instance {
             state_sent = true;
             state_pending = false;
             state_resume_idx = 0;
-            pump_jobs(tick_deadline);
+            pump_jobs(tick_deadline, &ran_any);
         }
         return completed;
     }
@@ -1169,6 +1190,7 @@ void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint6
         if (fit != failed_signatures_.end() && fit->second == sig) continue;
 
         auto inst = std::make_unique<Instance>();
+        inst->seq = ++next_instance_seq_;
         if (inst->start(this, m, std::move(matched))) {
             instances_.push_back(std::move(inst));
             changed = true;
@@ -1186,69 +1208,89 @@ void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint6
 void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
     current_now_ms_ = now_ms;
     const uint64_t tick_deadline = monotonic_ms() + Instance::js_tick_budget_ms;
+    bool ran_any = false;
+    bool budget_ok = true;
 
     // 0. Drain any pending JS microtasks left from a previous budgeted tick.
-    bool budget_ok = true;
     for (auto& inst : instances_) {
-        if (!inst->pump_jobs(tick_deadline)) {
+        if (!inst->pump_jobs(tick_deadline, &ran_any)) {
             budget_ok = false;
             break;
         }
     }
 
-    // 1. Drain inbound MIDI queue within shared wall-clock budget (peek front, pop only once all listeners ran).
-    while (budget_ok) {
-        if (monotonic_ms() >= tick_deadline) {
-            budget_ok = false;
-            break;
-        }
-        InboundMidi msg;
-        {
-            std::lock_guard<std::mutex> lock(in_lock_);
-            if (in_count_ == 0) break;
-            msg = inbound_[in_head_];
-        }
-        const std::string addr(msg.address);
-        if (in_inst_resume_ >= instances_.size()) in_inst_resume_ = 0;
-        bool packet_done = true;
-        for (size_t i = in_inst_resume_; i < instances_.size(); ++i) {
-            if (!instances_[i]->dispatch_midi(addr, msg.packet, tick_deadline)) {
-                in_inst_resume_ = i;
-                packet_done = false;
-                budget_ok = false;
-                break;
+    // Run phases in circular order from phase_cursor_ so no phase can starve another across ticks.
+    for (unsigned p = 0; p < 3 && budget_ok; ++p) {
+        const unsigned phase = (phase_cursor_ + p) % 3;
+        if (phase == 0) {
+            // 1. Drain inbound MIDI queue: dequeue into in_flight_ BEFORE JS dispatch,
+            //    tracking stable instance seq across hotplug.
+            while (budget_ok) {
+                if (!has_in_flight_) {
+                    if (!Instance::can_start_callback(tick_deadline, ran_any)) {
+                        budget_ok = false;
+                        break;
+                    }
+                    std::lock_guard<std::mutex> lock(in_lock_);
+                    if (in_count_ == 0) break;
+                    in_flight_ = inbound_[in_head_];
+                    in_head_ = (in_head_ + 1) % max_inbound;
+                    --in_count_;
+                    has_in_flight_ = true;
+                    in_flight_inst_seq_ = 0;
+                }
+                const std::string addr(in_flight_.address);
+                bool packet_done = true;
+                for (auto& inst : instances_) {
+                    if (inst->seq < in_flight_inst_seq_) continue;
+                    if (!inst->dispatch_midi(addr, in_flight_.packet, tick_deadline, ran_any)) {
+                        in_flight_inst_seq_ = inst->seq;
+                        packet_done = false;
+                        budget_ok = false;
+                        break;
+                    }
+                    in_flight_inst_seq_ = inst->seq + 1;
+                }
+                if (packet_done) {
+                    has_in_flight_ = false;
+                    in_flight_inst_seq_ = 0;
+                }
+            }
+        } else if (phase == 1) {
+            // 2. Fire due JS interval timers with fair instance and per-instance timer rotation.
+            const size_t n = instances_.size();
+            if (n > 0) {
+                const size_t start = timer_inst_cursor_ % n;
+                for (size_t k = 0; k < n; ++k) {
+                    const size_t idx = (start + k) % n;
+                    if (!Instance::can_start_callback(tick_deadline, ran_any)) {
+                        timer_inst_cursor_ = idx;
+                        budget_ok = false;
+                        break;
+                    }
+                    if (!instances_[idx]->fire_timers(now_ms, tick_deadline, ran_any)) {
+                        timer_inst_cursor_ = (idx + 1) % n;
+                        budget_ok = false;
+                        break;
+                    }
+                }
+                if (budget_ok) timer_inst_cursor_ = (start + 1) % n;
+            }
+        } else if (phase == 2 && state) {
+            // 3. Push state diffs to onState listeners.
+            for (auto& inst : instances_) {
+                if (!Instance::can_start_callback(tick_deadline, ran_any)) {
+                    budget_ok = false;
+                    break;
+                }
+                if (!inst->push_state(*state, tick_deadline, ran_any)) {
+                    budget_ok = false;
+                    break;
+                }
             }
         }
-        if (packet_done) {
-            in_inst_resume_ = 0;
-            std::lock_guard<std::mutex> lock(in_lock_);
-            if (in_count_ > 0) {
-                in_head_ = (in_head_ + 1) % max_inbound;
-                --in_count_;
-            }
-        }
-    }
-
-    // 2. Fire due JS interval timers (within shared tick budget).
-    for (auto& inst : instances_) {
-        if (!budget_ok || monotonic_ms() >= tick_deadline) {
-            budget_ok = false;
-            break;
-        }
-        if (!inst->fire_timers(now_ms, tick_deadline)) {
-            budget_ok = false;
-            break;
-        }
-    }
-
-    // 3. Push state diffs to onState listeners (within shared tick budget).
-    if (state) {
-        for (auto& inst : instances_) {
-            if (!budget_ok || monotonic_ms() >= tick_deadline) break;
-            if (!inst->push_state(*state, tick_deadline)) {
-                budget_ok = false;
-                break;
-            }
+        if (!budget_ok) {
+            phase_cursor_ = (phase + 1) % 3;
         }
     }
 
@@ -1269,7 +1311,10 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
 void ControllerHost::shutdown() {
     instances_.clear();
     routing_dirty_ = false;
-    in_inst_resume_ = 0;
+    has_in_flight_ = false;
+    in_flight_inst_seq_ = 0;
+    phase_cursor_ = 0;
+    timer_inst_cursor_ = 0;
     rebuild_routing_tables();
     std::lock_guard<std::mutex> lock(in_lock_);
     in_head_ = 0;

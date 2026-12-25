@@ -745,6 +745,86 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         check(drain_actions(host).empty(), "teardown after getter timeout emits no spurious release");
     }
 
+    // 6. Dequeue-before-dispatch, hot-unplug mid-packet stability, and fair timer rotation
+    {
+        const auto dir = tmp_root / "safety_budget_and_rotation";
+        const auto drv_a = dir / "a-first";
+        const auto drv_b = dir / "b-second";
+        write_text(drv_a / "controller.json", R"({
+            "api_version": 1,
+            "id": "a-first",
+            "name": "First",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["DevA"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv_a / "driver.js", R"(
+            host.onMidi("ctrl", function(bytes) {
+                host.notice("A:" + bytes[2]);
+            });
+        )");
+
+        write_text(drv_b / "controller.json", R"({
+            "api_version": 1,
+            "id": "b-second",
+            "name": "Second",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["DevB"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv_b / "driver.js", R"(
+            function burn(ms) {
+                var end = Date.now() + ms;
+                while (Date.now() < end) {}
+            }
+            host.onMidi("ctrl", function(bytes) {
+                burn(15);
+                host.notice("B1:" + bytes[2]);
+            });
+            host.onMidi("ctrl", function(bytes) {
+                host.notice("B2:" + bytes[2]);
+            });
+            host.setInterval(10, function() { burn(15); host.notice("T1"); });
+            host.setInterval(10, function() { burn(15); host.notice("T2"); });
+        )");
+
+        ControllerHost host;
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> both = {
+            {"hw:7,0,0", "DevA", "DevA CTRL", "usb", true, true, false},
+            {"hw:7,1,0", "DevB", "DevB CTRL", "usb", true, true, false},
+        };
+        host.update_ports(both, 100);
+        check(host.active_count() == 2, "two controllers attached for hotplug/rotation test");
+
+        // Send a packet to DevB whose first listener burns 15 ms (exceeding the 10 ms headroom
+        // for a second 50 ms-budgeted callback in the same 60 ms tick), pausing before B2.
+        host.on_midi("hw:7,1,0", make_packet({0xB0, 0x01, 42}));
+        host.tick(105);
+        auto n1 = drain_notices(host);
+        check(n1.size() == 1 && n1[0] == "B1:42", "first listener ran and paused cleanly before second listener");
+
+        // Hot-unplug DevA while DevB is mid-packet, then resume on next tick:
+        // DevB must cleanly finish B2:42 without mis-targeting or dropping the packet!
+        std::vector<PortInfo> only_b = {
+            {"hw:7,1,0", "DevB", "DevB CTRL", "usb", true, true, false},
+        };
+        host.update_ports(only_b, 106);
+        host.tick(107);
+        auto n2 = drain_notices(host);
+        check(n2.size() == 1 && n2[0] == "B2:42", "hot-unplugging earlier instance preserved mid-packet resumption on DevB");
+
+        // Fair timer rotation: both T1 and T2 are due at t=200; T1 burns 15 ms so tick pauses,
+        // and on the next tick T2 must run (rotating past T1 instead of always restarting at T1!).
+        host.tick(200);
+        auto t_first = drain_notices(host);
+        host.tick(220);
+        auto t_second = drain_notices(host);
+        const bool saw_t1 = std::find(t_first.begin(), t_first.end(), "T1") != t_first.end();
+        const bool saw_t2 = std::find(t_second.begin(), t_second.end(), "T2") != t_second.end();
+        check(saw_t1 && saw_t2, "timer rotation advanced fairly from T1 to T2 across budgeted ticks");
+    }
+
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect
     {
         const auto dir = tmp_root / "safety_caps";
