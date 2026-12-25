@@ -148,13 +148,14 @@ std::string stock_settings_text() {
 }
 
 // Settings' text written into the stock app's settings file: the entries both have, in place; nothing added.
-void write_stock_settings(const std::string& text) {
+bool write_stock_settings(const std::string& text) {
     const auto bytes = read_file(stock_settings::file_path);
-    if (bytes.empty()) return;
+    if (bytes.empty()) return false;
     std::string xml(bytes.begin(), bytes.end());
     Settings s;
     s.read(text);
-    if (stock_settings::write(xml, s)) write_whole(stock_settings::file_path, xml.data(), xml.size(), true);
+    if (stock_settings::write(xml, s)) return write_whole(stock_settings::file_path, xml.data(), xml.size(), true);
+    return true;
 }
 
 // The stock app's MIDI settings put into a project it is about to write, as it writes them into every project
@@ -1336,8 +1337,17 @@ void ProjectStore::run(Request& r) {
         remember(r.path);
         break;
     case Request::Kind::Settings:
-        settings = r.path;
-        write_settings(error);
+        if (write_settings_text(r.path, error)) {
+            settings = r.path;
+            settings_ok_.fetch_add(1, std::memory_order_release);
+            std::lock_guard<std::mutex> guard(lock);
+            known.settings_saves_ok = settings_ok_.load(std::memory_order_relaxed);
+        } else {
+            publish_message("Settings not saved");
+            settings_errs_.fetch_add(1, std::memory_order_release);
+            std::lock_guard<std::mutex> guard(lock);
+            known.settings_write_errors = settings_errs_.load(std::memory_order_relaxed);
+        }
         break;
     case Request::Kind::Rename: {
         std::string name(r.bytes.begin(), r.bytes.end());
@@ -1495,23 +1505,41 @@ void ProjectStore::lists_moved(const std::string& from, const std::string& to) {
 }
 
 void ProjectStore::write_settings(std::error_code& error) {
+    (void)write_settings_text(settings, error);
+}
+
+bool ProjectStore::write_settings_text(const std::string& candidate, std::error_code& error) {
     if (app_profile().stock_projects) { // the stock app's settings file, its own entries only (shell/stock_settings.h)
-        write_stock_settings(settings);
+        if (!write_stock_settings(candidate)) {
+            error = std::make_error_code(std::errc::io_error);
+            return false;
+        }
         std::lock_guard<std::mutex> guard(lock);
-        known.settings = settings;
-        return;
+        known.settings = candidate;
+        return true;
+    }
+    if (root.empty()) {
+        error = std::make_error_code(std::errc::no_such_file_or_directory);
+        return false;
     }
     fs::create_directories(fs::path(root).parent_path(), error);
+    if (error) return false;
     std::string text;
     if (!start.empty()) text += "start=" + start + '\n';
     if (!last.empty()) text += "last=" + last + '\n';
-    text += settings;
+    text += candidate;
     // Only when its text changed: a row that is not kept (USB HOST) saves with each press what is there already.
     const std::string path = (fs::path(root).parent_path() / "settings").string();
     const auto was = read_file(path);
-    if (std::string(was.begin(), was.end()) != text) write_whole(path, text.data(), text.size(), true);
+    if (std::string(was.begin(), was.end()) != text) {
+        if (!write_whole(path, text.data(), text.size(), true)) {
+            error = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+    }
     std::lock_guard<std::mutex> guard(lock);
-    known.settings = settings;
+    known.settings = candidate;
+    return true;
 }
 
 // FIND's list: names and dates alone, no file is opened. Folders the list hides are left out, and those deeper than

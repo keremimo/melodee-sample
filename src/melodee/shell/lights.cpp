@@ -420,9 +420,35 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     if (ui_.usb_role_rev == card_returned_usb_rev_) {
                         Settings disk;
                         disk.read(v.settings);
-                        ui_.settings.usb_host_boot = disk.usb_host_boot;
+                        if (ui_.usb_host_boot_user_cleared && disk.usb_host_boot) {
+                            // Previous boot-flag clear was not persisted on disk: keep off and retry saving.
+                            ui_.settings.usb_host_boot = false;
+                            store_->save_settings(ui_.settings.text());
+                        } else {
+                            ui_.settings.usb_host_boot = disk.usb_host_boot;
+                        }
                     }
                 }
+            }
+        }
+    }
+    if (store_) {
+        const uint64_t errs = store_->settings_write_errors();
+        if (errs != settings_write_errors_seen) {
+            settings_write_errors_seen = errs;
+            if (ui_.usb_host_boot_user_cleared) {
+                context_.notice(ui::Icon::Ban, "Card write failed");
+            }
+        }
+        const uint64_t oks = store_->settings_saves_ok();
+        if (oks != settings_saves_ok_seen) {
+            settings_saves_ok_seen = oks;
+            if (ui_.usb_host_boot_user_cleared) {
+                ProjectStore::View v;
+                store_->view(v);
+                Settings disk;
+                disk.read(v.settings);
+                if (!disk.usb_host_boot) ui_.usb_host_boot_user_cleared = false;
             }
         }
     }

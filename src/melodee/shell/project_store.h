@@ -232,10 +232,14 @@ public:
         bool settings_read = false;      // the card's settings file has been read (or found missing)
         std::vector<UserSound> sounds;   // Melodee/Sounds, by name
         std::vector<std::string> folders; // every folder under the root, relative ("Live/Set 1"), by name
+        uint64_t settings_write_errors = 0;
+        uint64_t settings_saves_ok = 0;
     };
     void view(View& out) const;
     unsigned generation() const { return changes.load(std::memory_order_acquire); }
     unsigned saves() const { return saved.load(std::memory_order_acquire); }
+    uint64_t settings_write_errors() const { return settings_errs_.load(std::memory_order_acquire); }
+    uint64_t settings_saves_ok() const { return settings_ok_.load(std::memory_order_acquire); }
 
 private:
     struct Request {
@@ -314,6 +318,7 @@ private:
     std::string last;                           // service thread: the project last opened or saved
     void remember(const std::string& path);     // service thread: `last`, written to the card when it changes
     void write_settings(std::error_code& error);
+    bool write_settings_text(const std::string& candidate, std::error_code& error);
     // Issue 182, service thread: STARRED and RECENT, read as the card is found.
     std::vector<std::string> starred, recent;
     void lists_read();
@@ -337,6 +342,7 @@ private:
     std::vector<ProjectFound> found; // under `lock`: FIND's list until take_found()
     bool found_ready = false;
     std::atomic<unsigned> changes {0}, saved {0};
+    std::atomic<uint64_t> settings_errs_ {0}, settings_ok_ {0};
     std::atomic<unsigned> load_count {0};
     std::atomic<bool> overview_used {false}; // use_overview()
 };

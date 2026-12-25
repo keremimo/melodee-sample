@@ -1023,6 +1023,68 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
         check(shift_released, "inbound ring overflow automatically released held shift on tick");
     }
 
+    // 9. Replacement controller instance must never see pre-connect queued or in-flight MIDI
+    {
+        const auto dir = tmp_root / "safety_replacement_pkt_seq";
+        const auto drv_a = dir / "ctrl-a";
+        write_text(drv_a / "controller.json", R"({
+            "api_version": 1,
+            "id": "ctrl-a",
+            "name": "Initial",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["ReplDev"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv_a / "driver.js", R"(
+            function burn(ms) {
+                var end = Date.now() + ms;
+                while (Date.now() < end) {}
+            }
+            host.onMidi("ctrl", function(bytes) {
+                burn(15);
+                host.notice("OLD1:" + bytes[2]);
+            });
+            host.onMidi("ctrl", function(bytes) {
+                host.notice("OLD2:" + bytes[2]);
+            });
+        )");
+
+        ControllerHost host;
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {{"hw:5,3,0", "ReplDev", "ReplDev CTRL", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        check(host.active_count() == 1, "initial replacement-test driver attached");
+
+        // Queue TWO packets while initial driver is attached:
+        // packet 11 pauses mid-packet after OLD1:11, leaving packet 22 STILL queued in inbound_.
+        host.on_midi("hw:5,3,0", make_packet({0xB0, 0x01, 11}));
+        host.on_midi("hw:5,3,0", make_packet({0xB0, 0x01, 22}));
+        host.tick(110);
+        auto before_replace = drain_notices(host);
+        check(before_replace.size() == 1 && before_replace[0] == "OLD1:11",
+              "initial driver paused mid-packet with second pre-connect packet still queued");
+
+        // Hot-unplug then re-plug on the same port WITHOUT rescan(): in-flight packet 11
+        // and queued pre-connect packet 22 remain in flight / inbound_!
+        host.update_ports({}, 120);
+        host.update_ports(ports, 130);
+        check(host.active_count() == 1, "replacement driver attached");
+
+        // Send post-connect packet 55 and drain everything
+        host.on_midi("hw:5,3,0", make_packet({0xB0, 0x01, 55}));
+        host.tick(140);
+        host.tick(150);
+        auto repl_notices = drain_notices(host);
+        const bool saw_pre_11 = std::find(repl_notices.begin(), repl_notices.end(), "OLD1:11") != repl_notices.end() ||
+                                std::find(repl_notices.begin(), repl_notices.end(), "OLD2:11") != repl_notices.end();
+        const bool saw_pre_22 = std::find(repl_notices.begin(), repl_notices.end(), "OLD1:22") != repl_notices.end() ||
+                                std::find(repl_notices.begin(), repl_notices.end(), "OLD2:22") != repl_notices.end();
+        const bool saw_post_55 = std::find(repl_notices.begin(), repl_notices.end(), "OLD1:55") != repl_notices.end() &&
+                                 std::find(repl_notices.begin(), repl_notices.end(), "OLD2:55") != repl_notices.end();
+        check(!saw_pre_11 && !saw_pre_22 && saw_post_55,
+              "replacement instance skipped pre-connect in-flight & queued packets and received post-connect packet");
+    }
+
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect
     {
         const auto dir = tmp_root / "safety_caps";

@@ -308,6 +308,8 @@ private:
     bool card_returned_sync_ = false;
     unsigned card_returned_after_gen_ = 0;
     uint32_t card_returned_usb_rev_ = 0;
+    uint64_t settings_write_errors_seen = 0;
+    uint64_t settings_saves_ok_seen = 0;
     void apply_usb_host_boot();
     bool open_seq_ = false; // the project just loaded was saved in SEQ (issue 201)
     int leave_after_save = -1; // the save (its number, Context::save_state(); 0 none) to wait for before leaving; -1 not leaving

@@ -184,6 +184,7 @@ private:
     struct InboundMidi {
         char address[64] {};
         MidiPacket packet;
+        uint64_t pkt_seq = 0;
     };
 
     static constexpr size_t max_inbound = 512;
@@ -205,6 +206,7 @@ private:
     bool ports_known_ = false;
     bool routing_dirty_ = false;
     std::atomic<bool> inbound_overflowed_ {false};
+    std::atomic<uint64_t> in_pkt_seq_ {0};
     uint64_t next_instance_seq_ = 0;
     bool has_in_flight_ = false;
     InboundMidi in_flight_ {};

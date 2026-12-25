@@ -484,6 +484,7 @@ struct ControllerHost::Instance {
 
     ControllerHost* host = nullptr;
     uint64_t seq = 0;
+    uint64_t min_pkt_seq = 0;
     ControllerManifest manifest;
     std::unordered_map<std::string, MatchedPort> matched;
     std::unordered_map<std::string, std::string> input_to_role;
@@ -1229,6 +1230,7 @@ void ControllerHost::update_ports(const std::vector<PortInfo>& open_ports, uint6
 
         auto inst = std::make_unique<Instance>();
         inst->seq = ++next_instance_seq_;
+        inst->min_pkt_seq = in_pkt_seq_.load(std::memory_order_acquire) + 1;
         if (inst->start(this, m, std::move(matched))) {
             instances_.push_back(std::move(inst));
             changed = true;
@@ -1280,6 +1282,10 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
                 bool packet_done = true;
                 for (auto& inst : instances_) {
                     if (inst->seq < in_flight_inst_seq_) continue;
+                    if (in_flight_.pkt_seq < inst->min_pkt_seq) {
+                        in_flight_inst_seq_ = inst->seq + 1;
+                        continue;
+                    }
                     if (!inst->dispatch_midi(addr, in_flight_.packet, tick_deadline, ran_any)) {
                         in_flight_inst_seq_ = inst->seq;
                         packet_done = false;
@@ -1461,6 +1467,7 @@ bool ControllerHost::on_midi(std::string_view address, const MidiPacket& packet)
         const size_t tail = (in_head_ + in_count_) % max_inbound;
         copy_cstr(inbound_[tail].address, address);
         inbound_[tail].packet = packet;
+        inbound_[tail].pkt_seq = in_pkt_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
         ++in_count_;
     }
     return consumed;
