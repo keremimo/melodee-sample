@@ -3,6 +3,7 @@
 #pragma once
 #include "surface/midi.h"
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -203,6 +204,7 @@ private:
     std::vector<PortInfo> last_ports_;
     bool ports_known_ = false;
     bool routing_dirty_ = false;
+    std::atomic<bool> inbound_overflowed_ {false};
     uint64_t next_instance_seq_ = 0;
     bool has_in_flight_ = false;
     InboundMidi in_flight_ {};

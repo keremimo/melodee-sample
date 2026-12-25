@@ -913,6 +913,116 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
               "4-phase rotation prevented Promise chain from starving MIDI, timers, or state");
     }
 
+    // 8. Inbound overflow held-control recovery, release deduplication, and staged startup cleanup
+    {
+        // (a) Startup failure staging: eval throw & onConnect timeout leak zero MIDI/actions/notices
+        const auto dir_fail = tmp_root / "safety_startup_staging";
+        const auto drv_throw = dir_fail / "eval-throw";
+        write_text(drv_throw / "controller.json", R"({
+            "api_version": 1,
+            "id": "eval-throw",
+            "name": "Eval Throw",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["StageFail1"] } }
+        })");
+        write_text(drv_throw / "driver.js", R"(
+            host.sendMidi("ctrl", [0xF0, 0x01, 0xF7]);
+            host.action("press", { control: "play", down: true });
+            host.notice("SHOULD_NOT_LEAK");
+            throw new Error("init failed");
+        )");
+
+        const auto drv_hang = dir_fail / "connect-hang";
+        write_text(drv_hang / "controller.json", R"({
+            "api_version": 1,
+            "id": "connect-hang",
+            "name": "Connect Hang",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["StageFail2"] } }
+        })");
+        write_text(drv_hang / "driver.js", R"(
+            host.onConnect(function() {
+                host.sendMidi("ctrl", [0xF0, 0x02, 0xF7]);
+                host.action("shift", { held: true });
+                host.notice("SHOULD_NOT_LEAK_CONNECT");
+                while (true) {}
+            });
+        )");
+
+        ControllerHost fail_host;
+        std::vector<std::string> fail_logs;
+        fail_host.set_log_sink([&](const std::string&, const std::string& msg) { fail_logs.push_back(msg); });
+        fail_host.set_controllers_dir(dir_fail.string());
+        std::vector<PortInfo> fail_ports = {
+            {"hw:5,0,0", "StageFail1", "StageFail1 CTRL", "usb", true, true, false},
+            {"hw:5,1,0", "StageFail2", "StageFail2 CTRL", "usb", true, true, false},
+        };
+        fail_host.update_ports(fail_ports, 100);
+        check(fail_host.active_count() == 0, "failing startup drivers did not attach");
+        check(drain_outbound(fail_host).empty(), "failed startup leaked zero outbound MIDI");
+        check(drain_actions(fail_host).empty(), "failed startup leaked zero actions");
+        auto fail_notices = drain_notices(fail_host);
+        const bool leaked_script_notice = std::any_of(fail_notices.begin(), fail_notices.end(), [](const std::string& s) {
+            return s.find("SHOULD_NOT_LEAK") != std::string::npos;
+        });
+        check(!leaked_script_notice, "failed startup leaked zero script notices");
+
+        // (b) Inbound overflow recovery + duplicate release deduplication
+        const auto dir_ovf = tmp_root / "safety_inbound_overflow";
+        const auto drv_ovf = dir_ovf / "ovf-drv";
+        write_text(drv_ovf / "controller.json", R"({
+            "api_version": 1,
+            "id": "ovf-drv",
+            "name": "Overflow & Dedup",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["OvfDev"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv_ovf / "driver.js", R"(
+            host.onMidi("ctrl", function(bytes) {
+                if (bytes[0] === 0xB0 && bytes[1] === 0x01) {
+                    host.action("shift", { held: true });
+                } else if (bytes[0] === 0xB0 && bytes[1] === 0x02) {
+                    host.action("shift", { held: false });
+                    for (var i = 0; i < 256; i++) {
+                        host.action("press", { control: "minus", down: false });
+                    }
+                }
+            });
+        )");
+
+        ControllerHost host;
+        host.set_controllers_dir(dir_ovf.string());
+        std::vector<PortInfo> ports = {{"hw:5,2,0", "OvfDev", "OvfDev CTRL", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        check(host.active_count() == 1, "ovf-drv attached");
+
+        // 1) Dedup: shift=false followed by 256 duplicate minus releases -> only 2 actions queued
+        host.on_midi("hw:5,2,0", make_packet({0xB0, 0x02, 0x01}));
+        host.tick(110);
+        auto dedup = drain_actions(host);
+        check(dedup.size() == 2 &&
+                  dedup[0].kind == Action::Kind::Shift && !dedup[0].down &&
+                  dedup[1].kind == Action::Kind::Press && std::string_view(dedup[1].control) == "minus" && !dedup[1].down,
+              "duplicate minus releases deduplicated while preserving shift=false");
+
+        // 2) Hold shift, then overflow the 512-entry inbound ring before tick()
+        host.on_midi("hw:5,2,0", make_packet({0xB0, 0x01, 0x7F}));
+        host.tick(120);
+        auto held = drain_actions(host);
+        check(held.size() == 1 && held[0].kind == Action::Kind::Shift && held[0].down, "shift held before overflow");
+
+        for (int i = 0; i < 520; ++i) {
+            host.on_midi("hw:5,2,0", make_packet({0x90, 60, 0}));
+        }
+        host.tick(130);
+        auto recovered = drain_actions(host);
+        const bool shift_released = std::any_of(recovered.begin(), recovered.end(), [](const Action& a) {
+            return a.kind == Action::Kind::Shift && !a.down;
+        });
+        check(shift_released, "inbound ring overflow automatically released held shift on tick");
+    }
+
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect
     {
         const auto dir = tmp_root / "safety_caps";

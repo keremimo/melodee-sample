@@ -514,11 +514,36 @@ struct ControllerHost::Instance {
     size_t midi_resume_idx = 0;
     HostState last_state;
     HostState pending_state;
+    bool starting = false;
+    std::vector<OutboundMidi> staged_out;
+    std::vector<Action> staged_actions;
+    std::vector<Notice> staged_notices;
     bool connected = false;
     bool faulted = false;
     uint64_t call_deadline_ms = 0;
     bool held_shift = false;
     uint32_t held_press_mask = 0;
+
+    void emit_outbound(const OutboundMidi& msg) {
+        if (starting) staged_out.push_back(msg);
+        else host->enqueue_outbound(msg);
+    }
+
+    void emit_action(const Action& a) {
+        if (starting) staged_actions.push_back(a);
+        else host->enqueue_action(a);
+    }
+
+    void emit_notice(std::string_view text) {
+        if (text.empty()) return;
+        if (starting) {
+            Notice n;
+            copy_cstr(n.text, text);
+            staged_notices.push_back(n);
+        } else {
+            host->enqueue_notice(text);
+        }
+    }
 
     bool listens_to_role(const std::string& role) const {
         if (faulted) return false;
@@ -529,6 +554,11 @@ struct ControllerHost::Instance {
     }
 
     void release_held_controls() {
+        if (starting) {
+            held_shift = false;
+            held_press_mask = 0;
+            return;
+        }
         if (!host) return;
         if (held_shift) {
             held_shift = false;
@@ -613,6 +643,10 @@ struct ControllerHost::Instance {
             connected = false;
         }
         release_held_controls();
+        staged_out.clear();
+        staged_actions.clear();
+        staged_notices.clear();
+        starting = false;
         free_callbacks();
         JS_FreeContext(ctx);
         ctx = nullptr;
@@ -715,7 +749,7 @@ struct ControllerHost::Instance {
             return JS_FALSE;
         }
         if (self->faulted) return JS_FALSE;
-        self->host->enqueue_outbound(out);
+        self->emit_outbound(out);
         return JS_TRUE;
     }
 
@@ -785,7 +819,7 @@ struct ControllerHost::Instance {
         } else if (a.kind == Action::Kind::Shift) {
             self->held_shift = a.down;
         }
-        self->host->enqueue_action(a);
+        self->emit_action(a);
         return JS_UNDEFINED;
     }
 
@@ -824,7 +858,7 @@ struct ControllerHost::Instance {
         if (argc < 1) return JS_UNDEFINED;
         std::string text = js_to_string(ctx, argv[0]);
         if (self->faulted) return JS_UNDEFINED;
-        if (!text.empty()) self->host->enqueue_notice(text);
+        self->emit_notice(text);
         return JS_UNDEFINED;
     }
 
@@ -904,6 +938,7 @@ struct ControllerHost::Instance {
         JS_SetPropertyStr(ctx, global, "console", console_obj);
         JS_FreeValue(ctx, global);
 
+        starting = true;
         {
             CallBudget budget(this);
             JSValue eval_res = JS_Eval(ctx, source.c_str(), source.size(), manifest.entry_path.c_str(), JS_EVAL_TYPE_GLOBAL);
@@ -943,6 +978,14 @@ struct ControllerHost::Instance {
             teardown();
             return false;
         }
+
+        starting = false;
+        for (const auto& msg : staged_out) host->enqueue_outbound(msg);
+        for (const auto& act : staged_actions) host->enqueue_action(act);
+        for (const auto& note : staged_notices) host->enqueue_notice(note.text);
+        staged_out.clear();
+        staged_actions.clear();
+        staged_notices.clear();
         return true;
     }
 
@@ -1206,6 +1249,12 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
     bool ran_any = false;
     bool budget_ok = true;
 
+    if (inbound_overflowed_.exchange(false, std::memory_order_relaxed)) {
+        for (auto& inst : instances_) {
+            if (!inst->faulted) inst->release_held_controls();
+        }
+    }
+
     // Run all 4 phases in circular order from phase_cursor_ so no phase (including
     // self-replenishing microtask chains) can starve another across ticks.
     for (unsigned p = 0; p < 4 && budget_ok; ++p) {
@@ -1329,6 +1378,7 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
 void ControllerHost::shutdown() {
     instances_.clear();
     routing_dirty_ = false;
+    inbound_overflowed_.store(false, std::memory_order_relaxed);
     has_in_flight_ = false;
     in_flight_inst_seq_ = 0;
     phase_cursor_ = 0;
@@ -1406,6 +1456,7 @@ bool ControllerHost::on_midi(std::string_view address, const MidiPacket& packet)
         if (in_count_ == max_inbound) {
             in_head_ = (in_head_ + 1) % max_inbound;
             --in_count_;
+            inbound_overflowed_.store(true, std::memory_order_relaxed);
         }
         const size_t tail = (in_head_ + in_count_) % max_inbound;
         copy_cstr(inbound_[tail].address, address);
@@ -1476,6 +1527,17 @@ void ControllerHost::enqueue_outbound(const OutboundMidi& msg) {
 void ControllerHost::enqueue_action(const Action& action) {
     {
         std::lock_guard<std::mutex> lock(out_lock_);
+        // Deduplicate redundant release edges unless an intervening press/hold exists after them.
+        if (action.is_release()) {
+            for (size_t i = act_count_; i-- > 0;) {
+                const auto& e = actions_[(act_head_ + i) % max_actions];
+                if (e.kind == action.kind &&
+                    (action.kind == Action::Kind::Shift || std::strcmp(e.control, action.control) == 0)) {
+                    if (!e.down) return;
+                    break;
+                }
+            }
+        }
         // Coalesce consecutive matching same-direction KnobTurn deltas into the tail entry.
         if (action.kind == Action::Kind::KnobTurn && act_count_ > 0) {
             const size_t last = (act_head_ + act_count_ - 1) % max_actions;
