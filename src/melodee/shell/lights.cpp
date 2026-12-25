@@ -393,23 +393,29 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     }
     ui_.user_sound_count = uint16_t(context_.user_sound_count(project_->tracks[ui_.track].engine));
     // Melodee's settings, once the card's file has been read (and once after SD card share returns).
-    if (store_ && (!settings_loaded || card_returned_sync_.load(std::memory_order_relaxed)) &&
-        store_->generation() != settings_seen) {
-        settings_seen = store_->generation();
-        ProjectStore::View v;
-        store_->view(v);
-        if (v.settings_read) {
-            if (!settings_loaded) {
-                ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
-                main_volume_from_settings();
-                apply_usb_host_boot();
-                if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
-            } else {
-                card_returned_sync_.store(false, std::memory_order_relaxed);
-                // Keep external SD edits to usb_host_boot in sync without re-triggering host mode this session.
-                Settings disk;
-                disk.read(v.settings);
-                ui_.settings.usb_host_boot = disk.usb_host_boot;
+    if (store_ && (!settings_loaded || card_returned_sync_) && store_->generation() != settings_seen) {
+        const unsigned gen = store_->generation();
+        if (settings_loaded && gen <= card_returned_after_gen_) {
+            settings_seen = gen;
+        } else {
+            settings_seen = gen;
+            ProjectStore::View v;
+            store_->view(v);
+            if (v.settings_read) {
+                if (!settings_loaded) {
+                    ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
+                    main_volume_from_settings();
+                    apply_usb_host_boot();
+                    if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
+                } else {
+                    card_returned_sync_ = false;
+                    // Keep external SD edits to usb_host_boot in sync unless the user changed USB role since return.
+                    if (ui_.usb_role_rev == card_returned_usb_rev_) {
+                        Settings disk;
+                        disk.read(v.settings);
+                        ui_.settings.usb_host_boot = disk.usb_host_boot;
+                    }
+                }
             }
         }
     }

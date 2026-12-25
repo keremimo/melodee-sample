@@ -28,6 +28,20 @@ void copy_cstr(char (&dst)[N], std::string_view src) {
     dst[len] = '\0';
 }
 
+static constexpr const char* kSupportedPressControls[] = {
+    "wheel_push", "minus", "plus", "play", "stop", "play_continue",
+    "record", "sample_record", "overdub", "loop", "undo", "redo",
+    "quantize", "rec_quantize", "capture", "tap_tempo", "metronome",
+    "panic", "bank_next", "back",
+};
+
+int press_control_index(std::string_view ctl) {
+    for (size_t i = 0; i < std::size(kSupportedPressControls); ++i) {
+        if (ctl == kSupportedPressControls[i]) return int(i);
+    }
+    return -1;
+}
+
 std::string ports_signature(const std::unordered_map<std::string, MatchedPort>& matched) {
     std::vector<std::string> parts;
     parts.reserve(matched.size());
@@ -488,12 +502,16 @@ struct ControllerHost::Instance {
     static constexpr uint64_t js_tick_budget_ms = 60;
 
     bool state_sent = false;
+    bool state_pending = false;
+    size_t state_resume_idx = 0;
+    size_t midi_resume_idx = 0;
     HostState last_state;
+    HostState pending_state;
     bool connected = false;
     bool faulted = false;
     uint64_t call_deadline_ms = 0;
     bool held_shift = false;
-    std::vector<std::string> held_press_controls;
+    uint32_t held_press_mask = 0;
 
     bool listens_to_role(const std::string& role) const {
         if (faulted) return false;
@@ -512,14 +530,18 @@ struct ControllerHost::Instance {
             a.down = false;
             host->enqueue_action(a);
         }
-        for (const auto& ctl : held_press_controls) {
-            Action a;
-            a.kind = Action::Kind::Press;
-            copy_cstr(a.control, ctl);
-            a.down = false;
-            host->enqueue_action(a);
+        if (held_press_mask) {
+            for (size_t i = 0; i < std::size(kSupportedPressControls); ++i) {
+                if ((held_press_mask >> i) & 1u) {
+                    Action a;
+                    a.kind = Action::Kind::Press;
+                    copy_cstr(a.control, kSupportedPressControls[i]);
+                    a.down = false;
+                    host->enqueue_action(a);
+                }
+            }
+            held_press_mask = 0;
         }
-        held_press_controls.clear();
     }
 
     void free_callbacks() {
@@ -593,11 +615,12 @@ struct ControllerHost::Instance {
         }
     }
 
-    void pump_jobs() {
-        if (!rt || faulted) return;
+    bool pump_jobs(uint64_t tick_deadline = 0) {
+        if (!rt || faulted) return true;
         CallBudget budget(this);
         JSContext* job_ctx = nullptr;
         for (int n = 0; n < 64 && !faulted; ++n) {
+            if (tick_deadline && monotonic_ms() >= tick_deadline) return false;
             int res = JS_ExecutePendingJob(rt, &job_ctx);
             if (res == 0) break;
             if (res < 0 && job_ctx) {
@@ -606,6 +629,7 @@ struct ControllerHost::Instance {
                 break;
             }
         }
+        return true;
     }
 
     void call_fn(JSValueConst fn, int argc, JSValueConst* argv, const char* where) {
@@ -678,9 +702,10 @@ struct ControllerHost::Instance {
         OutboundMidi out;
         copy_cstr(out.address, it->second.output_address);
         if (!extract_midi_bytes(ctx, argv[1], out.packet)) {
-            self->host->emit_log(self->manifest.id, "sendMidi(" + role + "): invalid or >256-byte payload");
+            if (!self->faulted) self->host->emit_log(self->manifest.id, "sendMidi(" + role + "): invalid or >256-byte payload");
             return JS_FALSE;
         }
+        if (self->faulted) return JS_FALSE;
         self->host->enqueue_outbound(out);
         return JS_TRUE;
     }
@@ -691,6 +716,7 @@ struct ControllerHost::Instance {
         const std::string name = js_to_string(ctx, argv[0]);
         JSValueConst arg = argc >= 2 ? argv[1] : JS_UNDEFINED;
         Action a;
+        int press_idx = -1;
         if (name == "knob_turn") {
             a.kind = Action::Kind::KnobTurn;
             copy_cstr(a.layer, "page");
@@ -725,24 +751,30 @@ struct ControllerHost::Instance {
                 get_prop_string(ctx, arg, "control", ctl);
                 get_prop_bool(ctx, arg, "down", a.down);
             }
-            copy_cstr(a.control, ctl);
-            if (!ctl.empty()) {
-                auto it = std::find(self->held_press_controls.begin(), self->held_press_controls.end(), ctl);
-                if (a.down) {
-                    if (it == self->held_press_controls.end()) self->held_press_controls.push_back(ctl);
-                } else if (it != self->held_press_controls.end()) {
-                    self->held_press_controls.erase(it);
-                }
+            if (self->faulted) return JS_UNDEFINED;
+            press_idx = press_control_index(ctl);
+            if (press_idx < 0) {
+                self->host->emit_log(self->manifest.id, "unknown press control: " + ctl);
+                return JS_UNDEFINED;
             }
+            copy_cstr(a.control, kSupportedPressControls[size_t(press_idx)]);
         } else if (name == "shift") {
             a.kind = Action::Kind::Shift;
             if (JS_IsObject(arg)) {
                 get_prop_bool(ctx, arg, "held", a.down);
             }
-            self->held_shift = a.down;
         } else {
-            self->host->emit_log(self->manifest.id, "unknown action: " + name);
+            if (!self->faulted) self->host->emit_log(self->manifest.id, "unknown action: " + name);
             return JS_UNDEFINED;
+        }
+        // Re-check faulted after JS property reads so a getter timeout cannot record held state after cleanup.
+        if (self->faulted) return JS_UNDEFINED;
+        if (a.kind == Action::Kind::Press && press_idx >= 0) {
+            const uint32_t bit = 1u << unsigned(press_idx);
+            if (a.down) self->held_press_mask |= bit;
+            else self->held_press_mask &= ~bit;
+        } else if (a.kind == Action::Kind::Shift) {
+            self->held_shift = a.down;
         }
         self->host->enqueue_action(a);
         return JS_UNDEFINED;
@@ -782,6 +814,7 @@ struct ControllerHost::Instance {
         auto* self = self_of(ctx);
         if (argc < 1) return JS_UNDEFINED;
         std::string text = js_to_string(ctx, argv[0]);
+        if (self->faulted) return JS_UNDEFINED;
         if (!text.empty()) self->host->enqueue_notice(text);
         return JS_UNDEFINED;
     }
@@ -904,17 +937,26 @@ struct ControllerHost::Instance {
         return true;
     }
 
-    void dispatch_midi(const std::string& address, const MidiPacket& packet) {
-        if (!ctx || faulted || on_midi.empty() || packet.size == 0) return;
+    bool dispatch_midi(const std::string& address, const MidiPacket& packet, uint64_t tick_deadline) {
+        if (!ctx || faulted || on_midi.empty() || packet.size == 0) {
+            midi_resume_idx = 0;
+            return true;
+        }
         auto it = input_to_role.find(address);
-        if (it == input_to_role.end()) return;
+        if (it == input_to_role.end()) {
+            midi_resume_idx = 0;
+            return true;
+        }
         const std::string& role = it->second;
 
         bool interested = false;
         for (const auto& l : on_midi) {
             if (l.role == role || l.role == "*") { interested = true; break; }
         }
-        if (!interested) return;
+        if (!interested) {
+            midi_resume_idx = 0;
+            return true;
+        }
 
         JSValue abuf = JS_NewArrayBufferCopy(ctx, packet.bytes.data(), packet.size);
         JSValueConst ta_argv[3] = {abuf, JS_NewInt32(ctx, 0), JS_NewInt32(ctx, int32_t(packet.size))};
@@ -924,7 +966,13 @@ struct ControllerHost::Instance {
 
         // Snapshot listeners by index in case a callback registers another.
         const size_t count = on_midi.size();
-        for (size_t i = 0; i < count && i < on_midi.size() && !faulted; ++i) {
+        bool completed = true;
+        for (size_t i = midi_resume_idx; i < count && i < on_midi.size() && !faulted; ++i) {
+            if (tick_deadline && monotonic_ms() >= tick_deadline) {
+                midi_resume_idx = i;
+                completed = false;
+                break;
+            }
             if (on_midi[i].role == role || on_midi[i].role == "*") {
                 JSValue fn = JS_DupValue(ctx, on_midi[i].fn);
                 JSValueConst args[2] = {u8, role_v};
@@ -934,17 +982,22 @@ struct ControllerHost::Instance {
         }
         JS_FreeValue(ctx, role_v);
         JS_FreeValue(ctx, u8);
-        pump_jobs();
+        if (completed) {
+            midi_resume_idx = 0;
+            pump_jobs(tick_deadline);
+        }
+        return completed;
     }
 
-    void fire_timers(uint64_t now_ms) {
-        if (!ctx || faulted || timers.empty()) return;
+    bool fire_timers(uint64_t now_ms, uint64_t tick_deadline) {
+        if (!ctx || faulted || timers.empty()) return true;
         std::vector<int> due_ids;
         for (const auto& t : timers) {
             if (now_ms >= t.next_ms) due_ids.push_back(t.id);
         }
         for (int id : due_ids) {
             if (faulted) break;
+            if (tick_deadline && monotonic_ms() >= tick_deadline) return false;
             JSValue fn = JS_UNDEFINED;
             for (auto& t : timers) {
                 if (t.id == id && now_ms >= t.next_ms) {
@@ -957,27 +1010,48 @@ struct ControllerHost::Instance {
             if (!JS_IsUndefined(fn)) {
                 call_fn(fn, 0, nullptr, "setInterval");
                 JS_FreeValue(ctx, fn);
-                pump_jobs();
+                if (!pump_jobs(tick_deadline)) return false;
             }
         }
+        return true;
     }
 
-    void push_state(const HostState& state) {
-        if (!ctx || faulted || on_state.empty()) return;
-        if (state_sent && !state_differs(last_state, state)) return;
-        last_state = state;
-        state_sent = true;
+    bool push_state(const HostState& state, uint64_t tick_deadline) {
+        if (!ctx || faulted || on_state.empty()) {
+            state_pending = false;
+            state_resume_idx = 0;
+            return true;
+        }
+        if (!state_pending) {
+            if (state_sent && !state_differs(last_state, state)) return true;
+            pending_state = state;
+            state_pending = true;
+            state_resume_idx = 0;
+        }
 
-        JSValue obj = build_state_object(ctx, state);
+        JSValue obj = build_state_object(ctx, pending_state);
         const size_t count = on_state.size();
-        for (size_t i = 0; i < count && i < on_state.size() && !faulted; ++i) {
+        bool completed = true;
+        for (size_t i = state_resume_idx; i < count && i < on_state.size() && !faulted; ++i) {
+            if (tick_deadline && monotonic_ms() >= tick_deadline) {
+                state_resume_idx = i;
+                completed = false;
+                break;
+            }
             JSValue fn = JS_DupValue(ctx, on_state[i]);
             JSValueConst args[1] = {obj};
             call_fn(fn, 1, args, "onState");
             JS_FreeValue(ctx, fn);
         }
         JS_FreeValue(ctx, obj);
-        pump_jobs();
+        if (completed) {
+            last_state = pending_state;
+            state_sent = true;
+            state_pending = false;
+            state_resume_idx = 0;
+            pump_jobs(tick_deadline);
+        }
+        return completed;
     }
 };
 
@@ -1113,34 +1187,68 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
     current_now_ms_ = now_ms;
     const uint64_t tick_deadline = monotonic_ms() + Instance::js_tick_budget_ms;
 
-    // 1. Drain inbound MIDI queue within per-tick wall-clock budget (leave remainder queued).
-    for (;;) {
-        if (monotonic_ms() >= tick_deadline) break;
+    // 0. Drain any pending JS microtasks left from a previous budgeted tick.
+    bool budget_ok = true;
+    for (auto& inst : instances_) {
+        if (!inst->pump_jobs(tick_deadline)) {
+            budget_ok = false;
+            break;
+        }
+    }
+
+    // 1. Drain inbound MIDI queue within shared wall-clock budget (peek front, pop only once all listeners ran).
+    while (budget_ok) {
+        if (monotonic_ms() >= tick_deadline) {
+            budget_ok = false;
+            break;
+        }
         InboundMidi msg;
         {
             std::lock_guard<std::mutex> lock(in_lock_);
             if (in_count_ == 0) break;
             msg = inbound_[in_head_];
-            in_head_ = (in_head_ + 1) % max_inbound;
-            --in_count_;
         }
         const std::string addr(msg.address);
-        for (auto& inst : instances_) {
-            inst->dispatch_midi(addr, msg.packet);
+        if (in_inst_resume_ >= instances_.size()) in_inst_resume_ = 0;
+        bool packet_done = true;
+        for (size_t i = in_inst_resume_; i < instances_.size(); ++i) {
+            if (!instances_[i]->dispatch_midi(addr, msg.packet, tick_deadline)) {
+                in_inst_resume_ = i;
+                packet_done = false;
+                budget_ok = false;
+                break;
+            }
+        }
+        if (packet_done) {
+            in_inst_resume_ = 0;
+            std::lock_guard<std::mutex> lock(in_lock_);
+            if (in_count_ > 0) {
+                in_head_ = (in_head_ + 1) % max_inbound;
+                --in_count_;
+            }
         }
     }
 
-    // 2. Fire due JS interval timers (within tick budget).
+    // 2. Fire due JS interval timers (within shared tick budget).
     for (auto& inst : instances_) {
-        if (monotonic_ms() >= tick_deadline) break;
-        inst->fire_timers(now_ms);
+        if (!budget_ok || monotonic_ms() >= tick_deadline) {
+            budget_ok = false;
+            break;
+        }
+        if (!inst->fire_timers(now_ms, tick_deadline)) {
+            budget_ok = false;
+            break;
+        }
     }
 
-    // 3. Push state diffs to onState listeners (within tick budget).
+    // 3. Push state diffs to onState listeners (within shared tick budget).
     if (state) {
         for (auto& inst : instances_) {
-            if (monotonic_ms() >= tick_deadline) break;
-            inst->push_state(*state);
+            if (!budget_ok || monotonic_ms() >= tick_deadline) break;
+            if (!inst->push_state(*state, tick_deadline)) {
+                budget_ok = false;
+                break;
+            }
         }
     }
 
@@ -1161,6 +1269,7 @@ void ControllerHost::tick(uint64_t now_ms, const HostState* state) {
 void ControllerHost::shutdown() {
     instances_.clear();
     routing_dirty_ = false;
+    in_inst_resume_ = 0;
     rebuild_routing_tables();
     std::lock_guard<std::mutex> lock(in_lock_);
     in_head_ = 0;
@@ -1302,11 +1411,12 @@ void ControllerHost::enqueue_outbound(const OutboundMidi& msg) {
 void ControllerHost::enqueue_action(const Action& action) {
     {
         std::lock_guard<std::mutex> lock(out_lock_);
-        // Coalesce consecutive matching KnobTurn deltas into the tail entry.
+        // Coalesce consecutive matching same-direction KnobTurn deltas into the tail entry.
         if (action.kind == Action::Kind::KnobTurn && act_count_ > 0) {
             const size_t last = (act_head_ + act_count_ - 1) % max_actions;
             auto& prev = actions_[last];
-            if (prev.kind == Action::Kind::KnobTurn && prev.index == action.index &&
+            const bool same_dir = (prev.delta > 0 && action.delta > 0) || (prev.delta < 0 && action.delta < 0);
+            if (same_dir && prev.kind == Action::Kind::KnobTurn && prev.index == action.index &&
                 prev.fine == action.fine && std::strcmp(prev.layer, action.layer) == 0) {
                 prev.delta += action.delta;
                 return;

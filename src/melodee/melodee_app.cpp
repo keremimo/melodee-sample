@@ -1048,8 +1048,9 @@ void MelodeeApp::card_access(Hardware& hardware) {
         card_warmed.clear(); // and its folders read ahead again: the cache went with the mount
         card_looked_at = 0;
         library.rescan();
+        const unsigned gen_before = store.generation();
         store.rescan();
-        shell.notify_card_returned();
+        shell.notify_card_returned(gen_before);
     }
     CardNote note = card_note;
     if (note == CardNote::None && !now.message.empty()) {
@@ -1273,8 +1274,9 @@ void MelodeeApp::web_service(Hardware& hardware) {
     if (web.take_note(note)) link.note(note);
     if (web.take_files_changed()) { // the page added or deleted something: the browser, projects and plug-ins look again
         library.rescan();
+        const unsigned gen_before = store.generation();
         store.rescan();
-        shell.notify_card_returned();
+        shell.notify_card_returned(gen_before);
         plugins.card_changed();
     }
 }

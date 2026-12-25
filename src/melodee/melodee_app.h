@@ -68,10 +68,13 @@ public:
     bool claims_wheel_push() const override { return true; }
     bool finished() const override {
         if (!shell.leaving() && !power_off_failed.load()) return false;
+        // Wait for service() to run controllers.shutdown() (with a 100 ms safety fallback).
+        if (!controllers_stopped) {
+            if (!exit_requested_at) exit_requested_at = now_ms() ? now_ms() : 1;
+            return now_ms() - exit_requested_at >= 100;
+        }
         // Let the MIDI thread drain queued onDisconnect cleanup packets (up to 50 ms).
-        if (controllers_stopped && controllers.has_pending_outbound() &&
-            now_ms() - controllers_stopped_at < 50)
-            return false;
+        if (controllers.has_pending_outbound() && now_ms() - controllers_stopped_at < 50) return false;
         return true;
     }
 
@@ -88,7 +91,8 @@ private:
     melodee::move::MoveLayer move_layer {shell}; // Ableton Move's controls (melodee/move/), on the shell
     melodee::controllers::ControllerBridge controllers;
     bool controllers_stopped = false;
-    uint32_t controllers_stopped_at = 0; // external USB MIDI controller plugins (Melodee/Controllers/)
+    uint32_t controllers_stopped_at = 0;
+    mutable uint32_t exit_requested_at = 0; // external USB MIDI controller plugins (Melodee/Controllers/)
     std::atomic<bool> console_home {false};    // the screen found a panel with room: the MIDI thread opens the home once
     bool console_homed = false;                // screen thread: asked already
     melodee::SampleLibrary library; // service thread: files on the card

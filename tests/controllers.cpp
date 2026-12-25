@@ -681,6 +681,70 @@ void test_safety_guards(const std::filesystem::path& tmp_root) {
               "down=false release edge survived action ring overflow");
     }
 
+    // 5. Unknown press control rejection, direction-preserving KnobTurn coalescing,
+    //    and getter-timeout fault preventing stuck held controls
+    {
+        const auto dir = tmp_root / "safety_press_and_dir";
+        const auto drv = dir / "press-dir";
+        write_text(drv / "controller.json", R"({
+            "api_version": 1,
+            "id": "press-dir",
+            "name": "Press & Dir",
+            "entry": "driver.js",
+            "ports": { "ctrl": { "match": ["PressDir"] } },
+            "consume_ports": ["ctrl"]
+        })");
+        write_text(drv / "driver.js", R"(
+            host.onMidi("ctrl", function(bytes) {
+                if (bytes[0] === 0xB0 && bytes[1] === 0x01) {
+                    host.action("press", { control: "bogus_unknown", down: true });
+                } else if (bytes[0] === 0xB0 && bytes[1] === 0x02) {
+                    host.action("knob_turn", { index: 1, delta: 1, fine: false, layer: "page" });
+                    host.action("knob_turn", { index: 1, delta: 2, fine: false, layer: "page" });
+                    host.action("knob_turn", { index: 1, delta: -1, fine: false, layer: "page" });
+                } else if (bytes[0] === 0xB0 && bytes[1] === 0x03) {
+                    var evil = {
+                        control: "play",
+                        get down() { while (true) {} }
+                    };
+                    host.action("press", evil);
+                }
+            });
+        )");
+
+        ControllerHost host;
+        std::vector<std::string> logs;
+        host.set_log_sink([&](const std::string&, const std::string& msg) { logs.push_back(msg); });
+        host.set_controllers_dir(dir.string());
+        std::vector<PortInfo> ports = {{"hw:8,1,0", "PressDir", "PressDir CTRL", "usb", true, true, false}};
+        host.update_ports(ports, 100);
+        check(host.active_count() == 1, "press-dir driver attached");
+
+        // Unknown control rejected cleanly without enqueuing or retaining held state
+        host.on_midi("hw:8,1,0", make_packet({0xB0, 0x01, 0x01}));
+        host.tick(110);
+        check(drain_actions(host).empty(), "unknown press control rejected cleanly");
+        check(!logs.empty() && logs.back().find("unknown press control") != std::string::npos,
+              "unknown press control logged");
+
+        // Same-direction KnobTurn (+1 + +2 -> +3) coalesces, opposite direction (-1) stays separate
+        host.on_midi("hw:8,1,0", make_packet({0xB0, 0x02, 0x01}));
+        host.tick(120);
+        auto dir_acts = drain_actions(host);
+        check(dir_acts.size() == 2 &&
+                  dir_acts[0].kind == Action::Kind::KnobTurn && dir_acts[0].delta == 3 &&
+                  dir_acts[1].kind == Action::Kind::KnobTurn && dir_acts[1].delta == -1,
+              "same-direction KnobTurn coalesced while opposite direction preserved");
+
+        // Getter timeout on `down` must fault without enqueuing or leaving `play` held
+        host.on_midi("hw:8,1,0", make_packet({0xB0, 0x03, 0x01}));
+        host.tick(130);
+        check(host.active_count() == 0, "getter timeout faulted driver");
+        check(drain_actions(host).empty(), "getter timeout did not enqueue or retain stuck press");
+        host.update_ports({}, 140);
+        check(drain_actions(host).empty(), "teardown after getter timeout emits no spurious release");
+    }
+
     // 3. Listener & timer caps + clearInterval reuse + re-entrant onConnect
     {
         const auto dir = tmp_root / "safety_caps";
