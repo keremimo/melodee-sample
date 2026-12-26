@@ -85,6 +85,12 @@ public:
     Binding console_knob(unsigned n, bool& on);
     bool console_knob_turn(unsigned n, int steps, bool fine, uint32_t now_ms);
     // MIDI thread (parity phase 9, shell/midi_io.cpp): MIDI in from an external port, its loss, and the timed output.
+    void set_controller_filter(MidiIo::ControllerFilter fn) {
+        std::lock_guard<std::mutex> guard(lock);
+        midi_io.set_controller_filter(std::move(fn));
+    }
+    bool external_button(SurfaceButton b, bool pressed, uint32_t now_ms, bool cancel_only = false);
+    void external_wheel(int delta, bool with_shift, uint32_t now_ms, const std::function<bool(const UiState&)>& allowed);
     void midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now_ms);
     void midi_lost();
     void midi_output(MidiOutput& out, MidiIo::Clock::time_point now, uint32_t now_ms);
@@ -222,6 +228,10 @@ private:
     std::atomic<unsigned> stale_ {0};  // snapshot_stale()
     // Presses the Loading sheet took (ui.loading): their releases are taken too, even after it has gone.
     std::array<bool, 256> eaten_buttons {};
+    std::array<bool, 256> hw_buttons_ {};
+    std::array<bool, 256> ext_buttons_ {};
+    void surface_locked(const SurfaceEvent& event, uint32_t now_ms);
+    void dispatch_button(SurfaceButton b, bool pressed, uint32_t now_ms);
     std::array<bool, 128> eaten_pads {};
     CompTrail comp_trail; // the screen thread's, in snapshot(): the Compressor page's picture over time
     CompTrail strip_trail; // and the mixer's COMP block's: the selected track's strip

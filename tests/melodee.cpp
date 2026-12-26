@@ -7614,6 +7614,91 @@ void stage() {
         CHECK(!plugin_card(ui.plugin_panel, b.id)); // a row's binding while its screen is in view: none
         ui.plugin_panel.screen = false;
         CHECK(!plugin_card(ui.plugin_panel, own[1].id) && plugin_card(ui.plugin_panel, b.id) == &ui.plugin_panel.params[0]);
+        // 6-knob visible window (PluginPanel::window[0..5]) for multi-knob controllers.
+        ui.plugin_panel.status = PluginStatus::Ready;
+        ui.plugin_panel.window_first = 3;
+        ui.plugin_panel.window_rows = 2;
+        for (unsigned i = 0; i < 6; ++i) {
+            ui.plugin_panel.window[i] = {};
+            ui.plugin_panel.window[i].used = (i != 5);
+            ui.plugin_panel.window[i].value = int16_t(100 + i * 50);
+        }
+        ui.plugin_panel.row = 1;
+        CHECK(plugin_card(ui.plugin_panel, plugin_binding(ui.plugin_panel.entry, 6)) == &ui.plugin_panel.window[3]);
+        CHECK(!plugin_card(ui.plugin_panel, plugin_binding(ui.plugin_panel.entry, 8))); // unused window slot
+        const auto win = plugin_window_knobs(*project, ui, pattern);
+        CHECK(win.on && win.knobs[0].bound() && plugin_binding_shown(win.knobs[0].id) == 3 && win.knobs[0].value == 100);
+        CHECK(win.knobs[3].bound() && plugin_binding_shown(win.knobs[3].id) == 6 && win.knobs[3].value == 250 && !win.knobs[5].bound());
+        ui.plugin_panel.screen = true;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.screen = false;
+        ui.plugin_panel.screen_set.sets = 1;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.screen_set.sets = 0;
+        ui.plugin_panel.window_rows = 0;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        // Single-row picture layouts (e.g. Envelope/Filter/Value/Eq, or measured Scope) do not draw the 6-knob grid.
+        ui.plugin_panel.window_rows = 2;
+        ui.plugin_panel.picture = 1; // Envelope
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.picture = 5; // Scope (unmeasured draws 2-row grid, measured draws single row)
+        ui.plugin_panel.measured = false;
+        CHECK(plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.measured = true;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.picture = 0;
+        ui.plugin_panel.measured = false;
+        ui.plugin_panel.window_rows = 0;
+
+        // External knob feedback matches the fader rule: on-strip highlights K1-K3, off-strip returns -1 for header.
+        ui.plugin_panel.status = PluginStatus::Ready;
+        ui.plugin_panel.window_first = 0;
+        ui.plugin_panel.window_rows = 2;
+        ui.plugin_panel.row = 0;
+        for (unsigned i = 0; i < 6; ++i) {
+            ui.plugin_panel.window[i] = {};
+            ui.plugin_panel.window[i].used = true;
+            if (i < 3) ui.plugin_panel.params[i] = ui.plugin_panel.window[i];
+        }
+        ui.controller_knob = 1;
+        ui.controller_knob_at = 900;
+        ui.controller_knob_kind = uint16_t(Binding::Kind::PluginParam);
+        ui.controller_knob_id = plugin_binding(ui.plugin_panel.entry, 1);
+        ui.controller_knob_track = int8_t(ui.track);
+        CHECK(controller_knob_moved(ui, 1000) && controller_knob_card(*project, ui, pattern, 1000) == 1); // visible K2 -> card highlight
+        // Track/pad mismatch prevents highlighting another track or pad's card within 1500 ms.
+        ui.controller_knob_track = int8_t((ui.track + 1) % track_count);
+        CHECK(controller_knob_card(*project, ui, pattern, 1000) == -1);
+        ui.controller_knob_track = int8_t(ui.track);
+        ui.controller_knob_pad = int8_t((project->tracks[ui.track].last_pad + 1) % sampler_pads);
+        CHECK(controller_knob_card(*project, ui, pattern, 1000) == -1);
+        ui.controller_knob_pad = -1;
+        ui.controller_knob = 4;
+        ui.controller_knob_id = plugin_binding(ui.plugin_panel.entry, 4);
+        CHECK(controller_knob_moved(ui, 1000) && controller_knob_card(*project, ui, pattern, 1000) == -1); // off-strip K5 -> header overlay
+        CHECK(!controller_knob_moved(ui, 2500) && controller_knob_card(*project, ui, pattern, 2500) == -1); // expired after 1500 ms
+        // Clock wraparound preserves the 1500 ms interval.
+        ui.controller_knob_at = 0xfffffc00u;
+        CHECK(controller_knob_moved(ui, 0x00000100u));
+        CHECK(!controller_knob_moved(ui, 0x00000200u));
+        // Binding::Kind values > 255 do not truncate and collide with low kinds (e.g. KitStep 257 vs Param 1).
+        ui.controller_knob = 0;
+        ui.controller_knob_at = 900;
+        ui.controller_knob_kind = uint16_t(K::KitStep);
+        ui.controller_knob_id = 0;
+        CHECK(controller_knob_card(*project, ui, pattern, 1000) == -1);
+        ui.controller_knob_kind = uint16_t(K::PadFineStep);
+        CHECK(controller_knob_card(*project, ui, pattern, 1000) == -1);
+        // is_pad_binding covers all pad-scoped bindings (including Layer* / Zone* / PadAttack / PadCutoff).
+        CHECK(is_pad_binding(K::PadAttack) && is_pad_binding(K::PadCutoff));
+        CHECK(is_pad_binding(K::LayerLow) && is_pad_binding(K::LayerHigh) && is_pad_binding(K::ZoneTune));
+        CHECK(!is_pad_binding(K::Param) && !is_pad_binding(K::Tempo) && !is_pad_binding(K::Level));
+        ui.controller_knob = -1;
+        ui.controller_knob_at = 0;
+        ui.controller_knob_kind = 0;
+        ui.controller_knob_id = 0;
+        ui.controller_knob_track = -1;
+        ui.controller_knob_pad = -1;
     }
     ui.plugin_panel = {};
 
@@ -7668,6 +7753,39 @@ void stage() {
     CHECK(key() == "SENDS" && cards(false)[1].kind == K::SendBus);
     stage_go(ui, 2, 3);
     CHECK(key() == "FILTER" && cards(false)[2].kind == K::PadFilterType);
+    {
+        // Matching-page positive/negative pad isolation via record_controller_binding (LAYERS K2 and FILTER fader PadCutoff).
+        const PadSound saved_pad6 = kit.pads[6];
+        kit.pads[6].sample = 0;
+        stage_go(ui, 0, 1); // LAYERS
+        CHECK(key() == "LAYERS" && cards(false)[1].kind == K::LayerLow);
+        kit.last_pad = 5;
+        record_controller_binding(*project, ui, 1, 900, cards(false)[1]);
+        CHECK(ui.controller_knob_pad == 5 && controller_knob_card(*project, ui, pattern, 1000) == 1);
+        kit.last_pad = 6;
+        CHECK(cards(false)[1].kind == K::LayerLow && controller_knob_card(*project, ui, pattern, 1000) == -1);
+
+        stage_go(ui, 2, 3); // FILTER (K1 PadCutoff) with fader feedback index 6 via fader_job()
+        CHECK(key() == "FILTER" && cards(false)[0].kind == K::PadCutoff);
+        kit.last_pad = 5;
+        const uint8_t saved_fader_target = kit.fader_target;
+        const bool saved_fader_on = kit.fader_on;
+        kit.fader_target = uint8_t(FaderTarget::PadCutoff);
+        kit.fader_on = true;
+        const auto fader_cut = fader_job(*project, ui);
+        CHECK(fader_cut.binding.kind == K::PadCutoff);
+        record_controller_binding(*project, ui, 6, 950, fader_cut.binding);
+        kit.fader_target = saved_fader_target;
+        kit.fader_on = saved_fader_on;
+        CHECK(ui.controller_knob_pad == 5 && controller_knob_card(*project, ui, pattern, 1100) == 0);
+        kit.last_pad = 6;
+        CHECK(cards(false)[0].kind == K::PadCutoff && controller_knob_card(*project, ui, pattern, 1100) == -1);
+
+        kit.last_pad = 5;
+        kit.pads[6] = saved_pad6;
+        ui.controller_knob = -1; ui.controller_knob_at = 0; ui.controller_knob_kind = 0;
+        ui.controller_knob_id = 0; ui.controller_knob_track = -1; ui.controller_knob_pad = -1;
+    }
     stage_go(ui, 2, 4);
     CHECK(key() == "FILT ENV" && cards(false)[2].kind == K::PadFAmount);
     CHECK(cards(false)[1].kind == K::PadFRelease && cards(true)[0].kind == K::PadFSustain && cards(true)[1].kind == K::PadDecayFrom

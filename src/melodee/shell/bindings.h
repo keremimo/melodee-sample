@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -205,6 +206,127 @@ std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, 
 // page, with no sample, a step held (its locks) or Knob FX holding the knobs: the cards then.
 struct PlayKnobs { bool on = false; std::array<Binding, 8> knobs {}; };
 PlayKnobs pad_play_knobs(const Project& project, const UiState& ui);
+// All 6 visible parameters on a plug-in's standard parameter page (PluginPanel::window[0..5]),
+// for multi-knob controllers so K1-K6 map 1:1 to the 2x3 arc grid on screen instead of repeating K1-K3.
+struct PluginWindowKnobs { bool on = false; std::array<Binding, 6> knobs {}; };
+PluginWindowKnobs plugin_window_knobs(const Project& project, const UiState& ui, const Pattern& pattern);
+// True for bindings scoped to the selected track's last_pad (used to isolate controller feedback across pads).
+constexpr bool is_pad_binding(Binding::Kind k) {
+    switch (k) {
+    case Binding::Kind::PadPitch:
+    case Binding::Kind::PadLevel:
+    case Binding::Kind::PadPan:
+    case Binding::Kind::PadStart:
+    case Binding::Kind::PadEnd:
+    case Binding::Kind::TrimZoom:
+    case Binding::Kind::ChopStart:
+    case Binding::Kind::ChopEnd:
+    case Binding::Kind::ChopZoom:
+    case Binding::Kind::PadFine:
+    case Binding::Kind::PadPlayMode:
+    case Binding::Kind::PadGroup:
+    case Binding::Kind::PadReverse:
+    case Binding::Kind::PadAttack:
+    case Binding::Kind::PadDecay:
+    case Binding::Kind::PadRelease:
+    case Binding::Kind::PadSustain:
+    case Binding::Kind::PadLoopPoint:
+    case Binding::Kind::PadLoop:
+    case Binding::Kind::PadMono:
+    case Binding::Kind::PadLink:
+    case Binding::Kind::PadOffset:
+    case Binding::Kind::PadVelSense:
+    case Binding::Kind::PadDecayFrom:
+    case Binding::Kind::PadFilterType:
+    case Binding::Kind::PadCutoff:
+    case Binding::Kind::PadResonance:
+    case Binding::Kind::PadFAttack:
+    case Binding::Kind::PadFDecay:
+    case Binding::Kind::PadFSustain:
+    case Binding::Kind::PadFRelease:
+    case Binding::Kind::PadFAmount:
+    case Binding::Kind::PadWarp:
+    case Binding::Kind::PadBeats:
+    case Binding::Kind::LayerPick:
+    case Binding::Kind::LayerLow:
+    case Binding::Kind::LayerHigh:
+    case Binding::Kind::LayerPitch:
+    case Binding::Kind::LayerGain:
+    case Binding::Kind::LayerPlayMode:
+    case Binding::Kind::ZonePick:
+    case Binding::Kind::ZoneTune:
+    case Binding::Kind::ZoneLevel:
+    case Binding::Kind::PadFxParam:
+    case Binding::Kind::PadLoopXfade:
+    case Binding::Kind::PadSend:
+    case Binding::Kind::PadColour:
+    case Binding::Kind::PadCloud:
+    case Binding::Kind::PadMute:
+    case Binding::Kind::PadOut:
+    case Binding::Kind::PadStep:
+    case Binding::Kind::PadFineStep:
+        return true;
+    default:
+        return false;
+    }
+}
+inline void mark_controller_knob(UiState& ui, int index, uint32_t now_ms, const char* label = nullptr,
+                                 const char* value = nullptr, float fill = 0.0f, bool bipolar = false,
+                                 uint16_t kind = 0, int32_t id = 0, int8_t track = -1, int8_t pad = -1) {
+    ui.controller_knob = int8_t(std::clamp(index, 0, 127));
+    ui.controller_knob_at = now_ms ? now_ms : 1;
+    ui.controller_knob_kind = kind;
+    ui.controller_knob_id = id;
+    ui.controller_knob_track = track;
+    ui.controller_knob_pad = pad;
+    if (label && *label) {
+        std::snprintf(ui.controller_knob_label, sizeof(ui.controller_knob_label), "%s", label);
+        std::snprintf(ui.controller_knob_value, sizeof(ui.controller_knob_value), "%s", value ? value : "");
+        ui.controller_knob_fill = std::clamp(fill, 0.0f, 1.0f);
+        ui.controller_knob_bipolar = bipolar;
+    } else {
+        ui.controller_knob_label[0] = '\0';
+        ui.controller_knob_value[0] = '\0';
+        ui.controller_knob_fill = 0.0f;
+        ui.controller_knob_bipolar = false;
+    }
+}
+
+inline void record_controller_binding(const Project& project, UiState& ui, int index, uint32_t now_ms,
+                                      const Binding& b, const char* label = nullptr,
+                                      const char* value = nullptr, float fill = 0.0f, bool bipolar = false) {
+    const unsigned tr = ui.track % track_count;
+    const int8_t pad = is_pad_binding(b.kind) ? int8_t(project.tracks[tr].last_pad % sampler_pads) : -1;
+    mark_controller_knob(ui, index, now_ms, label, value, fill, bipolar,
+                         uint16_t(b.kind), b.id, int8_t(tr), pad);
+}
+
+// External controller knob moved in the last 1.5 s, and the visible K1-K3 card it matches (or -1 when off-strip).
+inline bool controller_knob_moved(const UiState& ui, uint32_t now) {
+    return ui.controller_knob >= 0 && ui.controller_knob_at &&
+           now - ui.controller_knob_at < 1500;
+}
+inline int controller_knob_card(const Project& project, const UiState& ui, const Pattern& pattern, uint32_t now) {
+    if (!controller_knob_moved(ui, now)) return -1;
+    const unsigned tr = ui.track % track_count;
+    if (ui.controller_knob_track >= 0 && unsigned(ui.controller_knob_track) != tr) return -1;
+    if (ui.controller_knob_pad >= 0 &&
+        unsigned(ui.controller_knob_pad) != (project.tracks[tr].last_pad % sampler_pads))
+        return -1;
+    const auto bindings = page_bindings(project, ui, pattern);
+    if (ui.controller_knob_kind != 0) {
+        for (unsigned n = 0; n < 3; ++n) {
+            if (bindings[n].bound() && uint16_t(bindings[n].kind) == ui.controller_knob_kind &&
+                bindings[n].id == ui.controller_knob_id)
+                return int(n);
+        }
+        return -1;
+    }
+    if (!ui.controller_knob_label[0] && !ui.shift && ui.controller_knob < 3 &&
+        bindings[size_t(ui.controller_knob)].bound())
+        return int(ui.controller_knob);
+    return -1;
+}
 // The page's own cards, and its Shift row (unbound where a card has none).
 std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui, const Pattern& pattern);

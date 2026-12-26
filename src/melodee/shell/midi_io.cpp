@@ -15,6 +15,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace melodee {
 using Type = Command::Type;
@@ -51,9 +52,9 @@ MidiPacket packet_of(const juce::MidiMessage& m) {
 
 // --- Context: what MIDI in plays ---
 
-void Context::midi_key(unsigned t, int k, int velocity, bool down) {
+bool Context::midi_key(unsigned t, int k, int velocity, bool down) {
     t %= track_count;
-    if (k < 0 || k > 127) return;
+    if (k < 0 || k > 127) return false;
     auto& tr = project.tracks[t];
     // A kit pad under 16 Levels has the keyboard: the note is that pad, at the key played. With Scale on white keys,
     // a white key is a note of the scale and a black key nothing (shell/scale_keys.h). Kept from the press, so its
@@ -65,13 +66,13 @@ void Context::midi_key(unsigned t, int k, int velocity, bool down) {
     if (down) {
         const bool scale = levels < 0 && ui.settings.scale_keys && scale_keys_on(project, tr);
         const int note = levels >= 0 ? levels : scale ? scale_key_note(project, k) : k;
-        if (note < 0) return; // a black key: not held, so its release does nothing
+        if (note < 0) return false; // a black key: not held, so its release does nothing
         midi_held[t].set(size_t(k));
         midi_played[t][size_t(k)] = note;
     } else if (midi_held[t].test(size_t(k))) {
         midi_held[t].reset(size_t(k));
     } else {
-        return; // never started here (or already let go)
+        return false; // never started here (or already let go)
     }
     const int played = midi_played[t][size_t(k)];
     from_midi = true;
@@ -87,6 +88,7 @@ void Context::midi_key(unsigned t, int k, int velocity, bool down) {
         ui.track = selected;
     }
     from_midi = false;
+    return true;
 }
 
 bool Context::midi_every_key(const Track& tr) const { return levels_key(tr, 60, false) >= 0; }
@@ -149,6 +151,38 @@ void Context::reset_settings() {
 void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& packet) {
     const auto& config = c.ui.settings.midi;
     if (!packet.size || port.surface) return;
+    if (controller_filter && controller_filter(port, packet)) {
+        if (packet.size <= 3 && packet.bytes[0] >= 0x80 && packet.bytes[0] < 0xf0) {
+            juce::MidiMessage m(packet.bytes.data(), int(packet.size));
+            const unsigned ch = unsigned(m.getChannel());
+            if (m.isNoteOff(true)) {
+                const int key = m.getNoteNumber();
+                bool had_thru = false;
+                std::array<uint8_t, track_count> released {};
+                claim_ledger_.take_claimed_note_off(port.address, ch, key, had_thru, released);
+                (void)had_thru; // Thru release moved to pending_thru_offs_ and drained in pump()
+                for (unsigned t = 0; t < track_count; ++t) {
+                    if (released[t] && c.midi_held[t].test(size_t(key))) {
+                        c.midi_echo = (released[t] == 2u) ? uint16_t(1u << t) : 0;
+                        c.midi_key(t, key, 0, false);
+                        c.midi_echo = 0;
+                    }
+                }
+            } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
+                bool had_thru = false;
+                claim_ledger_.take_claimed_all_notes_off(
+                    port.address, ch, had_thru, [&](unsigned t, int k, bool echoed) {
+                        if (c.midi_held[t].test(size_t(k))) {
+                            c.midi_echo = echoed ? uint16_t(1u << t) : 0;
+                            c.midi_key(t, k, 0, false);
+                            c.midi_echo = 0;
+                        }
+                    });
+                (void)had_thru; // Only this claimed port's Thru keys are queued in pending_thru_offs_
+            }
+        }
+        return;
+    }
     // MIDI Config's port leads the selected track, the clocks, Thru and program changes; a track with a channel of its
     // own listens on its own input (Track::midi_in); Remote listens everywhere.
     const bool config_port = port_is(config.port, port.driver, port.surface);
@@ -192,7 +226,26 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
         }
     }
     c.midi_echo = echo;
-    if (config.thru && config_port && !echo && thru_count < thru.size()) thru[thru_count++] = packet;
+    if (config.thru && config_port && !echo) {
+        const unsigned dest_idx = (config.port == MidiPort::Usb) ? 1u : 0u;
+        const MidiDest dest = dest_idx ? MidiDest::AllUsb : MidiDest::External;
+        if (thru_count < thru.size()) {
+            auto& entry = thru[thru_count++];
+            entry = {packet, dest, {}};
+            const std::string_view addr(port.address);
+            const size_t n = std::min(addr.size(), sizeof(entry.address) - 1);
+            if (n > 0) std::memcpy(entry.address, addr.data(), n);
+            if (channel_message) {
+                const unsigned ch = unsigned(m.getChannel());
+                if (m.isNoteOn()) claim_ledger_.record_thru_note_on(addr, dest_idx, ch, m.getNoteNumber());
+                else if (m.isNoteOff(true)) claim_ledger_.clear_thru_note(addr, dest_idx, ch, m.getNoteNumber());
+            }
+        } else if (channel_message) {
+            const unsigned ch = unsigned(m.getChannel());
+            if (m.isNoteOff(true)) claim_ledger_.move_thru_note_to_pending(port.address, ch, m.getNoteNumber());
+            else if (m.isAllNotesOff() || m.isAllSoundOff()) claim_ledger_.move_thru_channel_to_pending(port.address, ch);
+        }
+    }
     last_in.store((unsigned(packet.bytes[0]) << 16) | (packet.size > 1 ? unsigned(packet.bytes[1]) << 8 : 0) |
                   (packet.size > 2 ? packet.bytes[2] : 0), std::memory_order_relaxed);
 
@@ -273,9 +326,12 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     }
     uint16_t tracks = note_tracks(config, own, heard, c.ui.track, unsigned(channel), config_port);
     if (m.isNoteOff(true)) { // a note off (or on at velocity 0) ends the note wherever it is held, even after a track change
-        for (unsigned t = 0; t < track_count; ++t) {
-            int key = m.getNoteNumber();
-            if (key >= 0 && key < 128 && c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+        const int key = m.getNoteNumber();
+        if (key >= 0 && key < 128) {
+            claim_ledger_.clear_local_note_all_ports(key);
+            for (unsigned t = 0; t < track_count; ++t) {
+                if (c.midi_held[t].test(size_t(key))) c.midi_key(t, key, 0, false);
+            }
         }
         return;
     }
@@ -284,7 +340,9 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
         for (unsigned t = 0; t < track_count; ++t) {
             if (!((tracks >> t) & 1)) continue;
             int key = note_key(c.project.tracks[t], m.getNoteNumber(), c.midi_every_key(c.project.tracks[t]));
-            if (key >= 0) c.midi_key(t, key, m.getVelocity(), true);
+            if (key >= 0 && c.midi_key(t, key, m.getVelocity(), true) && key < 128) {
+                claim_ledger_.record_local_note_on(port.address, t, key, unsigned(channel), ((echo >> t) & 1u) != 0);
+            }
         }
         return;
     }
@@ -334,6 +392,7 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
                 c.send({Type::Wheel, uint8_t(t), 0, 0, int16_t(value * 1000 / 127)});
                 if (t == c.ui.track % track_count) c.record_motion(int(motion_wheel), value);
             } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
+                claim_ledger_.clear_local_track_all_ports(t);
                 for (int k = 0; k < 128; ++k) if (c.midi_held[t].test(size_t(k))) c.midi_key(t, k, 0, false);
             } else if (tr.engine == EngineKind::Plugin || tr.sampled()) { // the sustain pedal and the rest, as they came
                 c.send({Type::Control, uint8_t(t), 0, uint16_t(number), int16_t(value)}); // (a MIDI track's went out above)
@@ -484,6 +543,8 @@ void MidiIo::follow_mtc(Context& c, const MtcReader::Event& e) {
 }
 
 void MidiIo::lost(Context& c) {
+    claim_ledger_.move_all_thru_to_pending();
+    claim_ledger_.clear_active();
     c.midi_release_all();
     if (ext_running.exchange(false)) c.send({Type::ExtSync, 0, 0, 4});
     follower.reset(); steady.reset();
@@ -550,6 +611,7 @@ bool MidiIo::send_all(Context& c, MidiOutput& out, const MidiPacket& packet, Mid
 }
 
 void MidiIo::panic(Context& c, MidiOutput& out) {
+    claim_ledger_.clear();
     // Notes waiting for their frame would start again after it: they go; their offs, the clocks and the rest stay.
     pending.keep_if([](const MidiOutEvent& e) { return e.kind != MidiOutEvent::Kind::NoteOn; });
     for (const auto& port : out.ports()) {
@@ -649,8 +711,29 @@ void MidiIo::pump(Context& c, MidiOutput& out, Clock::time_point now) {
             mtc_leads.store(false, std::memory_order_relaxed);
         }
     }
-    for (unsigned n = 0; n < thru_count; ++n) send_all(c, out, thru[n]);
+    for (unsigned n = 0; n < thru_count; ++n) {
+        const bool sent = send_all(c, out, thru[n].packet, thru[n].dest);
+        if (thru[n].packet.size <= 3 && thru[n].packet.bytes[0] >= 0x80 && thru[n].packet.bytes[0] < 0xf0) {
+            juce::MidiMessage m(thru[n].packet.bytes.data(), int(thru[n].packet.size));
+            const unsigned dest_idx = (thru[n].dest == MidiDest::AllUsb) ? 1u : 0u;
+            const unsigned ch = unsigned(m.getChannel());
+            if (sent && m.isNoteOn()) {
+                claim_ledger_.clear_pending_thru_off(dest_idx, ch, m.getNoteNumber());
+                claim_ledger_.record_thru_note_on(thru[n].address, dest_idx, ch, m.getNoteNumber());
+            } else if (!sent && m.isNoteOff(true)) {
+                claim_ledger_.queue_pending_thru_off(dest_idx, ch, m.getNoteNumber());
+            } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
+                if (sent) claim_ledger_.clear_thru_channel(thru[n].address, dest_idx, ch);
+                else claim_ledger_.move_thru_channel_to_pending(thru[n].address, ch);
+            }
+        }
+    }
     thru_count = 0;
+    claim_ledger_.drain_pending_thru_offs([&](unsigned d, unsigned ch_1based, int k) {
+        const uint8_t msg[3] {uint8_t(0x80u | ((ch_1based - 1u) & 0x0fu)), uint8_t(k & 0x7f), 0};
+        const MidiDest dest = (d & 1u) ? MidiDest::AllUsb : MidiDest::External;
+        return send_all(c, out, packet_bytes(msg, 3), dest);
+    });
     for (const auto& p : c.programs_out) { // Send program change (shell/program_in.h): Bank Select MSB, LSB, the program
         const auto b = program_bytes(p.channel, p.place);
         send_all(c, out, packet_bytes(b.data(), 3));

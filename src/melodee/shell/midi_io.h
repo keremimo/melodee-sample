@@ -5,11 +5,13 @@
 #include "melodee/shell/midi_route.h"
 #include "melodee/shell/mtc_in.h"
 #include "melodee/shell/program_in.h"
+#include "melodee/shell/midi_claim_ledger.h"
 #include "runtime/app.h"
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,10 @@ class EngineHost;
 class MidiIo {
 public:
     using Clock = std::chrono::steady_clock;
+    using ControllerFilter = std::function<bool(const MidiPortInfo&, const MidiPacket&)>;
+    // Optional external controller filter (controllers/controller_bridge.h): when it returns true,
+    // the packet came from a claimed `consume_ports` input and is dropped from MidiIo::receive().
+    void set_controller_filter(ControllerFilter fn) { controller_filter = std::move(fn); }
     void receive(Context& c, const MidiPortInfo& port, const MidiPacket& packet); // MIDI thread
     void lost(Context& c);                                                       // an input went away
     void pump(Context& c, MidiOutput& out, Clock::time_point now);               // every pass of the MIDI loop
@@ -71,7 +77,12 @@ private:
     void panic(Context& c, MidiOutput& out); // All Sound Off, All Notes Off, pitch bend centre: every channel, every port
     MidiOutQueue pending;                 // sorted by when it goes out (when it is heard, or at once played by hand)
     std::atomic<unsigned> superseded {0}; // sequenced Note Ons and Offs a hand's note dropped or sent first
-    std::array<MidiPacket, 32> thru {};  // Thru: what came in, sent on in the next pump
+    struct ThruPacket {
+        MidiPacket packet {};
+        MidiDest dest = MidiDest::Config;
+        char address[64] {};
+    };
+    std::array<ThruPacket, 32> thru {};  // Thru: what came in, sent on in the next pump
     unsigned thru_count = 0;
     ClockFollower follower;
     TempoSteady steady;                  // its tempo, held through a tenth's wobble
@@ -101,6 +112,9 @@ private:
     bool mtc_playing = false, mtc_taken = false, mtc_held = false;
     std::atomic<bool> mtc_leads {false};
     std::atomic<unsigned> mtc_state {0}, mtc_rate {25}, mtc_code {0}, mtc_jumps {0};
+    ControllerFilter controller_filter;
+    // Fixed-capacity per-port held-note and Thru-note ledger (zero heap allocation on MIDI thread).
+    ClaimedPortLedger claim_ledger_;
 };
 
 } // namespace melodee
