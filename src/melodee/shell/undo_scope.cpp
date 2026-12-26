@@ -85,8 +85,12 @@ UndoScope binding_scope(const Project& project, const UiState& ui, const Binding
     case Kind::SongPattern: case Kind::SongLength: return b.id >= 0 ? of(S::Song, ui) : UndoScope {};
     case Kind::Tempo: return of(S::Tempo, ui);
     case Kind::SongTempo: case Kind::SongTempoShape: return of(S::Song, ui); // roadmap P5: the song's tempo lane
-    case Kind::StepLength: case Kind::StepVelocity: case Kind::StepChance: case Kind::EventVelocity: case Kind::EventLength:
-    case Kind::EventChance: case Kind::StepRatchet: case Kind::StepRamp: case Kind::StepPitchRamp: case Kind::EventRatchet:
+    case Kind::StepLength: case Kind::StepVelocity: case Kind::StepChance:
+    case Kind::EventVelocity: case Kind::EventLength: case Kind::EventChance:
+        // id 1 (Roll, no note in focus): the next new note's own UiState values, not the pattern's; no undo scope.
+        if ((b.kind == Kind::EventVelocity || b.kind == Kind::EventLength || b.kind == Kind::EventChance) && b.id == 1) return {};
+        return pattern_scope(project, ui);
+    case Kind::StepRatchet: case Kind::StepRamp: case Kind::StepPitchRamp: case Kind::EventRatchet:
     case Kind::EventRamp: case Kind::EventPitchRamp: case Kind::StepCondition: case Kind::EventCondition: case Kind::Lock:
     case Kind::StepSound: case Kind::StepSlice: case Kind::StepPlay:
     case Kind::LaneLength: case Kind::FeelStrength: case Kind::FeelSwing: case Kind::FeelHumanize: case Kind::FeelVelocity:
@@ -231,3 +235,4 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
 }
 
 } // namespace melodee
+

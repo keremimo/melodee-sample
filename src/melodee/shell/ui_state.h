@@ -273,11 +273,14 @@ struct UiState {
     uint32_t entry_tick = 0;
     std::bitset<256> entry_keys; // every key the entry wrote (one pad can write several; 256 bits cover all keys)
     bool entry_moved = false;
+    uint8_t entry_track = 0, entry_pattern = 0; // the track and pattern the entry began on: the wheel reshapes only there
     bool trig_cards = false;                  // Steps and Roll: their lit key again turns the cards to the note's TRIG row (roadmap P1)
     bool fill = false;                        // Play held while playing: Fill (FILL trig conditions play)
     int8_t held_note = -1;                    // Roll: the pad held on the note in focus (its cards lock it, roadmap P1)
     int32_t held_tick = -1;                   // Roll: the tick of the note the held pad wrote or focused, so the wheel
     int16_t held_row = -1;                    // reshapes that note (its row, roll_row's), not whatever the moved cursor now sits on
+    uint8_t held_track = 0, held_pattern = 0; // the track and pattern the held note belongs to: a track switch invalidates the gesture
+    PageId step_edit_entry = PageId::Count;   // Step Edit: the page it was opened from (Push returns there); Count none recorded
     bool euclid_cards = false;                // Steps on a kit, STEPS a third time: the EUCLID row of the last pad's lane (roadmap P1)
     uint8_t vary_amount = 30;                 // Steps' VARY sheet (Push): how far thinner, busier, humanised go, percent
     // The fader (shell/fader.cpp): where it sits (-1 until it moves)
@@ -356,7 +359,7 @@ struct UiState {
     std::array<uint32_t, track_count> roll_span {};
     int32_t roll_at = -1;
     uint16_t roll_new = 0;
-    uint8_t roll_new_velocity = 100, roll_new_chance = 100;
+    uint8_t roll_new_velocity = 0, roll_new_chance = 100; // velocity 0: as played (the pad's own), else a fixed value
     // Shift + B2 on Roll: the wheel walks steps of Q only, not jumping to the notes in them (their pitches).
     bool roll_wheel_steps = false;
     // Motion (shell/motion_cursor.h): the point under the encoder's cursor, by its lane (-1 none) and tick. In draw
@@ -385,6 +388,7 @@ struct UiState {
     int8_t roll_pad_wrote = -1;
     bool roll_arm_told = false; // "Arm to write" said since Roll opened (roll_play)
     RollMark roll_wrote {};
+    uint32_t roll_wrote_length = 0; // the pattern's length before the press grew it: Shift takes the growth back too
     // SELECT on Roll (a double Shift tap): the encoder walks while the marks stay, Push marks or unmarks the note in
     // focus; a Shift tap leaves it. The first tap of a double tap clears the marks: they are kept here to come back.
     bool roll_select = false;
@@ -903,3 +907,4 @@ inline bool chop_fresh(const UiState& ui) { return ui.chop_mode == ChopMode::Man
 inline bool chop_armed(const UiState& ui) { return chop_fresh(ui) && !ui.chop_take_at; }
 
 } // namespace melodee
+

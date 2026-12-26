@@ -56,7 +56,9 @@ void roll_put_caret(const Pattern& pattern, UiState& ui, uint32_t tick, unsigned
     const unsigned steps = pattern.steps(), q = pattern.q();
     if (tick / q >= steps && end_steps > steps) { // into the spare steps: the view may scroll past the pattern's end
         put_cursor(ui, steps - 1);
-        ui.roll_spare = int16_t(std::min<unsigned>(tick / q, 0x7fff));
+        // Clamp to the last permitted spare step (end_steps - 1), the same bound roll_follow's view uses, so an
+        // endpoint exactly at end_steps stays visible instead of scrolling out of view.
+        ui.roll_spare = int16_t(std::min<unsigned>(tick / q, end_steps - 1));
         ui.roll_at = int32_t(tick);
         return;
     }
@@ -515,3 +517,4 @@ std::string roll_position(uint32_t tick, unsigned bar_ticks, unsigned beat_ticks
 }
 
 } // namespace melodee
+

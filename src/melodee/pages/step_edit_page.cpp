@@ -623,13 +623,16 @@ void wheel(Context& c, int delta) {
     entry_move(c, delta);
 }
 
-// Back: where this was jumped from when that was outside the sequence editors (the Song arranger, say), else the
-// page Step Edit sits over (Patterns, Roll or Motion: the track's last).
+// Back: the page Step Edit was opened from (UiState::step_edit_entry, recorded in Context::open): direct Song
+// entry returns to Song, the normal Roll-to-Step-Edit path returns to Roll. When none was recorded, the page it
+// sits over (Patterns, Roll or Motion: the track's last).
 void push(Context& c) {
     if (sounds_open(c.ui)) { sounds_close(c); return; } // the sounds on the pads close
-    PageId prev = back_target(c.ui);
-    if (c.ui.back_depth && prev != PageId::StepEdit && page_group(prev) != page_group(PageId::StepEdit)) c.open(prev);
-    else c.open(seq_editor_page(c.ui));
+    if (c.ui.step_edit_entry != PageId::Count && c.ui.step_edit_entry != PageId::StepEdit) {
+        c.open(c.ui.step_edit_entry);
+        return;
+    }
+    c.open(seq_editor_page(c.ui));
 }
 
 void soft(Context& c, int key) {
@@ -673,3 +676,4 @@ void step_button(Context& c, unsigned step, uint8_t velocity, bool down) {
 bool step_held_wheel(Context& c, int delta) { return held_wheel(c, delta); }
 
 } // namespace melodee
+

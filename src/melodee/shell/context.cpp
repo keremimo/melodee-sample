@@ -566,6 +566,9 @@ void Context::open(PageId page) {
     if (ui.page == PageId::Sounds && page != PageId::Sounds) audition(-1);
     if (page != ui.page) {
         if (ui.copying == UiState::Copying::Bars) ui.stop_copying(); // Song left, by any key or pad: what was in hand there is put down (issue 129)
+        // Step Edit records the page it was opened from: Push returns there. The back stack cannot tell us, because
+        // Step Edit and Roll share a page group and replace each other on it.
+        if (page == PageId::StepEdit) ui.step_edit_entry = ui.page;
         push_back_stack(ui, page);
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
@@ -574,6 +577,7 @@ void Context::open(PageId page) {
         ui.held_note = -1; ui.held_tick = -1; ui.held_row = -1; ui.held_step = -1;
         ui.held_trig = false; ui.held_step_button = false; // with the step, as everywhere else it is let go
         ui.entry_held = 0; ui.entry_wrote = false; ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset();
+        ui.roll_pad_wrote = -1; ui.roll_wrote_length = 0;
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
     if (page == PageId::Roll) { // a kit's Roll opens on its pads' rows: the bank in view, the last pad's row
@@ -1470,8 +1474,8 @@ void Context::apply(const Binding& b, int value) {
     case Kind::RecThreshold: ui.settings.input.threshold = int8_t(value); input_changed(); break;
     case Kind::RecLength: ui.settings.input.length = uint8_t(value); input_changed(); break;
     case Kind::RecGain: ui.settings.input.gain = int8_t(value); input_changed(); break;
-    case Kind::EventVelocity: // id 1: Roll, no note in focus - the next new note's velocity
-        if (b.id == 1) ui.roll_new_velocity = uint8_t(std::clamp(value, 1, 127));
+    case Kind::EventVelocity: // id 1: Roll, no note in focus - the next new note's velocity (0: as played)
+        if (b.id == 1) ui.roll_new_velocity = uint8_t(std::clamp(value, 0, 127));
         else set_event_velocity(*this, value);
         break;
     case Kind::EventLength: // id 1: Roll, no note in focus - the next new note's length, in steps of Q
@@ -1486,7 +1490,7 @@ void Context::apply(const Binding& b, int value) {
     case Kind::EventRamp: set_event_ramp(*this, value); break;
     case Kind::EventPitchRamp: set_event_pitch_ramp(*this, value); break;
     case Kind::EventCondition: set_event_condition(*this, value); break;
-    case Kind::EntryLength: ui.entry_length = uint8_t(std::clamp(value, 1, 16)); break;     // step entry: what a pad writes
+    case Kind::EntryLength: ui.entry_length = uint8_t(std::clamp(value, 1, 64)); break;     // step entry: what a pad writes
     case Kind::EntryVelocity: ui.entry_velocity = uint8_t(std::clamp(value, 0, 127)); break;
     case Kind::EntryChance: ui.entry_chance = uint8_t(std::clamp(value, 0, 100)); break;
     case Kind::EventNudge: set_event_nudge(*this, value); break;
@@ -3457,3 +3461,4 @@ void Context::tap_tempo() {
 }
 
 } // namespace melodee
+

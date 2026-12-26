@@ -354,7 +354,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         c.ui.held_note = -1; // its cards back from the locks
         c.ui.held_tick = -1; c.ui.held_row = -1;
     }
-    if (c.ui.roll_pad_wrote == int(pad)) c.ui.roll_pad_wrote = -1; // a new press, or let go: its note stays
+    if (c.ui.roll_pad_wrote == int(pad)) { c.ui.roll_pad_wrote = -1; c.ui.roll_wrote_length = 0; } // a new press, or let go: its note stays
     if (!down || !c.track().used()) return;
     if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
     if (c.ui.recording && c.host.playing()) return; // played in live by Seq Record
@@ -367,6 +367,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
     } else {
         int v = t.layout == PadLayout::Levels ? level_velocity(pad) : velocity;
         const size_t before = c.pattern().events.size();
+        const uint32_t length_before = c.pattern().length;
         roll_play(c, pad_key(c.project, t, pad), uint8_t(v));
         if (c.pattern().events.size() > before) { // written: Shift while it is held takes it back (issue 110)
             int at = roll_focus(c.pattern(), c.ui, lane);
@@ -374,6 +375,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
                 const auto& e = c.pattern().events[size_t(at)];
                 c.ui.roll_pad_wrote = int8_t(pad);
                 c.ui.roll_wrote = {e.tick, e.key, e.pitch};
+                c.ui.roll_wrote_length = length_before; // the length before this press: Shift takes any growth back
             }
         }
     }
@@ -382,6 +384,8 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         c.ui.held_note = int8_t(pad);
         c.ui.held_tick = int32_t(c.pattern().events[size_t(at)].tick);
         c.ui.held_row = int16_t(roll_row(c.pattern().events[size_t(at)], lane)); // the note's row kept, so a moved cursor cannot retarget the wheel
+        c.ui.held_track = uint8_t(c.ui.track);          // the track and pattern the note belongs to: a selection
+        c.ui.held_pattern = uint8_t(c.track().pattern); // change invalidates the wheel gesture rather than retargeting it
     }
 }
 
@@ -460,3 +464,4 @@ void pitch(Context& c, int way) {
 const PageSpec roll_page {draw, pad, wheel, push, soft, pitch};
 
 } // namespace melodee
+

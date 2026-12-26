@@ -21,13 +21,21 @@ enum class Scope { Note, Step, View };
 bool marked(Context& c) { return c.ui.page == PageId::Roll && roll_selected(c.ui, c.track().pattern); }
 unsigned cursor_of(const Pattern& p, const UiState& ui) { return unsigned(std::max<int>(ui.step_cursor, 0)) % p.steps(); }
 
-// The ticks in view: Roll's columns, Steps' page of steps, Step Edit's bar.
+// The ticks in view: Roll's columns (spare-aware: the view may have scrolled past the pattern's end into the
+// spare steps, and the job acts on what is visible there too), Steps' page of steps, Step Edit's bar.
 void view_of(Context& c, uint32_t& from, uint32_t& to) {
     const auto& p = c.pattern();
     const auto& ui = c.ui;
     unsigned q = p.q();
-    if (ui.page == PageId::Roll) { from = roll_first(p, ui) * q; to = from + roll_view_steps(p, ui) * q; } // as zoomed (Shift + K3)
-    else { unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern)); from = cursor_of(p, ui) * q / bar * bar; to = from + bar; }
+    if (ui.page == PageId::Roll) { // as zoomed (Shift + K3), into the spare steps while the pattern can grow
+        const unsigned spare = spare_end(c.project, p, c.track().pattern);
+        from = roll_first(p, ui, spare) * q;
+        to = from + roll_view_steps(p, ui) * q;
+        to = std::min(to, spare * q); // the visible window's end, not the pattern's: notes past it are in view
+        return;
+    }
+    unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    from = cursor_of(p, ui) * q / bar * bar; to = from + bar;
     to = std::min(to, p.length);
 }
 
@@ -55,7 +63,10 @@ std::vector<size_t> targets(Context& c, Scope scope) {
     }
     uint32_t from = cursor_of(p, ui) * p.q(), to = from + p.q();
     if (scope == Scope::View) view_of(c, from, to);
-    for (size_t n = p.lower(from); n < p.events.size() && p.events[n].tick < std::min(to, p.length); ++n)
+    // On Roll's View scope the window may extend past the pattern's end into the spare steps (view_of says how
+    // far): notes there are visible and take the job too. Everywhere else the pattern's length bounds it.
+    const uint32_t limit = (scope == Scope::View && ui.page == PageId::Roll) ? to : std::min(to, p.length);
+    for (size_t n = p.lower(from); n < p.events.size() && p.events[n].tick < limit; ++n)
         if (fits(p.events[n])) out.push_back(n);
     return out;
 }
@@ -249,3 +260,4 @@ bool roll_marks_octave(Context& c, int way) {
 }
 
 } // namespace melodee
+
