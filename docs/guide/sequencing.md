@@ -328,6 +328,19 @@ Roll is a piano roll. On a kit, each row is a pad.
   Clips, Motion, MOD and MACRO too.
 - On a kit with 16 Levels on, Roll shows the 16 Levels pad, a row for each
   pitch. The rows are named from the sample's own note when it has one.
+- A piano keyboard in the gutter names each row's key on keygroup and synth
+  tracks.
+- Hold a pad and turn the encoder to shape the note being written: one step
+  of Q a detent, the cursor landing past it on release. Turned below one
+  step, the note's start moves a step earlier.
+- **K1**–**K3** with no note in focus set the next new note's length,
+  velocity and chance.
+- The view scrolls past the clip's end into spare space (the **NEW BAR**
+  page, outlined) — the wheel walks on into it, and walking back re-enters
+  the clip; a note written there extends the clip. The clip's end is
+  a visible boundary.
+- **SHIFT** + **PLAY** plays from the cursor; **SHIFT** + **STOP** returns
+  the cursor to the clip's start.
 
 **Marked notes**: hold **SHIFT** and turn the encoder to mark notes one by
 one. The header shows how many (**4 SEL**). To mark every note of a pad,
@@ -411,7 +424,8 @@ are heard as you play them, with the setting on or off.
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the
 caret's bar: each step's notes stack by pitch and grow taller with velocity.
-Ratchet hits sit side by side. A step can show an accent dot, a tie arc, a
+The five pitch rows centre on the notes in view, so a pad held pulls the view
+towards its pitch. Ratchet hits sit side by side. A step can show an accent dot, a tie arc, a
 slide sign, a lock square, a condition ring and the playhead tick. The caret's
 step is amber. The clip's bars are blocks at the foot. The panel below
 shows the pads held, or the step's notes and the next step. The header shows
@@ -439,6 +453,17 @@ PLAY mode (step entry):
   with the encoder, **REST** or **BACKSPACE** brings those values back.
 - **ERASE** + pad erases all of that pad's events (one undo). **ERASE**
   pressed alone deletes the note at the caret.
+- Hold a pad and turn the encoder to reshape the note being added: one step
+  of Q a detent, the caret moving with its end. Turned below one step, the
+  note's start moves a step earlier. A pad whose note is already in the
+  caret's step selects it instead of rewriting it.
+- A note holding more than one step shows its length as a small number above
+  it.
+- The foot labels each step bar.beat; the bar's start and each beat are
+  vertical lines.
+- The caret walks past the clip's end into spare steps (outlined); a step
+  written there makes the clip longer. **SHIFT** + **PLAY** plays from the
+  caret; **SHIFT** + **STOP** returns it to the clip's start.
 
 STEPS mode:
 

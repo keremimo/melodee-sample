@@ -566,9 +566,18 @@ void Context::open(PageId page) {
     if (ui.page == PageId::Sounds && page != PageId::Sounds) audition(-1);
     if (page != ui.page) {
         if (ui.copying == UiState::Copying::Bars) ui.stop_copying(); // Song left, by any key or pad: what was in hand there is put down (issue 129)
+        // Step Edit records the page it was opened from: Push returns there. The back stack cannot tell us, because
+        // Step Edit and Roll share a page group and replace each other on it.
+        if (page == PageId::StepEdit) ui.step_edit_entry = ui.page;
         push_back_stack(ui, page);
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
+        // A fresh page: no note in hand, wherever it was jumped from (the Song arranger into Roll, say), so a held
+        // pad and the wheel reshape the note being added as ever.
+        ui.held_note = -1; ui.held_tick = -1; ui.held_row = -1; ui.held_step = -1;
+        ui.held_trig = false; ui.held_step_button = false; // with the step, as everywhere else it is let go
+        ui.entry_held = 0; ui.entry_wrote = false; ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset();
+        ui.roll_pad_wrote = -1; ui.roll_wrote_length = 0;
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
     if (page == PageId::Roll) { // a kit's Roll opens on its pads' rows: the bank in view, the last pad's row
@@ -1465,14 +1474,23 @@ void Context::apply(const Binding& b, int value) {
     case Kind::RecThreshold: ui.settings.input.threshold = int8_t(value); input_changed(); break;
     case Kind::RecLength: ui.settings.input.length = uint8_t(value); input_changed(); break;
     case Kind::RecGain: ui.settings.input.gain = int8_t(value); input_changed(); break;
-    case Kind::EventVelocity: set_event_velocity(*this, value); break;
-    case Kind::EventLength: set_event_length(*this, value); break;
-    case Kind::EventChance: set_event_chance(*this, value); break;
+    case Kind::EventVelocity: // id 1: Roll, no note in focus - the next new note's velocity (0: as played)
+        if (b.id == 1) ui.roll_new_velocity = uint8_t(std::clamp(value, 0, 127));
+        else set_event_velocity(*this, value);
+        break;
+    case Kind::EventLength: // id 1: Roll, no note in focus - the next new note's length, in steps of Q
+        if (b.id == 1) ui.roll_new = uint16_t(note_ticks(uint64_t(std::clamp(value, 1, 64)) * pattern().q()));
+        else set_event_length(*this, value);
+        break;
+    case Kind::EventChance: // id 1: Roll, no note in focus - the next new note's chance
+        if (b.id == 1) ui.roll_new_chance = uint8_t(std::clamp(value, 0, 100));
+        else set_event_chance(*this, value);
+        break;
     case Kind::EventRatchet: set_event_ratchet(*this, value); break;
     case Kind::EventRamp: set_event_ramp(*this, value); break;
     case Kind::EventPitchRamp: set_event_pitch_ramp(*this, value); break;
     case Kind::EventCondition: set_event_condition(*this, value); break;
-    case Kind::EntryLength: ui.entry_length = uint8_t(std::clamp(value, 1, 16)); break;     // step entry: what a pad writes
+    case Kind::EntryLength: ui.entry_length = uint8_t(std::clamp(value, 1, 64)); break;     // step entry: what a pad writes
     case Kind::EntryVelocity: ui.entry_velocity = uint8_t(std::clamp(value, 0, 127)); break;
     case Kind::EntryChance: ui.entry_chance = uint8_t(std::clamp(value, 0, 100)); break;
     case Kind::EventNudge: set_event_nudge(*this, value); break;
@@ -3237,6 +3255,36 @@ void Context::play_continue(bool external) {
     if (external) send({Type::ExtSync, 0, 0, 3});
 }
 
+// Shift + Play on Roll or Step Edit while stopped: the pattern plays from the cursor's tick (the engine takes
+// Type::Play's position when value is not the song's 1).
+void Context::play_from_cursor() {
+    if (host.playing()) return;
+    ui.span_count = 0;
+    played_song = false; // a Free pattern grows during the take; song mode must not resume stale — cleared before arming, as play() does
+    if (ui.rec_armed) start_armed(); // frozen-track check, as the transport's own arm; start_armed clears rec_armed
+    const bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in;
+    uint32_t at = 0;
+    if (ui.page == PageId::Roll) at = roll_tick(pattern(), ui, roll_lane(track()));
+    else at = uint32_t(edit_caret(ui, pattern())) * pattern().q();
+    Command c {Type::Play, uint8_t(count)};
+    c.position = uint32_t(played_ticks(at, track().speed)); // pattern tick to transport tick, as the track plays it
+    send(c);
+    notice(ui::Icon::Play, "From step " + std::to_string(at / pattern().q() + 1));
+}
+
+// Shift + Stop on Roll or Step Edit while stopped: the cursor to the pattern's start.
+void Context::cursor_to_start() {
+    auto& p = pattern();
+    if (ui.page == PageId::Roll) {
+        roll_put_tick(p, ui, 0);
+        roll_follow(p, ui, roll_lane(track()));
+        roll_select(p, ui, roll_lane(track()));
+    } else { // Step Edit: the caret to step 0 (as caret_to(0) does)
+        ui.step_cursor = 0; ui.steps_bar = 0; ui.spare_step = -1; ui.step_event = 0;
+    }
+    notice(ui::Icon::Stop, "Pattern start");
+}
+
 // Shift + Loop: the last pad plays backwards, or forwards again. On Chop, the slice in hand alone.
 void Context::toggle_reverse() {
     if (ui.page == PageId::Chop && ui.slices.count) { reverse_slice(); return; }
@@ -3413,3 +3461,4 @@ void Context::tap_tempo() {
 }
 
 } // namespace melodee
+

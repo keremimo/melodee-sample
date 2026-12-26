@@ -8049,20 +8049,22 @@ void roll() {
     ui.step_cursor = 6; ui.roll_key = 64; roll_select(p, ui);
     CHECK(selected_event(p, ui) == roll_focus(p, ui) && p.events[size_t(selected_event(p, ui))].key == 64);
     CHECK(roll_position(4 * 96 + 96 + 48, 4 * 96, 96, 24) == "2.2.3" && roll_position(0, 384, 96, 96) == "1.1");
-    // Roll's cards are the note in focus; none there, no cards.
+    // Roll's cards are the note in focus; none there, they set the next new note's length, velocity and chance.
     Project project;
     synth(project.tracks[0], 0);
     ui.page = PageId::Roll; ui.track = 0;
     auto cards = page_bindings(project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[1].kind == Binding::Kind::EventVelocity && cards[2].kind == Binding::Kind::EventChance);
     CHECK(cards[1].value == 100 && cards[2].value == 100 && cards[0].value == 1);
-    ui.roll_key = 63; CHECK(!page_bindings(project, ui, p)[0].bound());
+    ui.roll_key = 63;
+    auto fresh = page_bindings(project, ui, p);
+    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 100);
     Binding chance; chance.kind = Binding::Kind::EventChance;
     CHECK(binding_scope(project, ui, chance).kind == UndoScope::Kind::Pattern);
 }
 
-// Roll's selection: Shift + wheel marks notes along the wheel's walk; the marks then move, change pitch, mute,
-// ratchet and go together.
+// Roll's selection: pads held + Shift mark the held keys' notes (roll_mark_keys), SELECT's Push marks the note in
+// focus (roll_toggle_mark); the marks then move, change pitch, mute, ratchet and go together.
 void roll_marks() {
     Pattern p;
     p.length = 4 * 4 * ticks_per_quarter; // 64 steps of 1/16
@@ -8071,16 +8073,14 @@ void roll_marks() {
     const uint32_t s = sixteenth_ticks;
     UiState ui;
     ui.track = 3; ui.roll_key = 70; roll_put_tick(p, ui, 5 * s + 3 * s / roll_quarters);
-    roll_mark_walk(p, ui, 1, 2);                                  // nothing at the start; onto step 6's C4
-    CHECK(ui.roll_marking && ui.roll_marked == 1 && ui.roll_mark_track == 3 && ui.roll_mark_pattern == 2);
-    roll_mark_walk(p, ui, 2, 2);                                  // E4, then the empty quarter after it
-    CHECK(ui.roll_marked == 2 && ui.step_cursor == 6 && ui.roll_at == int32_t(6 * s + s / roll_quarters));
-    roll_mark_walk(p, ui, 7, 2);                                  // step 8's A3
+    roll_mark_keys(p, ui, 2, {60, 57});                           // step 6's C4 and step 8's A3
+    CHECK(ui.roll_marked == 2 && ui.roll_mark_track == 3 && ui.roll_mark_pattern == 2);
+    roll_put_tick(p, ui, 6 * s); ui.roll_key = 64;                 // the cursor onto step 6's E4
+    CHECK(roll_toggle_mark(p, ui, 2) == 1);
+    roll_put_tick(p, ui, 8 * s);                                  // the cursor onto step 8, as the walk left it
     CHECK(ui.roll_marked == 3 && roll_marked_events(p, ui).size() == 3);
-    CHECK(roll_selection(ui, 2) && !roll_selected(ui, 2));        // still marking
+    CHECK(roll_selection(ui, 2) && roll_selected(ui, 2));         // a selection at once
     CHECK(!roll_selection(ui, 1));                                // another pattern: none
-    ui.roll_marking = false;
-    CHECK(roll_selected(ui, 2));
     // The wheel: a step of Q later, the cursor with them.
     CHECK(roll_marks_move(p, ui, 1) && ui.step_cursor == 9);
     CHECK(p.events.size() == 5 && roll_marked_events(p, ui).size() == 3);
@@ -8195,10 +8195,7 @@ void roll_marks_velocity_shift() {
     add(0, 60, 60); add(2, 62, 85); add(4, 64, 100); add(6, 65, 40); // the last one stays unmarked
     UiState ui;
     ui.page = PageId::Roll; ui.track = 0; ui.step_cursor = 0; ui.roll_key = 60;
-    roll_mark_walk(p, ui, 1, 0);                  // C4, then the empty quarter after it
-    roll_mark_walk(p, ui, 7, 0);                  // D4 on step 2
-    roll_mark_walk(p, ui, 8, 0);                  // E4 on step 4
-    ui.roll_marking = false;
+    roll_mark_keys(p, ui, 0, {60, 62, 64});       // pads held + Shift: the C4, D4 and E4 marked, the F4 left out
     CHECK(roll_marked_events(p, ui).size() == 3);
     auto velocities = [&] { std::vector<int> v; for (const auto& e : p.events) v.push_back(e.velocity); return v; };
     int low = 0, high = 0;
@@ -8268,11 +8265,13 @@ void roll_levels() {
     CHECK(selected_event(p, ui) == roll_focus(p, ui, lane));      // Step Edit's selection: the note in focus
     UiState far; far.step_cursor = 9; far.roll_key = 100; far.roll_top = 110;
     roll_open(p, far, lane); CHECK(far.roll_key == 55);           // opening on the pitches, not on pad 1's key
-    // Roll's cards follow the row in focus.
+    // Roll's cards follow the row in focus; none there, they set the next new note's.
     ui.page = PageId::Roll; ui.track = 0; ui.step_cursor = 0; ui.roll_key = 64;
     auto cards = page_bindings(*project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[1].kind == Binding::Kind::EventVelocity);
-    ui.roll_key = 65; CHECK(!page_bindings(*project, ui, p)[0].bound());
+    ui.roll_key = 65;
+    auto fresh = page_bindings(*project, ui, p);
+    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 100);
 }
 
 // Chop's Zero Snap and the slice edges' fades: a cut lands on a zero
@@ -11554,7 +11553,9 @@ void ratchets() {
         put(q, 1, 60, 100);
         q.events[0].ratchet = 3; q.events[0].ramp = -40;
         ui.page = PageId::StepEdit; ui.set_step_pads(true); ui.step_cursor = 1;
-        CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength); // the main row: its length
+        // The main row: the event highlighted on the caret's step takes K1-K3, its own values (as on Roll).
+        auto main = page_bindings(*project, ui, q, false);
+        CHECK(main[0].kind == Binding::Kind::EventLength && main[0].value == 1 && main[1].kind == Binding::Kind::EventVelocity && main[1].value == 100);
         ui.step_cards = 2; // TRIG
         auto trig = page_bindings(*project, ui, q, false);
         CHECK(trig[0].kind == Binding::Kind::StepRatchet && trig[0].value == 3 && trig[0].min == 1 && trig[0].max == 8);
@@ -11581,6 +11582,9 @@ void ratchets() {
         kit.add(other); kit.add(first);
         project->tracks[3].last_pad = 4;
         ui.page = PageId::StepEdit; ui.step_cards = 0;
+        // The last pad's note is the selected event: step_event indexes the step's notes by key (the hit, +1, +4),
+        // as roll_select keeps it after the pad's note job.
+        ui.step_event = 2;
         CHECK(page_bindings(*project, ui, kit, false)[1].value == 30);
     }
 }
@@ -12008,7 +12012,8 @@ void pattern_motion() {
         uint32_t tick = 0, hold = 0;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && hold == 2 * sixteenth_ticks);
         ui.held_step = -1;
-        CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength && !lock_place(*project, ui, q, tick, hold));
+        // The step let go: the event highlighted on the caret's step takes K1-K3 (as on Roll); nothing held locks.
+        CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::EventLength && !lock_place(*project, ui, q, tick, hold));
         // A step held on Step Edit's pads carried to another page (the MPC: the page changed while it is held) locks
         // nothing there, as main; only a device's own step button held (held_step_button, the Move's) locks off Step Edit.
         ui.page = PageId::Stage; ui.held_step = 3;

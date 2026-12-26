@@ -103,6 +103,7 @@ void seq_follow(Context& c) {
     ui.steps_bar = uint8_t(std::min(to / bar_steps, 255u));
     ui.step_event = 0;
     ui.spare_step = -1;
+    ui.roll_spare = -1; // Follow takes the caret out of the spare steps too
     if (roll) { roll_follow(pattern, ui, roll_lane(c.track())); roll_select(pattern, ui, roll_lane(c.track())); }
 }
 
@@ -239,13 +240,42 @@ void caret_to(Context& c, int step) {
 constexpr uint32_t entry_gesture = 0xE7700000u; // a step's entry, one undo however many pads it writes (| the step)
 constexpr uint32_t roll_midi_gesture = 0x3D1D0000u; // a key played into Roll: one undo (| the key)
 
-// The note a step's entry writes at the caret: `key` (a kit under 16 Levels: its pad's, `level` over it).
+// Remembers the entry in hand: the step it began on, the tick its notes sit at and their keys, so the wheel can
+// reshape the note being added while the pad is held. The track and pattern are recorded too: a selection change
+// (MIDI Remote, say) invalidates the gesture rather than reshaping a note on the new pattern.
+void remember_entry(UiState& ui, unsigned caret, uint32_t tick, uint8_t key, uint8_t track, uint8_t pattern) {
+    if (ui.entry_caret < 0) ui.entry_caret = int16_t(std::min<unsigned>(caret, 0x7fffu));
+    ui.entry_tick = tick;
+    ui.entry_keys.set(key); // every key the entry writes is tracked, so the wheel reshapes them all
+    ui.entry_track = track;
+    ui.entry_pattern = pattern;
+}
+
+// The note a step's entry writes at the caret: `key` (a kit under 16 Levels: its pad's, `level` over it). An event
+// of that key already in the caret's step is selected, not rewritten.
 void entry_write(Context& c, int key, const Level& level, uint8_t velocity) {
     auto& ui = c.ui;
     auto& p = c.pattern();
     unsigned q = p.q(), caret = caret_of(p, ui);
     c.touch_scope(pattern_scope(c.project, ui), entry_gesture | caret);
-    if (caret >= p.steps() && !grow_to_step(c, caret)) return; // a spare step: the pattern grows to hold it, in this undo
+    if (caret >= p.steps()) { // a spare step: the pattern grows to hold it, in this undo — unless the clip is full
+        const int8_t pitch = int8_t(std::clamp(level.semitones, -48, 48)); // the note below is written with these
+        bool replaces = false; // add() replaces a note of the same tick, key, pitch and slice (0 here) even when full
+        for (size_t n = p.lower(caret * q); n < p.events.size() && p.events[n].tick == caret * q; ++n)
+            if (p.events[n].key == uint8_t(key) && p.events[n].pitch == pitch && p.events[n].slice == 0) { replaces = true; break; }
+        if (!replaces && p.events.size() >= max_pattern_events) { c.notice(ui::Icon::Pattern, "Clip full"); return; }
+        if (!grow_to_step(c, caret)) return;
+    }
+    auto in = step_events(p, caret);
+    for (unsigned n = 0; n < in.count; ++n) { // already there: select it
+        const auto& e = p.events[in.first + n];
+        if (e.key == uint8_t(key)) {
+            ui.step_event = uint8_t(std::min(n, 255u)); // selected: K1-K3 edit it (the NOTE cards), entry_length stays as set
+            ui.entry_note = {int32_t(e.tick), uint8_t(ui.track), uint8_t(c.track().pattern), e.key}; // the NOTE cards target this note
+            remember_entry(ui, caret, e.tick, e.key, uint8_t(ui.track), uint8_t(c.track().pattern));
+            return;
+        }
+    }
     Event e;
     e.tick = caret * q;
     e.key = uint8_t(key);
@@ -256,16 +286,34 @@ void entry_write(Context& c, int key, const Level& level, uint8_t velocity) {
     e.chance = ui.entry_chance;
     p.add(e); // a note of the same key already there is replaced
     ui.entry_note = {int32_t(e.tick), uint8_t(ui.track), uint8_t(c.track().pattern), e.key}; // the NOTE cards' now
+    const auto written = step_events(p, caret); // recomputed: add() may have inserted into the step
+    for (unsigned n = 0; n < written.count && n < 256; ++n) // the written note takes the cards (K1-K3), as a selected one does
+        if (p.events[written.first + n].tick == e.tick && p.events[written.first + n].key == e.key) { ui.step_event = uint8_t(n); break; }
     c.sync_pattern(ui.track, c.track().pattern);
     ui.entry_wrote = true;
+    remember_entry(ui, caret, e.tick, e.key, uint8_t(ui.track), uint8_t(c.track().pattern));
 }
 
-// Nothing held writes any more (pads or MIDI keys): the caret on a step of Q.
+// Nothing held writes any more (pads or MIDI keys): the caret moves on past what the entry wrote - by the written
+// notes' length in steps (a three-step note leaves the caret three steps on), unless the wheel already moved it
+// with the note's end while the pad was held.
 void entry_let_go(Context& c) {
     auto& ui = c.ui;
-    if (ui.entry_held || c.midi_held[ui.track % track_count].any() || !ui.entry_wrote) return;
+    bool held = ui.entry_held || c.midi_held[ui.track % track_count].any();
+    if (held || !ui.entry_wrote) {
+        if (!held) { ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset(); }
+        return;
+    }
     ui.entry_wrote = false;
-    caret_to(c, int(caret_of(c.pattern(), ui)) + 1);
+    const auto& p = c.pattern();
+    unsigned caret = caret_of(p, ui), q = p.q(), len = 1;
+    for (size_t n = p.lower(ui.entry_tick); n < p.events.size() && p.events[n].tick == ui.entry_tick; ++n) { // the entry's own notes
+        const auto& e = p.events[n];
+        if (ui.entry_keys.test(e.key)) len = std::max(len, unsigned((e.length + q - 1) / q));
+    }
+    int step = int(caret) + (ui.entry_moved ? 0 : int(len));
+    ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset();
+    caret_to(c, std::min(step, int(spare_end(c.project, p, c.track().pattern)) - 1)); // past the note's end, not round the pattern
 }
 
 // A key played with a step held on Step Edit's pads: into that step (a synth: the step's notes are the keys played
@@ -296,6 +344,62 @@ void held_step_key(Context& c, int key, uint8_t velocity) {
     ui.held_edited = true;
 }
 } // namespace
+
+bool entry_wheel(Context& c, int delta) {
+    auto& ui = c.ui;
+    if (!delta || ui.entry_held == 0 || ui.step_pads() || ui.entry_caret < 0) return false; // no pad held: the wheel keeps its own job
+    // The entry belongs to the track and pattern it began on: a selection change invalidates the gesture rather
+    // than reshaping a note on the new pattern (whose undo snapshot would not capture the write).
+    if (ui.entry_track != ui.track || ui.entry_pattern != c.track().pattern) {
+        ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset();
+        return false;
+    }
+    auto& p = c.pattern();
+    unsigned q = p.q();
+    auto mine = [&](const Event& e, uint32_t tick) {
+        return e.tick == tick && ui.entry_keys.test(e.key);
+    };
+    int len = 1;
+    bool found = false;
+    for (const auto& e : p.events)
+        if (mine(e, ui.entry_tick)) { found = true; len = std::max(len, int((e.length + q - 1) / q)); }
+    if (!found) return false;
+    int step = int(ui.entry_tick / q), want = len + delta;
+    const uint32_t was = ui.entry_tick; // the tick the notes sit at, before a start moved a step earlier
+    if (want < 1) { // below one step: the note's start moves a step earlier, its length one step (never negative)
+        if (step < 1) return true; // not enough room to move back a full step without going negative
+        for (const Event& other : p.events) // don't stack on an existing note at the target tick with a tracked key
+            if (other.tick == ui.entry_tick - q && ui.entry_keys.test(other.key)) return true;
+        --step;
+        ui.entry_tick -= q;
+        want = 1;
+    }
+    // room to the spare steps' end while the pattern can grow (shell/spare_bar.h), so the wheel can shape the
+    // note past the pattern's end and the caret walks on into the spare page, scrolling the view
+    const unsigned spare = spare_end(c.project, p, c.track().pattern);
+    unsigned room = uint64_t(spare) * q > ui.entry_tick ? unsigned((uint64_t(spare) * q - ui.entry_tick + q - 1) / q) : 1;
+    want = std::clamp(want, 1, int(std::min<unsigned>(room, 64u)));
+    const bool moved_back = ui.entry_tick < was;
+    for (auto& e : p.events)
+        if (mine(e, was)) {
+            e.tick = ui.entry_tick;
+            e.length = uint16_t(std::min<uint32_t>(uint32_t(want) * q, 0xffff));
+        }
+    // A backward start move can put events out of tick order: re-sort before sync_pattern.
+    if (moved_back)
+        std::sort(p.events.begin(), p.events.end(), [](const Event& a, const Event& b) {
+            if (a.tick != b.tick) return a.tick < b.tick;
+            return a.key < b.key;
+        });
+    // Refresh entry_note so the NOTE cards target the note at its new tick.
+    if (ui.entry_note.tick >= 0 && uint32_t(ui.entry_note.tick) == was)
+        ui.entry_note.tick = int32_t(ui.entry_tick);
+    c.sync_pattern(ui.track, c.track().pattern);
+    ui.entry_length = uint8_t(std::min(want, 64)); // the wheel-shaped length is K1's: the next pad writes it too
+    ui.entry_moved = true;
+    caret_to(c, std::min(step + want, int(spare) - 1)); // the caret right after the note's end, as the wheel shaped it
+    return true;
+}
 
 void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
     auto& ui = c.ui;
@@ -376,6 +480,30 @@ void entry_back(Context& c) {
 void entry_move(Context& c, int way) {
     c.ui.entry_note = {};
     caret_to(c, int(caret_of(c.pattern(), c.ui)) + way);
+}
+
+bool entry_select(Context& c) {
+    auto& p = c.pattern();
+    auto in = step_events(p, caret_of(p, c.ui));
+    if (!in.count) return false;
+    c.ui.step_event = uint8_t((unsigned(c.ui.step_event) + 1) % in.count); // the next of the step's events
+    return true;
+}
+
+void entry_jump(Context& c, int way) {
+    auto& p = c.pattern();
+    unsigned q = p.q(), caret = caret_of(p, c.ui);
+    unsigned beat = std::max(1u, c.project.beat_ticks(c.track().pattern));
+    unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    uint32_t jump = q < beat ? beat : bar; // a beat while Q is finer than a quarter, else a bar
+    int64_t from = int64_t(caret) * q, target = from + way * int64_t(jump);
+    for (const auto& e : p.events) { // the first event before the jump's end, if any
+        int64_t t = int64_t(e.tick);
+        if (way > 0 && t > from && t < target) target = t;
+        if (way < 0 && t < from && t > target) target = t;
+    }
+    c.ui.entry_note = {};
+    caret_to(c, int(target / q));
 }
 
 void set_event_nudge(Context& c, int offset) {
@@ -576,3 +704,4 @@ void sounds_slices(Context& c) {
 }
 
 } // namespace melodee
+

@@ -41,7 +41,7 @@ KeyRow key_row(int lo, int hi, float x0, float width) {
     k.lo = lo; k.hi = hi;
     unsigned whites = 0;
     for (int n = lo; n <= hi; ++n) whites += white_key(n);
-    const float ww = width / float(std::max(1u, whites)), bw = ww * 0.62f;
+    const float ww = width / float(std::max(1u, whites)), bw = ww * 0.6f; // black keys narrower than white ones, as on a piano
     float at = x0;
     std::array<float, 128> wx {};
     for (int n = lo; n <= hi; ++n) if (white_key(n)) { wx[size_t(n)] = at; at += ww; }
@@ -50,6 +50,7 @@ KeyRow key_row(int lo, int hi, float x0, float width) {
             float a = wx[size_t(n)], b = a + ww;
             if (n - 1 >= lo && !white_key(n - 1)) a += bw / 2;
             if (n + 1 <= hi && !white_key(n + 1)) b -= bw / 2;
+            if (b < a) b = a; // a white key between two black keys (D, G, A): keep a positive extent
             k.l[size_t(n)] = a; k.r[size_t(n)] = b; k.x[size_t(n)] = wx[size_t(n)]; k.w[size_t(n)] = ww;
         } else {
             float bx = wx[size_t(n + 1)] - bw / 2;
@@ -107,16 +108,18 @@ void zone_tiles(Paint& p, const LoadedSample& m, const KeyRow& k, float y, float
     }
 }
 
-// The keyboard: white keys in `white`, black ones in BG, each in `lit` when it is lit.
+// The keyboard: white keys in `white`, black ones in BG, each in `lit` when it is lit. Every key the same
+// width, inset half a pixel so a borderline shows between them and at the row's end.
 void keyboard(Paint& p, const KeyRow& k, float y, float h, juce::Colour white, const std::array<juce::Colour, 128>& lit, const std::array<bool, 128>& on,
               int ghost = -1, juce::Colour ghost_c = {}) {
     for (int n = k.lo; n <= k.hi; ++n)
         if (white_key(n)) p.fill(k.x[size_t(n)] + 0.5f, y, k.w[size_t(n)] - 1, h, on[size_t(n)] ? lit[size_t(n)] : white, 1.5f);
     for (int n = k.lo; n <= k.hi; ++n)
-        if (!white_key(n)) p.fill(k.x[size_t(n)], y, k.w[size_t(n)], h * 0.6f, on[size_t(n)] ? lit[size_t(n)] : colour::bg, 1);
+        if (!white_key(n)) p.fill(k.x[size_t(n)] + 0.5f, y, k.w[size_t(n)] - 1, h * 0.6f, on[size_t(n)] ? lit[size_t(n)] : colour::bg, 1.5f);
+    p.fill(k.x[size_t(k.hi)] + k.w[size_t(k.hi)] - 0.5f, y, 1, h, white.withAlpha(0.8f), 0); // the row's end borderline
     if (ghost >= k.lo && ghost <= k.hi) { // where the key was: outlined
         bool w = white_key(ghost);
-        p.ring(k.x[size_t(ghost)] + (w ? 0.5f : 0), y, k.w[size_t(ghost)] - (w ? 1 : 0), w ? h : h * 0.6f, ghost_c, 1.5f, 1.5f);
+        p.ring(k.x[size_t(ghost)] + 0.5f, y, k.w[size_t(ghost)] - 1, w ? h : h * 0.6f, ghost_c, 1.5f, 1.5f);
     }
 }
 

@@ -3,19 +3,26 @@
 // STEP EDIT (Shift + Seq, as printed): the one step editor, over Patterns, Roll or Motion. A caret stands on a
 // step of Q (UiState::step_cursor, shared with Roll). Two pad modes, Shift + B1 PADS:
 //  PLAY (step entry, the default): play a pad or a chord and it is written at the caret, heard as it goes in;
-//   when the pads let go the caret moves on. K1-K3 are what a pad writes: its length in steps, velocity (Played:
-//   as hit), chance. Erase + pad erases all of that pad's events once B3 says so.
+//   when the pads let go the caret moves on past what was written, by its length in steps. While a pad is held,
+//   the wheel reshapes the note being added: one step of Q a detent, the caret moving with its end; turned below
+//   one step, the note's start moves a step earlier. A pad whose note is already in the caret's step selects it
+//   instead of rewriting it (K1-K3 then edit it). K1-K3 are what a pad writes: its length in steps, velocity
+//   (Played: as hit), chance. A note holding more than its own step shows its length in steps as a small number
+//   above it; the bar's start and each beat are vertical lines, the foot labels bar.beat.
+//   Erase + pad erases all of that pad's events once B3 says so.
 //  STEPS: the pads are the sixteen steps of the caret's bar, for one sound (a kit's or Drums track's last pad,
 //   Sample held + pad picks another; a synth's last note). Tap a step on or off; hold one and K1-K3 lock the
 //   Motion lanes there and the wheel moves its pitch (a kit: the lane to the next pad). K1-K3: the step's
 //   length, velocity, chance; on a kit Shift + K1 the lane's own length. Erase + pad clears the step.
+//  Shift + Play plays from the caret's step, Shift + Stop (stopped) puts the caret to the pattern's start.
 // B1 the cards: NOTE (as above), LOCK (the Motion lanes locked on the caret's step), TRIG (its ratchet, ramp and
 // condition; Shift + K2 a kit pad's pitch ramp), EUCLID on a kit or Drums lane (hits, steps, rotate; Shift + K1
 // the lane's length). B2 REST moves the caret on without writing, B3 ERASE steps back and takes that step out, the
 // wheel moves it. Shift + B2 TIE ties the caret's notes into the next step, Shift + B3 INSERT puts an empty step at
 // the caret and moves the rest on (one undo each). Shift + K1-K3 otherwise: the pattern's length, Q, the time
 // signature. Minus / Plus the octave (a kit's bank). Push, Seq or Shift + Seq go back to the page under it.
-// Picture (Steps' drawing round the caret's bar): each step's notes at their pitch, taller for harder, a ratchet as
+// Picture (Steps' drawing round the caret's bar): each step's notes at their pitch on step_rows scale rows,
+// centred on the notes rendered in view (the page's own), taller for harder, a ratchet as
 // its hits, an accent's dot, a tie's arc, a slide's sign, a lock's square, a condition's ring, where it plays now;
 // the caret's column amber with its mark; the pattern's bars at the foot; and a panel with the pads held (else
 // what the caret's step holds) and the step the caret goes to. Past the last step the caret walks into the spare
@@ -44,6 +51,7 @@ namespace melodee {
 namespace {
 using namespace ui;
 constexpr uint32_t tap_ms = 300;
+constexpr int step_rows = 5; // the pitch rows of the bar's picture, centred on the notes in view
 
 // What a key is called on the track: on a kit its pad and the pad's name ("A01 Kick"), else its note.
 juce::String key_name(const Snapshot& s, int key, bool with_name) {
@@ -99,7 +107,10 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
     unsigned steps = pattern.steps(), first = caret / bar_steps * bar_steps;
     int lane = steps_lane(s.track());
     bool lane_only = s.ui.step_pads() && lane >= 0; // STEPS on a kit: the lane's notes, the others quiet
-    // Pitch as rows of the project's scale, five of them centred on the bar's notes.
+    // Pitch as rows of the project's scale, step_rows of them centred on the notes in view: every note rendered
+    // on the page (starting on one of its steps). The note in hand - a held pad's key on this track, sounded
+    // and, writing, written - stays inside the rows: the window shifts the least that does, the notes far from
+    // it clamping to an edge row.
     std::array<uint8_t, 12> degrees {};
     unsigned count = std::max(1u, scale_degrees(s.project.scale, degrees));
     auto row_key = [&](int index) {
@@ -112,17 +123,27 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         return best;
     };
     auto pitch_of = [](const Event& e) { return int(e.key) + e.pitch; }; // 16 Levels on a kit: its pad at the level's pitch
-    int lo = 1000, hi = -1;
-    for (unsigned st = first; st < first + bar_steps && st < steps; ++st) {
-        auto in = step_events(pattern, st);
-        for (unsigned n = 0; n < in.count && n < notes_per_step; ++n) {
-            int at = index_of(pitch_of(pattern.events[in.first + n]));
-            lo = std::min(lo, at); hi = std::max(hi, at);
-        }
+    const uint32_t page_from = first * pattern.q(), page_to = (first + bar_steps) * pattern.q();
+    int lo = 1000, hi = -1, pull_lo = 1000, pull_hi = -1; // pull: the note in hand, kept inside the rows below
+    auto span = [&](int key) { int at = index_of(key); lo = std::min(lo, at); hi = std::max(hi, at); };
+    auto pull = [&](int key) { int at = index_of(key); pull_lo = std::min(pull_lo, at); pull_hi = std::max(pull_hi, at); };
+    for (const auto& e : pattern.events) { // every note rendered on this page: starting on one of its steps
+        if (e.tick >= page_to) break;
+        if (e.tick < page_from || e.tick / pattern.q() >= steps) continue; // an earlier page's, or past the pattern's steps
+        span(pitch_of(e));
     }
+    if (!s.ui.step_pads() && !sounds_open(s.ui) && !s.ui.erase) // STEPS' pads are steps and the sounds'/erase's pads never sound: no pull from their stale keys
+        for (unsigned pad = 0; pad < 16; ++pad) // a pad held on this track: its key sounds and, writing, is written - it pulls too
+            if ((s.ui.held_pads & (1u << pad)) && s.held_keys[pad] != -1 && // -1: the pad never sounded (context.h pad_keys)
+                s.pad_track[pad] % track_count == s.ui.track % track_count) { // a pad held on another track pulls that track's rows, not this one's
+                const int held = s.held_keys[pad]; // a 16 Levels pad packs its semitones above the key (model/sampler.h pad_note)
+                pull((held & 0xff) + int8_t(uint8_t(held >> 8)));
+            }
     if (hi < 0) lo = hi = index_of(s.track().step_note());
-    constexpr int rows = 5;
-    int base = (lo + hi) / 2 - rows / 2;
+    int base = (lo + hi) / 2 - step_rows / 2;
+    if (pull_hi >= 0) // shift the window the least that keeps the note in hand inside the rows; a wider span centres on it
+        base = pull_hi - pull_lo < step_rows ? std::clamp(base, pull_hi - step_rows + 1, pull_lo)
+                                             : (pull_lo + pull_hi) / 2 - step_rows / 2;
     constexpr float top = zone::picture_y + 8, ch = 64, colw = 15.6f, stepw = 18.0f, beat_gap = 2.2f; // room at the right for +▸
     unsigned spare = spare_end(s.project, pattern, s.track().pattern); // the steps the caret may walk to, the spare ones past `steps`
     auto x_of = [&](unsigned k) { return zone::pad + k * stepw + float(k / 4) * beat_gap; };
@@ -139,8 +160,22 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         p.fill(x, top, colw, ch, here ? colour::amber.withAlpha(0.22f) : inside && !past ? colour::quiet : colour::bg, 2);
         if (!inside && st < spare) p.ring(x + 0.5f, top + 0.5f, colw - 1, ch - 1, here ? colour::amber : colour::line, 2); // a spare step
         if (int(st) == playing_step) p.fill(x, top - 3, colw, 2, colour::text, 1); // where it plays now
+        uint32_t tick = st * pattern.q();
+        const uint32_t beat = s.project.beat_ticks(s.track().pattern), bar_t = s.project.bar_ticks(s.track().pattern);
+        const bool on_beat = tick % beat == 0;
+        if (tick % bar_t == 0) p.fill(x - 0.5f, top, 1.5f, ch, colour::mid.withAlpha(0.55f)); // the bar's start: a clear line
+        else if (on_beat) p.fill(x - 0.5f, top, 1, ch, colour::line); // a beat
         auto ink = here ? colour::amber : inside && !pattern.step(st).empty() ? colour::sec : colour::dim;
-        p.text(juce::String(st + 1), x - 4, top + ch + 2, colw + 8, 13, plain(ink, type::small, here || k % 4 == 0 ? Weight::Bold : Weight::Medium),
+        juce::String label;
+        { // Bar.beat, as the MPC counts it, on the first step of a beat only; at Q of 1/4 or 1/4T every step is a
+            // beat and the texts crowd, so just the bar's number, on the bar's first step
+            bool cramped = pattern.q() * 3 >= beat * 2;
+            if (cramped ? tick % bar_t == 0 : on_beat) {
+                label = juce::String(tick / bar_t + 1);
+                if (!cramped) label += "." + juce::String(tick % bar_t / beat + 1);
+            }
+        }
+        p.text(label, x - 4, top + ch + 2, colw + 8, 13, plain(ink, type::small, here || on_beat ? Weight::Bold : Weight::Medium),
                juce::Justification::centred);
         if (here) { // the caret's mark under its number
             juce::Path mark;
@@ -153,8 +188,8 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         auto in = step_events(pattern, st);
         for (unsigned n = 0; n < in.count && n < notes_per_step; ++n) { // each note at its pitch's row, as tall as it is hard
             const auto& e = pattern.events[in.first + n];
-            int row = std::clamp(index_of(pitch_of(e)) - base, 0, rows - 1);
-            float cy = top + ch - (row + 0.5f) * (ch / rows);
+            int row = std::clamp(index_of(pitch_of(e)) - base, 0, step_rows - 1);
+            float cy = top + ch - (row + 0.5f) * (ch / step_rows);
             bool other = lane_only && int(e.key) != lane;
             auto ink_note = held || (sounding(e) && !past) ? colour::text : past || other ? colour::line : c; // white: held, or sounding now
             unsigned hits = e.hits();
@@ -162,6 +197,11 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 float bh = 4 + 6 * e.velocity / 127.0f;
                 note_bar(p, x + 1.5f, cy - bh / 2, colw - 3, bh, ink_note, step_play(e.flags)); // its ends: step PLAY
                 if (e.sample) p.ring(x + 0.5f, cy - bh / 2 - 1, colw - 1, bh + 2, colour::text.withAlpha(0.85f), 2.5f, 1.2f); // a sample of its own
+                // The note's length in steps, as a small number above it when it holds more than its own step.
+                const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
+                if (len_steps > 1)
+                    p.text(juce::String(len_steps), x + 1.5f, cy - bh / 2 - 11, colw - 3, 10,
+                           plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
                 continue;
             }
             float gap = 0.75f, hw = (colw - 3 - gap * (hits - 1)) / hits; // a ratchet: its hits side by side
@@ -169,6 +209,10 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 float bh = 4 + 6 * e.hit_velocity(e.velocity, h) / 127.0f;
                 p.fill(x + 1.5f + h * (hw + gap), cy - bh / 2, hw, bh, ink_note, 1);
             }
+            const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
+            if (len_steps > 1)
+                p.text(juce::String(len_steps), x + 1.5f, cy - 12, colw - 3, 10,
+                       plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
         }
         if (step.empty()) continue;
         int lane_note = lane_event(pattern, st, lane);
@@ -573,13 +617,21 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
 void wheel(Context& c, int delta) {
     if (sounds_open(c.ui)) { sounds_walk(c, delta); return; } // the next sound of them all
     if (c.ui.step_pads() && held_wheel(c, delta)) return;
+    if (c.ui.shift) { c.ui.shift_used = true; if (entry_select(c)) return; entry_jump(c, delta); return; } // Shift + wheel: select the event, else a beat (or bar)
+    if (entry_wheel(c, delta)) return; // a pad held: the wheel reshapes the note being added
     if (seq_following(c)) return; // Settings > SEQ > Follow has the caret while it plays
     entry_move(c, delta);
 }
 
-// Back to the page Step Edit sits over (Patterns, Roll or Motion: the track's last).
+// Back: the page Step Edit was opened from (UiState::step_edit_entry, recorded in Context::open): direct Song
+// entry returns to Song, the normal Roll-to-Step-Edit path returns to Roll. When none was recorded, the page it
+// sits over (Patterns, Roll or Motion: the track's last).
 void push(Context& c) {
     if (sounds_open(c.ui)) { sounds_close(c); return; } // the sounds on the pads close
+    if (c.ui.step_edit_entry != PageId::Count && c.ui.step_edit_entry != PageId::StepEdit) {
+        c.open(c.ui.step_edit_entry);
+        return;
+    }
     c.open(seq_editor_page(c.ui));
 }
 
@@ -624,3 +676,4 @@ void step_button(Context& c, unsigned step, uint8_t velocity, bool down) {
 bool step_held_wheel(Context& c, int delta) { return held_wheel(c, delta); }
 
 } // namespace melodee
+

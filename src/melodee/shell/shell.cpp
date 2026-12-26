@@ -40,6 +40,7 @@
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/note_jobs.h"
 #include "melodee/shell/roll.h"
+#include "melodee/shell/spare_bar.h"
 #include "melodee/shell/mix_hub.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/stage_map.h"
@@ -644,6 +645,14 @@ void Shell::press(Button b, bool pressed) {
         }
         return;
     }
+    // Shift + Minus/Plus on Roll: an octave. After the modal handlers above, so the Name sheet's cursor,
+    // a question's answer and the other sheets keep Minus/Plus when they own the controls.
+    if (pressed && (b == Button::Minus || b == Button::Plus) && ui.shift && ui.page == PageId::Roll) {
+        ui.shift_used = true;
+        roll_pitch(context_.pattern(), ui, b == Button::Plus ? 1 : -1, roll_lane(context_.track()), 12,
+                   spare_end(context_.project, context_.pattern(), context_.track().pattern));
+        return;
+    }
     const auto& page = page_spec(ui.page);
     switch (b) {
     case Button::PadFx: // Pad FX: the punches; Shift: Flex Beat (as printed)
@@ -703,8 +712,11 @@ void Shell::press(Button b, bool pressed) {
         if (song_buttons()) song_chop(context_);
         else if (!(ui.shift ? note_legato(context_) : note_chop(context_))) chop_button(context_);
         break;
-    case Button::Play: // Shift: Continue; held while playing: Fill (roadmap P1)
-        if (ui.shift) context_.play_continue();
+    case Button::Play: // Shift: on Roll/Step Edit from the cursor, else Continue; held while playing: Fill (roadmap P1)
+        if (ui.shift) {
+            if (!context_.host.playing() && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) context_.play_from_cursor();
+            else context_.play_continue();
+        }
         else if (context_.host.playing()) context_.fill(true);
         else context_.play();
         break;
@@ -712,7 +724,8 @@ void Shell::press(Button b, bool pressed) {
         if (ui.page == PageId::Record && stock_record()) context_.record_button(); // the stock app: the take ends, Sample mode on its pad
         else if (ui.page == PageId::Record) context_.send({Command::Type::RecordStop}); // the take ends; Record stays
         ui.resample_pick = false;
-        if (ui.shift) context_.send({Command::Type::AllNotesOff, 255});
+        if (ui.shift && !context_.host.playing() && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) context_.cursor_to_start();
+        else if (ui.shift) context_.send({Command::Type::AllNotesOff, 255});
         else context_.stop();
         break;
     case Button::SeqRecord:
@@ -956,6 +969,7 @@ void Shell::wheel(int delta) {
     // A pot turned on another page is not the one in hand: its card there would change unseen (issue 119).
     if (ui_.shift && ui_.last_pot >= 0 && ui_.last_pot_page == ui_.page
         && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
+        && ui_.page != PageId::StepEdit // Step Edit: Shift+wheel selects or jumps (the page's own wheel handler)
         && ui_.page != PageId::Scenes // Sequences: the sequence's colour (issue 119: it set Follow or Chance after a K1 / K3 turn)
         && !(ui_.page == PageId::Motion && ui_.motion_draw) // Motion, drawing: the page's (moves the point under the cursor)
         && !(stock_sequencer() && ui_.page == PageId::StepEdit) // the stock app's: the place by 10 ticks
@@ -988,7 +1002,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
         context_.release_pad(pad);
         context_.live_erase_release(pad); // Erase + pad while playing: the erasing stops
         if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) { ui_.held_step = -1; ui_.held_trig = false; ui_.held_step_button = false; }
-        if (ui_.held_note == int(pad % 16)) ui_.held_note = -1; // Roll's note held for its locks
+        if (ui_.held_note == int(pad % 16)) { ui_.held_note = -1; ui_.held_tick = -1; ui_.held_row = -1; } // Roll's note held for its locks and the wheel
         if (ui_.pattern_held >= 0 && unsigned(ui_.pattern_held) % pattern_pads == pad % 16) ui_.pattern_held = -1; // a pattern of any bank
         context_.close_hold(pad);
         return;
@@ -1247,7 +1261,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         out.speaker_quieted = input_ && input_->speaker_quieted();
         out.usb_state = input_ ? uint8_t(input_->usb_state()) : 0;
     }
-    for (unsigned n = 0; n < 16; ++n) out.held_keys[n] = context_.pad_keys[n][0];
+    for (unsigned n = 0; n < 16; ++n) { out.held_keys[n] = context_.pad_keys[n][0]; out.pad_track[n] = context_.pad_track[n]; }
     out.project_path = context_.project_path; out.project_folder = context_.project_folder; out.dirty = context_.dirty;
     if (store_ && (ui_.page == PageId::Project || ui_.exit_open)) store_->view(out.projects);
     if (context_.plugins && ui_.page == PageId::Plugins) out.plugins = context_.plugins->view();

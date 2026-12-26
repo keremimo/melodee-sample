@@ -71,6 +71,21 @@ inline unsigned step_velocity(const Pattern& p, unsigned s, int lane) {
     return loudest;
 }
 
+// The loudest note sounding on step `s` on `lane`: one starting there, or a longer one that began on an
+// earlier step and still rings over it (the pad lights for the whole note, not just its first step).
+inline unsigned step_velocity_over(const Pattern& p, unsigned s, int lane) {
+    uint32_t start = uint32_t(s) * p.q(), end = std::min<uint32_t>(start + p.q(), p.length);
+    unsigned loudest = 0;
+    for (size_t n = 0; n < p.events.size() && p.events[n].tick < end; ++n) {
+        const auto& e = p.events[n];
+        if (lane >= 0 && e.key != lane) continue;
+        // ended before this step: a note from an earlier step ends at its stored length; one starting here keeps half a step of light
+        if (e.tick + (e.tick < start ? e.length : std::max<uint32_t>(e.length, p.q() / 2)) <= start) continue;
+        loudest = std::max<unsigned>(loudest, e.flags & step_accent ? 127u : e.velocity);
+    }
+    return loudest;
+}
+
 // Takes `lane`'s notes out of step `s`; false when it held none.
 inline bool clear_lane(Pattern& p, unsigned s, int lane) {
     uint32_t start = uint32_t(s) * p.q(), end = std::min<uint32_t>(start + p.q(), p.length);
