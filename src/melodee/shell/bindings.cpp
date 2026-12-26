@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/bindings.h"
+#include "melodee/plugin/plugin_pages.h"
 #include "melodee/shell/stems.h"
 #include "melodee/shell/workflow.h"
 #include "melodee/shell/screen_view.h"
@@ -1225,6 +1226,40 @@ PlayKnobs pad_play_knobs(const Project& project, const UiState& ui) {
                  Binding {Kind::PadPlayMode, 0, 0, 1, int(pad.play)}, Binding {Kind::PadReverse, 0, 0, 1, pad.reverse},
                  Binding {Kind::PadLoop, 1, 0, int(LoopWay::Quantum), int(pad.loop_way())},
                  pad.loop && (pad.quantum || pad.pong) ? Binding {} : Binding {Kind::PadLoopXfade, 0, 0, int(max_loop_xfade), pad.loop_xfade}};
+    return out;
+}
+
+PluginWindowKnobs plugin_window_knobs(const Project& project, const UiState& ui, const Pattern& pattern) {
+    PluginWindowKnobs out;
+    const auto& panel = ui.plugin_panel;
+    if (panel.screen || panel.screen_set.sets || panel.status != PluginStatus::Ready || panel.window_rows == 0) return out;
+    if (ui.settings.plugin_skins && panel.skin_page >= 0) return out;
+    const bool single_row_picture =
+        panel.picture == uint8_t(PagePicture::Envelope) ||
+        panel.picture == uint8_t(PagePicture::Filter) ||
+        panel.picture == uint8_t(PagePicture::Value) ||
+        panel.picture == uint8_t(PagePicture::Eq) ||
+        (panel.picture == uint8_t(PagePicture::Scope) && panel.measured);
+    if (single_row_picture) return out;
+    const auto main = page_bindings(project, ui, pattern, false);
+    bool has_plugin_param = false;
+    for (unsigned k = 0; k < 3; ++k) {
+        if (main[k].kind == Binding::Kind::PluginParam &&
+            plugin_binding_entry(main[k].id) == panel.entry &&
+            plugin_binding_shown(main[k].id) < plugin_screen_slot) {
+            has_plugin_param = true;
+            break;
+        }
+    }
+    if (!has_plugin_param) return out;
+    out.on = true;
+    const unsigned count = std::min<unsigned>(6u, unsigned(panel.window_rows) * 3u);
+    for (unsigned i = 0; i < count; ++i) {
+        if (panel.window[i].used) {
+            out.knobs[i] = {Binding::Kind::PluginParam, plugin_binding(panel.entry, panel.window_first + i),
+                            0, plugin_param_max, panel.window[i].value};
+        }
+    }
     return out;
 }
 
