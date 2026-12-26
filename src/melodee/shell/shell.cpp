@@ -983,6 +983,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
     }
     if (!down) {
         hit(pad, velocity, down);
+        audition_note(context_, 0, 0, velocity, false, pad); // the preview fades even when another job took the release
         // Whatever took the release (another page's pads, the Loop grid, the Name sheet), the pad lets go of
         // all it started: its notes, the step it held on Steps, the pattern it held under Seq.
         context_.release_pad(pad);
@@ -1214,6 +1215,11 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     out.note_picture = context_.note_picture;
     out.jams = context_.jam_view;           // jam capture: JAMS on Song
     out.pattern = context_.pattern();
+    // phantom_on: a phantom track is selected (Pad Bank + Shift + pad). Its pattern is drawn dimmed on the
+    // grid (roll_page.cpp, step_edit_page.cpp). This is independent of UiState::phantom_notes, which only
+    // toggles the edge dots for out-of-view notes (Shift + B1) -- the grid rendering stays either way.
+    out.phantom_on = ui_.phantom_track < track_count && project_->tracks[ui_.phantom_track].used();
+    if (out.phantom_on) out.phantom = patterns_->at[ui_.phantom_track][ui_.phantom_pattern % pattern_count]; // any pattern of that track
     for (unsigned t = 0; t < track_count; ++t)
         out.has_notes[t] = !patterns_->at[t][project_->tracks[t].pattern].empty();
     out.playing = host.playing();
@@ -1247,7 +1253,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         out.speaker_quieted = input_ && input_->speaker_quieted();
         out.usb_state = input_ ? uint8_t(input_->usb_state()) : 0;
     }
-    for (unsigned n = 0; n < 16; ++n) out.held_keys[n] = context_.pad_keys[n][0];
+    for (unsigned n = 0; n < 16; ++n) { out.held_keys[n] = context_.pad_keys[n][0]; out.pad_track[n] = context_.pad_track[n]; }
     out.project_path = context_.project_path; out.project_folder = context_.project_folder; out.dirty = context_.dirty;
     if (store_ && (ui_.page == PageId::Project || ui_.exit_open)) store_->view(out.projects);
     if (context_.plugins && ui_.page == PageId::Plugins) out.plugins = context_.plugins->view();

@@ -51,6 +51,10 @@ struct Snapshot {
     SaveFolders save_folders;       // SAVE AS: the folders on K3, while its sheet is open
     Project project;
     Pattern pattern;                         // the selected track's pattern playing
+    Pattern phantom;                         //: the phantom track's pattern (UiState::phantom_pattern), drawn as phantom notes
+    // phantom_on: a phantom track is selected; its pattern renders dimmed on the grid. Not gated by
+    // UiState::phantom_notes -- that toggle only hides the edge dots for out-of-view notes (Shift + B1).
+    bool phantom_on = false;                 // whether UiState::phantom_track named a used track
     std::array<bool, track_count> has_notes {}; // the playing pattern of each track holds notes
     bool playing = false;
     uint32_t position = 0;                   // where the selected track is in its pattern, ticks
@@ -131,6 +135,7 @@ struct Snapshot {
     std::string project_path, project_folder;
     bool dirty = false;
     std::array<int16_t, 16> held_keys {};         // Arp: the first key of each pad held
+    std::array<uint8_t, 16> pad_track {};         // the track each pad's held key went to (Context::pad_track)
     uint32_t now = 0;                        // ms, for transient highlights
     // The Looper (docs/LOOPER.md): each loop as the engine shows it, its waveform and its track's meter; the
     // engine on and its clock (ticks), for bar.beat.

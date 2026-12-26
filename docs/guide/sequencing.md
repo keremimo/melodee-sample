@@ -407,12 +407,38 @@ once:
 A move with the encoder is heard when the encoder stops. Pads and MIDI keys
 are heard as you play them, with the setting on or off.
 
+**Audition** (**SHIFT** + **B3** on Roll; on Step Edit, **SHIFT** + **B1**
+(**PADS**) cycles through **STEPS**, **WRITE** and **AUDITION** — dots under
+the label; STEPS wins while it is on. Kept in Settings so it survives a
+restart): a pad's or a MIDI key's press sounds a note that grows while held —
+from the playhead while playing, from the cursor or caret while stopped — and
+fades once let go. Nothing is written. Roll's **AUDITION** key agrees. During
+a **Seq Record** take, though, the pads and keys write as they play in live,
+and the key shows **WRITE** while the take runs.
+
+**Phantom notes**: another track's pattern, ghosted in its own colour on
+the grid, not editable. To set one up on Roll or Step Edit:
+
+- **SHIFT** + **PAD BANK** + a pad picks the phantom **track**. The header
+  shows **PH T**_n_**/P**_m_. Press the same pad again to turn phantom off.
+- **SHIFT** + **PAD BANK** + **B1** switches **B1** between **TRACK** and
+  **PATTERN**. In **PATTERN**, **SHIFT** + **PAD BANK** + a pad picks which
+  of that track's patterns is shown. The pattern already in view can't be
+  picked.
+- **SHIFT** + **B1** on Roll (without **PAD BANK**) turns phantom on or off.
+  Off clears the track and pattern. On shows the edge dots that mark notes
+  past the visible rows — the edited pattern's in grey, the phantom track's
+  in its own colour. The Menu's **PHANTOM ON/OFF** does the same.
+
 **Step Edit**
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the
 caret's bar: each step's notes stack by pitch and grow taller with velocity.
-Ratchet hits sit side by side. A step can show an accent dot, a tie arc, a
-slide sign, a lock square, a condition ring and the playhead tick. The caret's
+The five pitch rows centre on the notes in view — the bar's own and any
+preview notes sounding on the page (audition, phantom) — so a pad held pulls
+the view towards its pitch. Ratchet hits sit side by side. A step can show an
+accent dot, a tie arc, a slide sign, a lock square, a condition ring and the
+playhead tick. The caret's
 step is amber. The clip's bars are blocks at the foot. The panel below
 shows the pads held, or the step's notes and the next step. The header shows
 **STEP** and **BAR**.

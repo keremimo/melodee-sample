@@ -265,6 +265,14 @@ struct UiState {
     struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; } entry_note;
     uint16_t entry_held = 0;
     bool entry_wrote = false;
+    // Preview notes (Audition on, Shift + B3 on Roll, Shift + B1 PADS on Step Edit): a pad's or a MIDI key's press does not write
+    // but sounds an audition note that grows while held and fades once let go (shell/step_edit.cpp audition_note,
+    // audition_tick). One a key, kept while held and a while after; `released` is the press time while held (the
+    // stopped grow runs from it), the let-go time once released, ms. `track` and `pattern` are the one it grew
+    // against: another track's or pattern's is dropped, as written_note drops an entry_note's (shell/step_edit.h).
+    struct AuditionNote { uint32_t tick = 0, length = 0, released = 0; uint8_t key = 0, velocity = 0; int8_t pitch = 0; bool held = false;
+                          uint8_t track = 0, pattern = 0, pad = 0xff; }; // pad: the pad that pressed it (0xff: a MIDI key); a pad's let-go ends its own note, whatever key the bank in view now gives
+    std::array<AuditionNote, 16> audition {};
     bool trig_cards = false;                  // Steps and Roll: their lit key again turns the cards to the note's TRIG row (roadmap P1)
     bool fill = false;                        // Play held while playing: Fill (FILL trig conditions play)
     int8_t held_note = -1;                    // Roll: the pad held on the note in focus (its cards lock it, roadmap P1)
@@ -344,6 +352,9 @@ struct UiState {
     std::array<uint32_t, track_count> roll_span {};
     int32_t roll_at = -1;
     uint16_t roll_new = 0;
+    // Shift + B1 on Roll: the phantom notes' dots — notes past the rows, ghosts, the incoming
+    // MIDI notes shown while they sound — drawn or not.
+    bool phantom_notes = true;
     // Motion (shell/motion_cursor.h): the point under the encoder's cursor, by its lane (-1 none) and tick. In draw
     // mode (Shift + B3, shell/motion_points.h) the cursor is a place on the pattern, motion_tick, whatever the lane.
     int32_t motion_lane = -1, motion_tick = -1;
@@ -377,6 +388,12 @@ struct UiState {
     std::array<RollMark, roll_marks_max> roll_saved {};
     uint8_t roll_saved_marked = 0, roll_saved_track = 0;
     uint16_t roll_saved_pattern = 0;
+    // Phantom notes: any track's any pattern, drawn as phantom notes in Roll and Step Edit
+    // (Shift + Pad Bank + pad n picks the track, B1 PATTERN then a pad picks the pattern; again on the same track: off).
+    // 0xff: none.
+    uint8_t phantom_track = 0xff;
+    uint8_t phantom_pattern = 0;   // the pattern of phantom_track shown
+    bool phantom_patterns = false; // B1 while Shift + Pad Bank: pick TRACKs or the phantom PATTERN
     // Loop tapped on Roll, Steps or Step Edit (shell/note_jobs.h): the track's pattern plays only these ticks while
     // the editor stays open on it.
     bool edit_loop = false;

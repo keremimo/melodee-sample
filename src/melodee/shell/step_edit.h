@@ -103,6 +103,17 @@ void entry_move(Context& c, int way);
 // its pads, into that step. Roll: at the cursor, as a pad. Nothing while Seq Record writes the take, or a sheet, a
 // question, Erase or a copy holds the pads.
 void midi_entry(Context& c, int key, int pitch, uint8_t velocity, bool down);
+// Audition on (Shift + B3 on Roll, Shift + B1 PADS on Step Edit): true while a pad or a MIDI key sounds an audition note instead of
+// writing (a Seq Record take still writes, as it plays in live).
+bool auditioning(const Context& c);
+// A pad's or a MIDI key's press as an audition note: it starts at the playhead while the song plays, else at the
+// cursor, and grows while held, in steps of Q; let go, it fades in a while. The cursor moves with a held audition's
+// end while stopped. `down` false lets the note go: a pad's own note (matched by `pad`, so a bank change while held
+// cannot strand it), a MIDI key's by its key and pitch.
+void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, unsigned pad = 0xff);
+// Each UI tick: the held audition notes grow with the time, the let-go ones fade out, the cursor follows a held
+// audition's end while stopped (shell/lights.cpp, beside seq_follow).
+void audition_tick(Context& c);
 // Roll's Shift + K1 NUDGE: the note in focus `offset` ticks off its nearest grid line of Q (bindings.h nudge_card()),
 // the cursor following it so it stays in focus.
 void set_event_nudge(Context& c, int offset);

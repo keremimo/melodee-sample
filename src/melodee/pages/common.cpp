@@ -1178,8 +1178,11 @@ void frame(ui::Paint& p, const Snapshot& s, const ui::SoftKeys& keys, const ui::
 
 void frame_keys(ui::Paint& p, const Snapshot& s, const ui::SoftKeys& keys) {
     if (s.ui.pad_bank && !track_overlay_shown(s.ui) && !stock_controls()) { // Pad Bank held: its keys over the page's (shell/pad_bank.h; the stock app: the page's)
-        ui::SoftKeys held {{"TRACKS", "MOVE", "COPY"}, -1, colour_of(s)};
-        held.glyphs[0] = ui::Icon::ArrowRight; // the mixer
+        // On Roll or Step Edit with Shift, B1 picks TRACK or PATTERN for the phantom notes.
+        bool phantom = s.ui.shift && (s.ui.page == PageId::Roll || s.ui.page == PageId::StepEdit);
+        const char* b1 = phantom ? (s.ui.phantom_patterns ? "PATTERN" : "TRACK") : "TRACKS";
+        ui::SoftKeys held {{b1, "MOVE", "COPY"}, -1, colour_of(s)};
+        if (!phantom) held.glyphs[0] = ui::Icon::ArrowRight; // the mixer
         held.glyphs[1] = ui::Icon::Swap; held.glyphs[2] = ui::Icon::Copy;
         ui::soft_keys(p, held);
     } else if (auto k = levels_keys(s.track()); levels_held_cards(s.project, s.ui) && k.key[0] != LevelsKey::None
