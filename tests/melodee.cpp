@@ -7614,6 +7614,65 @@ void stage() {
         CHECK(!plugin_card(ui.plugin_panel, b.id)); // a row's binding while its screen is in view: none
         ui.plugin_panel.screen = false;
         CHECK(!plugin_card(ui.plugin_panel, own[1].id) && plugin_card(ui.plugin_panel, b.id) == &ui.plugin_panel.params[0]);
+        // 6-knob visible window (PluginPanel::window[0..5]) for multi-knob controllers.
+        ui.plugin_panel.status = PluginStatus::Ready;
+        ui.plugin_panel.window_first = 3;
+        ui.plugin_panel.window_rows = 2;
+        for (unsigned i = 0; i < 6; ++i) {
+            ui.plugin_panel.window[i] = {};
+            ui.plugin_panel.window[i].used = (i != 5);
+            ui.plugin_panel.window[i].value = int16_t(100 + i * 50);
+        }
+        ui.plugin_panel.row = 1;
+        CHECK(plugin_card(ui.plugin_panel, plugin_binding(ui.plugin_panel.entry, 6)) == &ui.plugin_panel.window[3]);
+        CHECK(!plugin_card(ui.plugin_panel, plugin_binding(ui.plugin_panel.entry, 8))); // unused window slot
+        const auto win = plugin_window_knobs(*project, ui, pattern);
+        CHECK(win.on && win.knobs[0].bound() && plugin_binding_shown(win.knobs[0].id) == 3 && win.knobs[0].value == 100);
+        CHECK(win.knobs[3].bound() && plugin_binding_shown(win.knobs[3].id) == 6 && win.knobs[3].value == 250 && !win.knobs[5].bound());
+        ui.plugin_panel.screen = true;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.screen = false;
+        ui.plugin_panel.screen_set.sets = 1;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+        ui.plugin_panel.screen_set.sets = 0;
+        ui.plugin_panel.window_rows = 0;
+        CHECK(!plugin_window_knobs(*project, ui, pattern).on);
+
+        // External knob feedback matches the fader rule: on-strip highlights K1-K3, off-strip returns -1 for header.
+        ui.plugin_panel.status = PluginStatus::Ready;
+        ui.plugin_panel.window_first = 0;
+        ui.plugin_panel.window_rows = 2;
+        ui.plugin_panel.row = 0;
+        for (unsigned i = 0; i < 6; ++i) {
+            ui.plugin_panel.window[i] = {};
+            ui.plugin_panel.window[i].used = true;
+            if (i < 3) ui.plugin_panel.params[i] = ui.plugin_panel.window[i];
+        }
+        ui.controller_knob = 1;
+        ui.controller_knob_at = 900;
+        ui.controller_knob_kind = uint16_t(Binding::Kind::PluginParam);
+        ui.controller_knob_id = plugin_binding(ui.plugin_panel.entry, 1);
+        CHECK(controller_knob_moved(ui, 1000) && controller_knob_card(*project, ui, pattern, 1000) == 1); // visible K2 -> card highlight
+        ui.controller_knob = 4;
+        ui.controller_knob_id = plugin_binding(ui.plugin_panel.entry, 4);
+        CHECK(controller_knob_moved(ui, 1000) && controller_knob_card(*project, ui, pattern, 1000) == -1); // off-strip K5 -> header overlay
+        CHECK(!controller_knob_moved(ui, 2500) && controller_knob_card(*project, ui, pattern, 2500) == -1); // expired after 1500 ms
+        // Clock wraparound preserves the 1500 ms interval.
+        ui.controller_knob_at = 0xfffffc00u;
+        CHECK(controller_knob_moved(ui, 0x00000100u));
+        CHECK(!controller_knob_moved(ui, 0x00000200u));
+        // Binding::Kind values > 255 do not truncate and collide with low kinds (e.g. KitStep 257 vs Param 1).
+        ui.controller_knob = 0;
+        ui.controller_knob_at = 900;
+        ui.controller_knob_kind = uint16_t(K::KitStep);
+        ui.controller_knob_id = 0;
+        CHECK(controller_knob_card(*project, ui, pattern, 1000) == -1);
+        ui.controller_knob_kind = uint16_t(K::PadFineStep);
+        CHECK(controller_knob_card(*project, ui, pattern, 1000) == -1);
+        ui.controller_knob = -1;
+        ui.controller_knob_at = 0;
+        ui.controller_knob_kind = 0;
+        ui.controller_knob_id = 0;
     }
     ui.plugin_panel = {};
 

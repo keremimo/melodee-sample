@@ -204,6 +204,7 @@ std::array<ui::KnobCard, 3> cards_of(const Snapshot& s) {
     if (s.ui.page == PageId::FaderPage)
         if (auto job = fader_job(s.project, s.ui); job.source == FaderJob::Source::Target) followed = job.binding;
     int moved = fader_card(s); // the fader just moved this card's value: it says so, not a card of the fader's own
+    int ext_moved = controller_knob_card(s); // an external controller moved this visible K1-K3 card
     for (unsigned n = 0; n < 3; ++n) {
         const auto& b = bindings[n];
         auto& c = cards[n];
@@ -231,7 +232,9 @@ std::array<ui::KnobCard, 3> cards_of(const Snapshot& s) {
         c.fill = b.fraction();
         c.frozen = print_covers(s.freeze, freeze_scope(s.project, s.ui, b)); // freeze plan F2c
         const auto& pot = s.ui.pots[n];
-        if (pot.position >= 0 && !pot.engaged && pot.bound == b.key(s.ui.track)) {
+        if (int(n) == ext_moved) {
+            c.state = ui::KnobCard::State::Turning;
+        } else if (pot.position >= 0 && !pot.engaged && pot.bound == b.key(s.ui.track)) {
             c.state = ui::KnobCard::State::Pickup;
             c.pot = pot.position / 127.0f;
         } else if (s.ui.turning == int(n) && s.now - s.ui.turned_at < 1500) {
@@ -258,6 +261,14 @@ bool fader_moved(const Snapshot& s) {
 int fader_card(const Snapshot& s) {
     if (!fader_moved(s) || s.ui.shift) return -1; // Shift shows the cards' second jobs: the header says it
     return fader_twin(fader_job(s.project, s.ui), page_bindings(s.project, s.ui, s.pattern));
+}
+
+bool controller_knob_moved(const Snapshot& s) {
+    return controller_knob_moved(s.ui, s.now);
+}
+
+int controller_knob_card(const Snapshot& s) {
+    return controller_knob_card(s.project, s.ui, s.pattern, s.now);
 }
 
 // A card's label, value and unit for a Binding (the knob strip, the fader's card).
@@ -1005,7 +1016,8 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
     }
     case Kind::PluginParam: { // as the shell last read it from the plug-in (plugin/plugin_panel.h)
         const unsigned k = plugin_binding_k(b.id), shown = plugin_binding_shown(b.id);
-        const auto& card = s.ui.plugin_panel.params[k];
+        const auto* found = plugin_card(s.ui.plugin_panel, b.id);
+        const auto& card = found ? *found : s.ui.plugin_panel.params[k];
         // Its name as the plug-in gives it (capitals, else mixed case, else over two lines: ui/knobs.cpp); its number
         // where it has none.
         auto name = juce::String::fromUTF8(card.name).trim();
