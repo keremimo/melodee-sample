@@ -142,7 +142,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         uint32_t end = sh.tick + sh.length, len = pattern.length ? pattern.length : 1;
         auto overlaps = [&](uint32_t t0, uint32_t t1) { return t1 > t0 && t0 < page_to && t1 > page_from; };
         bool on = audition_loop && end > len ? overlaps(sh.tick, len) || overlaps(0u, end - len)
-                                              : overlaps(sh.tick, std::min(end, len));
+                                              : overlaps(sh.tick, end);
         if (on) { span(int(sh.key) + sh.pitch); if (sh.held) pull(int(sh.key) + sh.pitch); } // held: it pulls the rows
     }
     if (s.phantom_on) // the phantom pattern's notes on this page, bounded by the shorter of the two patterns' ends
@@ -262,7 +262,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         if (audition_loop && end > len) { // past the end it moves back to the beginning
             draw_seg(sh.tick, len);
             draw_seg(0, end - len);
-        } else draw_seg(sh.tick, std::min<uint32_t>(end, len));
+        } else draw_seg(sh.tick, end);
     }
     // The +▸ mark at the right edge: the pattern can grow past its last step (amber: the caret is there).
     if (spare_mark(s.project, s.ui, pattern)) {
@@ -453,7 +453,7 @@ void draw(Paint& p, const Snapshot& s) {
     h.left.push_back(edit_pattern_chip(s));
     if (s.ui.phantom_track < track_count) h.left.push_back(pill("PH T" + juce::String(s.ui.phantom_track + 1) + "/P" + juce::String(s.ui.phantom_pattern + 1))); // phantom notes of that track and pattern
     h.left.push_back(chip(where, colour::amber));
-    if (!s.ui.phantom_notes) h.left.push_back(pill("NO PHANTOM", colour::dim)); // the switch is Shift + B1 on Roll
+    if (!s.ui.phantom_notes) h.left.push_back(pill(s.phantom_on ? "DOTS OFF" : "NO PHANTOM", colour::dim)); // Roll's Shift + B1: the edge dots off, not the grid
     if (s.ui.phantom_notes && s.ui.phantom_track >= track_count && !stock_controls()) // phantom on, no track yet: how to pick one (not under the stock profile)
         h.left.push_back(pill(s.ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
     if (set == cards_euclid && lane >= 0) // the EUCLID row: the lane's rhythm, E(hits, steps)

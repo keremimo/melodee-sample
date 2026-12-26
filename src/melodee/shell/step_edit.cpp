@@ -454,14 +454,14 @@ void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, 
     // Stopped: allow spare-step positions (the caret may be past the pattern's end); playing: clamp to the pattern.
     if (c.host.playing()) start = std::min(start, p.length ? p.length - 1 : 0);
     else start = std::min(start, uint32_t(spare_end(c.project, p, c.track().pattern)) * q);
-    if (at < 0) { // a free slot: one gone, else the oldest let go (a held one only when all sixteen are held)
+    if (at < 0) { // a free slot: one gone, else the oldest let go; all sixteen held: drop the new preview
         at = -1;
         for (unsigned n = 0; n < ui.audition.size(); ++n)
             if (!ui.audition[n].length) { at = int(n); break; }
         if (at < 0)
             for (unsigned n = 0; n < ui.audition.size(); ++n)
                 if (!ui.audition[n].held && (at < 0 || ui.audition[n].released < ui.audition[size_t(at)].released)) at = int(n);
-        if (at < 0) at = 0;
+        if (at < 0) return;
     }
     auto& s = ui.audition[size_t(at)];
     s = UiState::AuditionNote {};

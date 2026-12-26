@@ -123,7 +123,7 @@ void run(Context& c, MenuJob job) {
     case J::PhantomToggle: // as Shift + B1 on Roll; off also clears the phantom track and pattern
         c.ui.phantom_notes = !c.ui.phantom_notes;
         if (c.ui.phantom_notes)
-            c.notice(ui::Icon::Check, c.ui.phantom_track < track_count ? "Phantom on" : "Phantom on: S+Bank+pad");
+            c.notice(ui::Icon::Check, c.ui.phantom_track < track_count || stock_controls() ? "Phantom on" : "Phantom on: S+Bank+pad");
         else {
             c.ui.phantom_track = 0xff;
             c.ui.phantom_pattern = 0;

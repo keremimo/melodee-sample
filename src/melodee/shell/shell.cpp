@@ -983,6 +983,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
     }
     if (!down) {
         hit(pad, velocity, down);
+        audition_note(context_, 0, 0, velocity, false, pad); // the preview fades even when another job took the release
         // Whatever took the release (another page's pads, the Loop grid, the Name sheet), the pad lets go of
         // all it started: its notes, the step it held on Steps, the pattern it held under Seq.
         context_.release_pad(pad);

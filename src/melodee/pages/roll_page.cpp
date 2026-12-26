@@ -118,7 +118,7 @@ void draw(Paint& p, const Snapshot& s) {
             }
         } else h.left.push_back(pill("BAR " + juce::String(cursor * q / bar + 1) + " / " + juce::String((pattern.length + bar - 1) / bar)));
     }
-    if (ui.shift && !ui.phantom_notes) h.left.push_back(pill("NO PHANTOM", colour::dim)); // Shift + B1: the phantom notes' dots off
+    if (ui.shift && !ui.phantom_notes) h.left.push_back(pill(s.phantom_on ? "DOTS OFF" : "NO PHANTOM", colour::dim)); // Shift + B1: the edge dots off, not the grid
     if (ui.phantom_notes && ui.phantom_track >= track_count && !stock_controls()) // phantom on, no track yet: how to pick one (not under the stock profile: its Pad Bank sets a bank)
         h.left.push_back(pill(ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
     h.right.push_back(tag_of(s, ui.track));
@@ -428,7 +428,7 @@ void soft(Context& c, int key) {
     }
     if (c.ui.shift && key == 0) { // Shift + B1: the phantom notes on/off (Shift + Pad Bank + pad picks the track and pattern)
         c.ui.phantom_notes = !c.ui.phantom_notes;
-        if (c.ui.phantom_notes) c.notice(ui::Icon::Check, c.ui.phantom_track < track_count ? "Phantom on" : "Phantom on: S+Bank+pad");
+        if (c.ui.phantom_notes) c.notice(ui::Icon::Check, c.ui.phantom_track < track_count || stock_controls() ? "Phantom on" : "Phantom on: S+Bank+pad");
         else {
             c.ui.phantom_track = 0xff;
             c.ui.phantom_pattern = 0;
