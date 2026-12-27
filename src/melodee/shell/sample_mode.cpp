@@ -352,10 +352,12 @@ void Context::toggle_zone_play(unsigned zone, unsigned slot, bool file_shot) {
     edit.track = ui.track; edit.pad = int16_t(kit);
     edit.pad_before = pad_state(t, kit);
     if (!set_trim_play(t.zone_trims, kit, zone, slot, sent)) { notice(ui::Icon::Keyboard, "Zone flips full"); return; }
-    if (t.pads[kit].play_force >= 0) t.pads[kit].play_force = -1; // the flip, not the override, is heard
+    const bool lifted = t.pads[kit].play_force >= 0;
+    if (lifted) t.pads[kit].play_force = -1; // the flip, not the override, is heard
     edit.pad_after = pad_state(t, kit);
     const bool gated = sent >= 0 ? sent > 0 : !file_shot;
     edit.what = gated ? "Zone Note On" : "Zone One shot";
+    if (lifted) send_pad(ui.track, t.last_pad); // else the engine keeps the override and swallows the flip
     send(zone_play_command(ui.track, kit, zone, slot, sent));
     dirty = true;
     edits.push(std::move(edit));
