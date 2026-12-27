@@ -2398,7 +2398,10 @@ void Context::send_trims(unsigned t, unsigned kit) {
     clear.position = UINT32_MAX;
     send(clear);
     for (const auto& z : project.tracks[t].zone_trims)
-        if (z.used() && z.pad == kit) send(zone_trim_command(t, z));
+        if (z.used() && z.pad == kit) {
+            send(zone_trim_command(t, z));
+            if (z.play >= 0) send(zone_play_command(t, z.pad, z.zone, z.slot, z.play));
+        }
 }
 
 void Context::delete_pad(unsigned kit) {
@@ -2636,14 +2639,15 @@ void Context::set_length(uint32_t ticks) {
     sync_pattern(ui.track, track().pattern);
 }
 
-// K1 turned below 1 bar: an empty pattern with no notes on another track in its sequence is Free again, a bar long
-// until a take sets its length (shell/free_length.h).
+// K1 turned below 1 bar: an empty pattern is Free again, a bar long until a take sets its length. Picked by hand, it
+// grows beside the other tracks' notes too (Pattern::free_alone, issue 204; shell/free_length.h).
 void Context::set_free() {
     auto& p = pattern();
     unsigned bar = std::max(project.bar_ticks(track().pattern), 1u);
-    if (!free_offered(p, column_fit(project, patterns, ui.track).length)) return;
-    if (p.free && p.length == bar) return;
+    if (!free_offered(p)) return;
+    if (p.free && p.free_alone && p.length == bar) return;
     p.free = true;
+    p.free_alone = true;
     p.length = bar;
     p.fit_lanes();
     sync_pattern(ui.track, track().pattern);

@@ -34,13 +34,16 @@ inline void set_pad_state(Track& t, unsigned pad, const PadState& s) {
     t.pads[pad % sampler_pads] = s.sound;
     t.pad_fx.at[pad % sampler_pads] = s.chain;
     clear_trims(t.zone_trims, pad % sampler_pads);
-    for (const auto& z : s.trims) set_trim(t.zone_trims, pad % sampler_pads, z.zone, z.slot, z.tune, z.level);
+    for (const auto& z : s.trims) {
+        set_trim(t.zone_trims, pad % sampler_pads, z.zone, z.slot, z.tune, z.level);
+        if (z.play >= 0) set_trim_play(t.zone_trims, pad % sampler_pads, z.zone, z.slot, z.play); // undo keeps a flip
+    }
 }
 inline bool same_trims(const PadState& a, const PadState& b) {
     if (a.trims.size() != b.trims.size()) return false;
     for (const auto& z : a.trims) {
         bool found = false;
-        for (const auto& o : b.trims) if (o.zone == z.zone && o.slot == z.slot && o.tune == z.tune && o.level == z.level) { found = true; break; }
+        for (const auto& o : b.trims) if (o.zone == z.zone && o.slot == z.slot && o.tune == z.tune && o.level == z.level && o.play == z.play) { found = true; break; }
         if (!found) return false;
     }
     return true;

@@ -280,7 +280,10 @@ public:
     void toggle_reverse();    // Shift + Loop: the last pad's reverse (on Chop, the slice in hand's)
     // Sample Mode jobs on the last pad hit (parity phase 4, shell/sample_mode.cpp).
     void toggle_loop();       // Loop
-    void toggle_note_on();    // Shift + Chop: Note On (Gate) or One shot
+    void toggle_note_on();    // Shift + Chop: Note On (Gate) or One shot; on a keygroup the whole keygroup round its three play modes, or its zone in hand on ZONES (issue 162)
+    void toggle_keygroup_play(); // Shift + Chop on a keygroup: Per sample, Note On, One shot, round again
+    void toggle_zone_play(unsigned zone, unsigned slot, bool file_shot); // Shift + Chop on a keygroup's zone in hand: just that zone Note On or One shot
+    bool zone_in_hand(unsigned& zone, unsigned& slot, bool& file_shot); // ZONES' zone in hand, its sample slot and the file's one shot
     void toggle_loop_lock();  // Shift + B1 on Trim: the loop point back on the start, or free
     void tune_pad();          // Shift + B1 on Tune: the pad's Fine so the note a hit plays is in tune (shell/pad_tuner.h)
     void normalize();         // Shift + B2 on Trim: the region's loudest point to 0 dB, one undo

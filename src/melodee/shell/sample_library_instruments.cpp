@@ -334,6 +334,7 @@ bool SampleLibrary::begin_landing(InstrumentRead& from) {
             shape.low_key = z.low_key; shape.high_key = z.high_key; shape.low_velocity = z.low_velocity; shape.high_velocity = z.high_velocity;
             shape.root = z.root; shape.part = z.part;
             shape.flags = uint8_t((z.on_release ? ZoneShape::Release : 0) | (z.switch_key >= 0 ? ZoneShape::Switched : 0));
+            shape.one_shot = z.one_shot;
             shape.round = z.sequence_length > 1 ? uint8_t(std::min<uint32_t>(z.sequence, 255)) : 0;
             loaded.rounds = std::max(loaded.rounds, z.sequence_length > 1 ? std::min<unsigned>(z.sequence_length, 255) : 0u);
             loaded.shapes.push_back(shape);
