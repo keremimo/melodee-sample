@@ -185,6 +185,10 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
 
 void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
+    surface_locked(event, now);
+}
+
+void Shell::surface_locked(const SurfaceEvent& event, uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     last_input_ = now; // a hand on the controls: the background save waits (shell/autosave.h)
@@ -231,30 +235,23 @@ void Shell::surface(const SurfaceEvent& event, uint32_t now) {
         return;
     }
     if (input.kind == SurfaceInput::Kind::Button) {
-        bool& eaten = eaten_buttons[input.index];
+        const unsigned idx = input.index;
+        bool& eaten = eaten_buttons[idx];
         if (held_off && input.pressed) {
-            if (ui_.update.phase == uint8_t(UpdatePhase::Failed) && Button(input.index) == Button::TopLeft) {
+            if (ui_.update.phase == uint8_t(UpdatePhase::Failed) && Button(idx) == Button::TopLeft) {
                 ui_.update = {};
                 update_link.progress(UpdatePhase::None, UpdateError::None);
             }
             eaten = true;
             return;
         }
+        if (!input.pressed) hw_buttons_[idx] = false;
         if (eaten && !input.pressed) { eaten = false; return; }
         // A lesson: only the step's button, the one held with it and the encoder act (held, the MENU: the way out).
-        if (ui_.lesson && input.pressed && !lesson_takes_button(ui_, Button(input.index))) { eaten = true; return; }
-        const bool in_lesson = ui_.lesson && !ui_.menu;
-        auto& mark = usage_marks[input.index % usage_marks.size()]; // the usage log: did this press do anything?
-        if (input.pressed && context_.usage.on() && Button(input.index) != Button::Shift) {
-            if (!mark) mark = std::make_unique<UsageMark>();
-            usage_mark(*mark);
-        }
-        button(Button(input.index), input.pressed);
-        if (!input.pressed && mark && context_.usage.on()) {
-            if (!usage_changed(*mark) && input.index < surface_buttons.size()) context_.usage.nojob(now, surface_buttons[input.index].name, ui_.page);
-            mark.reset();
-        }
-        if (in_lesson && ui_.lesson) lesson_button(ui_, Button(input.index), input.pressed, now);
+        if (ui_.lesson && input.pressed && !lesson_takes_button(ui_, Button(idx))) { eaten = true; return; }
+        if (input.pressed) hw_buttons_[idx] = true;
+        if (ext_buttons_[idx]) return;
+        dispatch_button(Button(idx), input.pressed, now);
         return;
     }
     if (input.kind != SurfaceInput::Kind::Control) return;
@@ -306,6 +303,93 @@ void Shell::surface(const SurfaceEvent& event, uint32_t now) {
         wheel(input.delta);
         break;
     default: break;
+    }
+}
+
+void Shell::dispatch_button(Button b, bool pressed, uint32_t now) {
+    const unsigned idx = unsigned(b);
+    const bool in_lesson = ui_.lesson && !ui_.menu;
+    auto& mark = usage_marks[idx % usage_marks.size()]; // the usage log: did this press do anything?
+    if (pressed && context_.usage.on() && b != Button::Shift) {
+        if (!mark) mark = std::make_unique<UsageMark>();
+        usage_mark(*mark);
+    }
+    button(b, pressed);
+    if (!pressed && mark && context_.usage.on()) {
+        if (!usage_changed(*mark) && idx < surface_buttons.size()) context_.usage.nojob(now, surface_buttons[idx].name, ui_.page);
+        mark.reset();
+    }
+    if (in_lesson && ui_.lesson) lesson_button(ui_, b, pressed, now);
+}
+
+bool Shell::external_button(SurfaceButton b, bool pressed, uint32_t now_ms, bool cancel_only) {
+    std::lock_guard<std::mutex> guard(lock);
+    const unsigned idx = unsigned(b);
+    if (idx >= ext_buttons_.size()) return false;
+    const bool held_off = ui_.loading || ui_.update.phase != 0;
+    if (pressed) {
+        if (held_off) return false;
+        if (ui_.lesson && !lesson_takes_button(ui_, b)) return false;
+        if (ext_buttons_[idx]) return false;
+        ++context_.heavy_serial;
+        context_.now = now_ms;
+        last_input_ = now_ms;
+        ext_buttons_[idx] = true;
+        if (!hw_buttons_[idx]) dispatch_button(b, true, now_ms);
+        return true;
+    }
+    if (!ext_buttons_[idx]) return false;
+    ++context_.heavy_serial;
+    context_.now = now_ms;
+    last_input_ = now_ms;
+    ext_buttons_[idx] = false;
+    if (hw_buttons_[idx]) return true;
+    if (cancel_only) {
+        switch (b) {
+        case Button::WheelPush:
+            enc = {};
+            break;
+        case Button::Minus:
+            history_hold = {};
+            if (mixer_view.way < 0) mixer_view = {};
+            break;
+        case Button::Plus:
+            if (mixer_view.way > 0) mixer_view = {};
+            break;
+        case Button::PadBank:
+            ui_.pad_bank = false;
+            ui_.pad_bank_used = false;
+            break;
+        default:
+            let_go(context_, b);
+            break;
+        }
+        return true;
+    }
+    dispatch_button(b, false, now_ms);
+    return true;
+}
+
+void Shell::external_wheel(int delta, bool with_shift, uint32_t now_ms,
+                           const std::function<bool(const UiState&)>& allowed) {
+    if (delta == 0) return;
+    std::lock_guard<std::mutex> guard(lock);
+    if (allowed && !allowed(ui_)) return;
+    const unsigned shift_idx = unsigned(Button::Shift);
+    const bool press_shift = with_shift && !ui_.shift && !hw_buttons_[shift_idx] && !ext_buttons_[shift_idx];
+    if (press_shift) {
+        ext_buttons_[shift_idx] = true;
+        dispatch_button(Button::Shift, true, now_ms);
+        ui_.shift_used = true;
+    }
+    SurfaceEvent ev;
+    ev.input.kind = SurfaceInput::Kind::Control;
+    ev.input.index = uint8_t(SurfaceControl::Wheel);
+    ev.input.delta = delta;
+    surface_locked(ev, now_ms);
+    if (press_shift) {
+        ext_buttons_[shift_idx] = false;
+        if (!hw_buttons_[shift_idx]) dispatch_button(Button::Shift, false, now_ms);
     }
 }
 
