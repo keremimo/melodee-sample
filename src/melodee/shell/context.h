@@ -1324,6 +1324,10 @@ public:
     bool holds_notes(unsigned t) const { return midi_held[t % track_count].any() || (t % track_count == ui.track % track_count && held_pads()); }
     uint16_t fader_bent = 0; // tracks whose pitch bend the fader moved: shell/fader.cpp brings each back to the middle
     std::array<std::array<int32_t, 128>, track_count> midi_played {}; // what each of them plays
+    // The key and pitch midi_entry got at the press, kept per held key so the let-go finds its preview even
+    // when 16 Levels or the pad changed meanwhile (shell/midi_io.cpp).
+    std::array<std::array<int16_t, 128>, track_count> midi_entry_key {};
+    std::array<std::array<int8_t, 128>, track_count> midi_entry_pitch {};
     bool midi_every_key(const Track& tr) const;              // 16 Levels on a kit pad: the whole keyboard is that pad
     // An instrument loaded onto a pad: its envelope and velocity go onto the pad once read.
     struct LandingPad { uint8_t track = 0; uint8_t pad = 0; uint16_t slot = 0; };
@@ -1374,5 +1378,9 @@ private:
     void record_release(int key);
     std::array<std::bitset<128>, track_count> pressure_taken {}; // keys whose PRESSURE lane took a press above none
 };
+
+// The velocity play_pad sounds a synth's pad at: its 16 Levels' (a Chords pad's own unless on Drums pads), its Levels
+// layout's, else `velocity`.
+uint8_t pad_velocity(const Project& project, const Track& t, unsigned pad, uint8_t velocity);
 
 } // namespace melodee

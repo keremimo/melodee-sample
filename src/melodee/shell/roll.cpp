@@ -73,6 +73,13 @@ RollFit roll_fit(const Pattern& pattern, const UiState& ui, int lane) {
         if (row < 0) continue;
         fit.low = std::min(fit.low, row); fit.high = std::max(fit.high, row);
     }
+    for (const auto& sh : ui.audition) { // the previews too, so the played notes stay in view (another track's or pattern's is dropped each tick, audition_grow)
+        if (!sh.length || sh.track != ui.track) continue;
+        Event e {}; e.key = sh.key; e.pitch = sh.pitch;
+        int row = roll_row(e, lane);
+        if (row < 0) continue;
+        fit.low = std::min(fit.low, row); fit.high = std::max(fit.high, row);
+    }
     unsigned need = unsigned(fit.high - fit.low + 3); // a row spare above and below
     fit.rows = std::clamp(need, roll_rows, roll_rows_max);
     fit.all = need <= fit.rows;
@@ -132,6 +139,14 @@ int roll_focus(const Pattern& pattern, const UiState& ui, int lane) {
     return at;
 }
 
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no) {
+    if (ui.held_tick < 0 || ui.held_track != ui.track || ui.held_pattern != pattern_no) return -1;
+    for (size_t n = 0; n < p.events.size(); ++n)
+        if (int64_t(p.events[n].tick) == int64_t(ui.held_tick) && roll_row(p.events[n], lane) == int(ui.held_row)
+            && p.events[n].key == ui.held_key && p.events[n].pitch == ui.held_pitch && p.events[n].slice == ui.held_slice) return int(n);
+    return -1;
+}
+
 void roll_follow(const Pattern& pattern, UiState& ui, int lane) {
     int cursor = int(roll_cursor(pattern, ui)), first = int(roll_first(pattern, ui));
     const unsigned view = roll_view_steps(pattern, ui);
@@ -148,7 +163,7 @@ void roll_follow(const Pattern& pattern, UiState& ui, int lane) {
         if (key > top - 1) top = key + 1;              // a row above the cursor's key
         if (key < top - (rows - 2)) top = key + rows - 2; // and one below
     }
-    ui.roll_top = uint8_t(std::clamp(top, rows - 1, std::max(127, std::max(key, fit.high) + 1))); // a kit's keys run past 127
+    ui.roll_top = uint8_t(std::clamp(top, rows - 1, std::min(255, std::max(127, std::max(key, fit.high) + 1)))); // a kit's keys run past 127; 255 at most, the byte's top
 }
 
 void roll_select(const Pattern& pattern, UiState& ui, int lane) {
@@ -206,7 +221,7 @@ void roll_step(const Pattern& pattern, UiState& ui, int way, int lane, unsigned 
     roll_select(pattern, ui, lane);
 }
 
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane) {
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int key_limit) {
     uint32_t tick = roll_tick(pattern, ui, lane);
     roll_put_tick(pattern, ui, tick);
     int key = ui.roll_key, next = -1;
@@ -214,7 +229,7 @@ void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane) {
         if (way > 0 && k > key && (next < 0 || k < next)) next = k;
         if (way < 0 && k < key && (next < 0 || k > next)) next = k;
     });
-    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? 1 : -1), 0, 127));
+    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? 1 : -1), 0, key_limit));
     roll_follow(pattern, ui, lane);
     roll_select(pattern, ui, lane);
 }

@@ -68,6 +68,8 @@ void Context::midi_key(unsigned t, int k, int velocity, bool down) {
         if (note < 0) return; // a black key: not held, so its release does nothing
         midi_held[t].set(size_t(k));
         midi_played[t][size_t(k)] = note;
+        midi_entry_key[t][size_t(k)] = int16_t(levels >= 0 ? sampler_first_note + tr.levels_pad % sampler_pads : note);
+        midi_entry_pitch[t][size_t(k)] = int8_t(levels >= 0 ? std::clamp(levels_key_semitones(tr, k, instrument, root), -128, 127) : 0);
     } else if (midi_held[t].test(size_t(k))) {
         midi_held[t].reset(size_t(k));
     } else {
@@ -78,8 +80,7 @@ void Context::midi_key(unsigned t, int k, int velocity, bool down) {
     if (t == ui.track) { // as the pads: the arp, Seq Record, Capture's history; Step Edit and Roll write it
         if (down && played == k && tr.engine == EngineKind::Sampler) tr.last_pad = uint8_t((unsigned(k) - sampler_first_note) % sampler_pads);
         key(played, velocity, down);
-        if (levels >= 0) midi_entry(*this, int(sampler_first_note + tr.levels_pad % sampler_pads), levels_key_semitones(tr, k, instrument, root), uint8_t(velocity), down);
-        else midi_entry(*this, played, 0, uint8_t(velocity), down);
+        midi_entry(*this, midi_entry_key[t][size_t(k)], midi_entry_pitch[t][size_t(k)], uint8_t(velocity), down);
     } else { // a track on its own channel: played as the selected one is, and Seq Record takes it too (every track at once)
         const uint8_t selected = ui.track;
         ui.track = uint8_t(t);

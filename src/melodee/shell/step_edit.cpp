@@ -87,7 +87,7 @@ void seq_follow(Context& c) {
     int mark = int(mode == 2 ? at : at / page);
     if (mark == ui.follow_step) return;
     ui.follow_step = int16_t(mark);
-    if (ui.held_step >= 0 || ui.held_note >= 0 || ui.sheet_open) return; // in the middle of an edit: it stays
+    if (ui.held_step >= 0 || ui.held_note >= 0 || ui.entry_held != 0 || ui.sheet_open) return; // in the middle of an edit: it stays
     unsigned caret = cursor_step(pattern, ui), to = at;
     if (mode == 1 && roll) { // the playing bar in view, the cursor where it sat in the view
         unsigned first = roll_first(pattern, ui), view = roll_view_steps(pattern, ui), margin = roll_view_margin(view);
@@ -130,7 +130,7 @@ void nudge_event(Context& c, int ticks) {
     if (uint32_t(tick) == e.tick) return;
     pattern.events.erase(pattern.events.begin() + at);
     e.tick = uint32_t(tick);
-    pattern.add(e); // a note of the same key already there is replaced, as when recording onto it
+    pattern.add(e); // add() replaces a note of the same tick, key, pitch and slice
     c.sync_pattern(c.ui.track, c.track().pattern);
     follow(c, e.tick, e.key);
 }
@@ -245,17 +245,26 @@ void entry_write(Context& c, int key, const Level& level, uint8_t velocity) {
     auto& p = c.pattern();
     unsigned q = p.q(), caret = caret_of(p, ui);
     c.touch_scope(pattern_scope(c.project, ui), entry_gesture | caret);
-    if (caret >= p.steps() && !grow_to_step(c, caret)) return; // a spare step: the pattern grows to hold it, in this undo
+    const int8_t pitch = int8_t(std::clamp(level.semitones, -48, 48));
+    const uint8_t slice = 0;
+    if (caret >= p.steps()) { // a spare step: the pattern grows to hold it, in this undo, unless the clip is full
+        bool replaces = false; // add() replaces a note of the same tick, key, pitch and slice even when full
+        for (size_t n = p.lower(caret * q); n < p.events.size() && p.events[n].tick == caret * q; ++n)
+            if (p.events[n].key == uint8_t(key) && p.events[n].pitch == pitch && p.events[n].slice == slice) { replaces = true; break; }
+        if (!replaces && p.events.size() >= max_pattern_events) { c.notice(ui::Icon::Pattern, "Clip full"); return; }
+        if (!grow_to_step(c, caret)) return;
+    }
     Event e;
     e.tick = caret * q;
     e.key = uint8_t(key);
-    e.pitch = int8_t(std::clamp(level.semitones, -48, 48));
+    e.pitch = pitch;
+    e.slice = slice;
     if (level.cutoff >= 0) e.cutoff = uint8_t(std::min(level.cutoff, 100) + 1);
     e.velocity = ui.entry_velocity ? ui.entry_velocity : level.velocity ? uint8_t(level.velocity) : std::max<uint8_t>(velocity, 1);
     e.length = note_ticks(std::min<uint32_t>(uint32_t(ui.entry_length) * q, p.length));
     e.chance = ui.entry_chance;
-    p.add(e); // a note of the same key already there is replaced
-    ui.entry_note = {int32_t(e.tick), uint8_t(ui.track), uint8_t(c.track().pattern), e.key}; // the NOTE cards' now
+    if (!p.add(e)) { c.notice(ui::Icon::Pattern, "Clip full"); return; } // full, nothing to replace: the caret stays
+    ui.entry_note = {int32_t(e.tick), uint8_t(ui.track), uint8_t(c.track().pattern), e.key, e.pitch, e.slice}; // the NOTE cards' now
     c.sync_pattern(ui.track, c.track().pattern);
     ui.entry_wrote = true;
 }
@@ -323,6 +332,7 @@ void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
                 const int32_t held = c.pad_keys[pad % 16][0];
                 key = held & 0xff; pitch = int8_t(uint8_t(held >> 8));
             }
+            if (t.engine != EngineKind::Sampler) v = pad_velocity(c.project, t, pad, velocity);
             audition_note(c, key, pitch, v, true, pad);
         }
         return;
@@ -354,7 +364,6 @@ void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
 }
 
 namespace {
-constexpr uint32_t audition_fade_ms = 1500; // a let-go audition note's fade, ms
 
 // Where the song plays now, ticks; or, stopped, the time since `from` ms at the project's tempo.
 uint32_t now_ticks(Context& c, uint32_t from) {
@@ -372,16 +381,17 @@ bool audition_looping(Context& c) {
 }
 
 // A held note's length grown to now, in steps of Q. It only grows: a playhead wrap must not shorten it (the
-// elapsed ticks reset at the wrap, the accumulated length does not). Clamped to where it may reach: the
-// pattern's end while looping, else the spare steps' end (shell/spare_bar.h), so an audition past the pattern's
-// end carries the caret on into the spare page, scrolling the view.
+// elapsed ticks reset at the wrap, the accumulated length does not). Clamped to where it may reach: a pattern's
+// length while looping (a held preview grows across the boundary and wraps), else the spare steps' end
+// (shell/spare_bar.h), so an audition past the pattern's end carries the caret on into the spare page, scrolling
+// the view.
 uint32_t audition_grown(Context& c, const UiState::AuditionNote& s, const Pattern& p, uint32_t q, bool loop) {
     uint32_t pos = uint32_t(std::max(c.host.position_of(s.track), 0));
     // `pos` before the note's start: the playhead wrapped past the pattern's end, or the pattern grew shorter under the note
     uint32_t elapsed = c.host.playing() ? (pos >= s.tick ? pos - s.tick : (p.length > s.tick ? (p.length - s.tick) + pos : pos))
                                         : now_ticks(c, s.released);
     uint32_t len = std::max((elapsed + q - 1) / q * q, s.length);
-    if (loop) return std::clamp(std::max(len, q), q, std::max<uint32_t>(p.length > s.tick ? p.length - s.tick : q, q));
+    if (loop) return std::clamp(std::max(len, q), q, std::max<uint32_t>(p.length > s.tick ? p.length : q, q));
     uint32_t spare = uint32_t(spare_end(c.project, p, s.pattern)) * q;
     uint32_t room = spare > s.tick ? spare - s.tick : q;
     return std::clamp(std::max(len, q), q, std::max(room, q));
@@ -395,7 +405,7 @@ void audition_grow(Context& c) {
     auto& p = c.pattern();
     uint32_t q = p.q();
     bool held = false;
-    uint32_t end = 0;
+    uint32_t end = 0, wrapped = 0; // wrapped: each held end inside the pattern, for the looping caret below
     const bool loop = audition_looping(c);
     for (auto& s : ui.audition) {
         if (!s.length) continue;
@@ -407,13 +417,14 @@ void audition_grow(Context& c) {
         held = true;
         s.length = audition_grown(c, s, p, q, loop);
         end = std::max(end, s.tick + s.length);
+        if (loop && p.length) wrapped = std::max(wrapped, (s.tick + s.length) % p.length); // unwrapped ends of different loop passes are not comparable
     }
     // The view follows a held audition's end, so a note growing past the page's right edge scrolls the
     // bar on (while playing too, unless Settings > SEQ > Follow has the caret); past the last step the
     // caret lands on the spare (NEW BAR) page, so caret_to gets the end unclamped.
     if (held && (ui.page == PageId::Roll || ui.page == PageId::StepEdit) && !seq_following(c)) {
-        if (ui.page == PageId::Roll) roll_put_tick(p, ui, end);
-        else if (loop) caret_to(c, int(std::min<uint32_t>(end / q, p.steps() - 1))); // looping: wrap within the pattern
+        if (ui.page == PageId::Roll) roll_put_tick(p, ui, loop && p.length ? wrapped : end); // looping: the end wraps within the pattern
+        else if (loop) caret_to(c, int(p.steps() ? (wrapped / q) % p.steps() : 0)); // looping: wrap within the pattern
         else caret_to(c, int(std::min<uint32_t>(end / q, spare_end(c.project, p, c.track().pattern) - 1)));
     }
 }
@@ -438,9 +449,8 @@ void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, 
     }
     if (!down) {
         if (at >= 0 && ui.audition[size_t(at)].held) {
+            audition_grow(c); // the final growth and the caret's follow while still held, then the let-go
             auto& s = ui.audition[size_t(at)];
-            const auto& p = c.pattern();
-            s.length = audition_grown(c, s, p, p.q(), audition_looping(c)); // the final growth while still held, then the let-go
             s.held = false; s.released = c.now;
         }
         return;

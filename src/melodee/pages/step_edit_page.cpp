@@ -105,11 +105,11 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
     unsigned steps = pattern.steps(), first = caret / bar_steps * bar_steps;
     int lane = steps_lane(s.track());
     bool lane_only = s.ui.step_pads() && lane >= 0; // STEPS on a kit: the lane's notes, the others quiet
-    // Pitch as rows of the project's scale, step_rows of them centred on the notes in view: every note rendered
-    // on the page (starting on one of its steps) and the preview notes sounding on it (audition, the phantom
-    // pattern's). The note in hand - a held audition note or a held pad's key on this track, sounded and,
-    // writing, written - stays inside the rows: the window shifts the least that does, the notes far from it
-    // clamping to an edge row.
+    // Pitch as rows of the project's scale, step_rows of them centred on the notes in view: every note starting
+    // on one of the page's steps (also the ones past the per-step draw cap, so the window does not jump when a
+    // step fills up) and the preview notes sounding on it (audition, the phantom pattern's). The note in hand -
+    // a held audition note or a held pad's key on this track, sounded and, writing, written - stays inside the
+    // rows: the window shifts the least that does, the notes far from it clamping to an edge row.
     std::array<uint8_t, 12> degrees {};
     unsigned count = std::max(1u, scale_degrees(s.project.scale, degrees));
     auto row_key = [&](int index) {
@@ -126,8 +126,8 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
     // Looping (playing, or Loop on the bars in view): an audition note past the pattern's end wraps to its beginning.
     const bool audition_loop = s.playing || (s.ui.edit_loop && s.ui.edit_loop_track == s.ui.track % track_count &&
                                              s.ui.edit_loop_pattern == s.track().pattern % pattern_count);
-    auto audition_fade = [&](const UiState::AuditionNote& sh) { // 1 while held, fading over 1.5 s once let go
-        return sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / 1500.0f);
+    auto audition_fade = [&](const UiState::AuditionNote& sh) { // 1 while held, fading over audition_fade_ms once let go
+        return sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / float(audition_fade_ms));
     };
     int lo = 1000, hi = -1, pull_lo = 1000, pull_hi = -1; // pull: the note in hand, kept inside the rows below
     auto span = [&](int key) { int at = index_of(key); lo = std::min(lo, at); hi = std::max(hi, at); };
@@ -256,7 +256,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
             if (est <= first || st >= first + bar_steps || t1 <= t0) return;
             unsigned k0 = st < first ? 0 : st - first;
             float gx = x_of(k0) + 1, gxe = x_of(std::min(est - first, unsigned(bar_steps)));
-            if (gxe > gx) p.fill(gx, cy - bh / 2, gxe - gx, bh, ink, 1); // the length bar
+            if (gxe > gx) p.ring(gx, cy - bh / 2, gxe - gx, bh, ink, 1.5f, 1.0f); // the length bar, outline only, as Roll's previews
             p.ring(gx, cy - bh / 2 - 1, colw - 2, bh + 2, ink, 1.5f, 1.0f); // its start
         };
         if (audition_loop && end > len) { // past the end it moves back to the beginning
@@ -453,7 +453,8 @@ void draw(Paint& p, const Snapshot& s) {
     h.left.push_back(edit_pattern_chip(s));
     if (s.ui.phantom_track < track_count) h.left.push_back(pill("PH T" + juce::String(s.ui.phantom_track + 1) + "/P" + juce::String(s.ui.phantom_pattern + 1))); // phantom notes of that track and pattern
     h.left.push_back(chip(where, colour::amber));
-    if (!s.ui.phantom_notes) h.left.push_back(pill(s.phantom_on ? "DOTS OFF" : "NO PHANTOM", colour::dim)); // Roll's Shift + B1: the edge dots off, not the grid
+    // No DOTS OFF / NO PHANTOM pill here: phantom_notes gates Roll's edge dots only (ui_state.h), so the
+    // pill would advertise a toggle that has no visible effect on this page.
     if (s.ui.phantom_notes && s.ui.phantom_track >= track_count && !stock_controls()) // phantom on, no track yet: how to pick one (not under the stock profile)
         h.left.push_back(pill(s.ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
     if (set == cards_euclid && lane >= 0) // the EUCLID row: the lane's rhythm, E(hits, steps)
@@ -674,7 +675,7 @@ void soft(Context& c, int key) {
     if (ui.shift) {
         ui.shift_used = true;
         if (key == 0) { // PADS: cycle the pads' behaviour - STEPS, WRITE, AUDITION (dots under the label)
-            const unsigned choice = ui.step_pads() ? 0 : (ui.settings.seq_audition ? 2 : 1);
+            const unsigned choice = ui.step_pads() ? 0 : (ui.settings.seq_audition ? 2 : 1); // the stored mode cycles, so a take cannot lock STEPS out (the label shows the effective state)
             const unsigned next = (choice + 1) % 3;
             ui.set_step_pads(next == 0);
             const bool audition = next == 2;

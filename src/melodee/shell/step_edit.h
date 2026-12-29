@@ -32,9 +32,13 @@ inline int selected_event(const Pattern& pattern, const UiState& ui) {
 inline int written_note(const Pattern& p, const UiState& ui, unsigned track, unsigned pattern) {
     const auto& w = ui.entry_note;
     if (w.tick < 0 || w.track != track || w.pattern != pattern) return -1;
+    int fallback = -1;
     for (size_t n = p.lower(uint32_t(w.tick)); n < p.events.size() && p.events[n].tick == uint32_t(w.tick); ++n)
-        if (p.events[n].key == w.key) return int(n);
-    return -1;
+        // the full identity (add() replaces by it): a same-key note of another pitch is not the written one
+        if (p.events[n].key == w.key && p.events[n].pitch == w.pitch && p.events[n].slice == w.slice) return int(n);
+        // the slice may have moved under the entry (a SOUND slice edit): key and pitch still name the note
+        else if (p.events[n].key == w.key && p.events[n].pitch == w.pitch && fallback < 0) fallback = int(n);
+    return fallback;
 }
 // The key a pad stands for on a track: a kit pad of the bank in view, or the
 // note a synth's pad plays; -1 for none. Inline: the pad lights
@@ -111,6 +115,8 @@ bool auditioning(const Context& c);
 // end while stopped. `down` false lets the note go: a pad's own note (matched by `pad`, so a bank change while held
 // cannot strand it), a MIDI key's by its key and pitch.
 void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, unsigned pad = 0xff);
+// A let-go audition note's fade, ms.
+constexpr uint32_t audition_fade_ms = 1500;
 // Each UI tick: the held audition notes grow with the time, the let-go ones fade out, the cursor follows a held
 // audition's end while stopped (shell/lights.cpp, beside seq_follow).
 void audition_tick(Context& c);

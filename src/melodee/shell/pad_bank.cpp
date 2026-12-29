@@ -154,11 +154,12 @@ bool track_pad(Context& c, unsigned pad) {
     // track, its current pattern by default (the track in view: its next pattern, the one shown being its own);
     // again on the same track: off. PATTERN (B1 again): a pad picks that track's pattern, any - the active track's
     // other patterns too.
-    if (ui.shift && ui.pad_bank && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) {
+    if (ui.shift && !ui.erase && ui.pad_bank && ui.copying != UiState::Copying::Tracks // Erase or a pending copy keeps the pads (the branches below)
+        && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) {
         ui.shift_used = true;
         if (ui.phantom_patterns) { // PATTERN: which pattern of the phantom track
             if (ui.phantom_track >= track_count) { c.notice(ui::Icon::Ban, "Track first"); return true; }
-            unsigned p = ui.pattern_bank * pattern_pads + std::min<unsigned>(pad, pattern_pads - 1); // within the bank in view
+            unsigned p = ui.pad_pattern(pad); // within the bank in view, with pad_pattern's guards like everywhere else
             if (ui.phantom_track == ui.track % track_count && p == c.track().pattern % pattern_count) {
                 c.notice(ui::Icon::Ban, "Already in view"); // this track's pattern is already in view
                 return true;
@@ -171,9 +172,9 @@ bool track_pad(Context& c, unsigned pad) {
         ui.phantom_track = uint8_t(pad);
         ui.phantom_pattern = uint8_t(pad == ui.track % track_count ? (c.track().pattern + 1) % pattern_count
                                                                     : c.project.tracks[pad].pattern % pattern_count);
-        // the pick said, and how the pattern changes: B1 with Shift + Bank switches the pads to picking it
-        c.notice(ui::Icon::Check, "T" + std::to_string(pad + 1) + " \xc2\xb7 P" + std::to_string(ui.phantom_pattern + 1)
-                                    + " \xc2\xb7 S+Bank+B1: pattern");
+        // the pick said; S+Bank+B1 switches the pads to picking its pattern (the Pattern icon marks that gesture)
+        c.notice(ui::Icon::Pattern, "T" + std::to_string(pad + 1) + " \xc2\xb7 P" + std::to_string(ui.phantom_pattern + 1)
+                                    + " \xc2\xb7 S+Bank+B1");
         return true;
     }
     if (ui.erase && ui.copying != UiState::Copying::Tracks) { // Erase + pad: that track cleared, once B3 says so

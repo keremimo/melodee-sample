@@ -6483,7 +6483,8 @@ void projects_and_polish() {
             roll.trig_cards = view == 1;
             roll.roll_marked = 0;
             if (view == 2) roll_remark(roll, notes.events), roll.roll_mark_track = 2, roll.roll_mark_pattern = 5;
-            roll.held_note = view == 3 ? 0 : -1;
+            roll.drop_held_note();
+            if (view == 3) roll.hold_note(0, notes.events[0], roll_row(notes.events[0], roll_lane(project.tracks[2])), roll.track, project.tracks[2].pattern);
             unsigned seen = 0;
             for (bool shift : {false, true})
                 for (const auto& b : page_bindings(project, roll, notes, shift)) {
@@ -8226,7 +8227,8 @@ void roll_marks_velocity_shift() {
     CHECK(binding_scope(project, ui, cards[1]).kind == UndoScope::Kind::Pattern);
     ui.roll_marking = true;                       // still marking: the note in focus alone
     CHECK(page_bindings(project, ui, p)[1].kind == Binding::Kind::EventVelocity);
-    ui.roll_marking = false; ui.held_note = 2;    // a pad held: its locks, not the marks
+    ui.roll_marking = false;                      // a pad held on the first note: its locks, not the marks
+    ui.hold_note(2, p.events[0], roll_row(p.events[0], roll_lane(project.tracks[0])), ui.track, project.tracks[0].pattern);
     CHECK(page_bindings(project, ui, p)[1].kind != Binding::Kind::MarksVelocity);
 }
 
@@ -12016,7 +12018,8 @@ void pattern_motion() {
         ui.held_step_button = true;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock);
         ui.held_step_button = false; ui.held_step = -1; ui.page = PageId::StepEdit;
-        ui.page = PageId::Roll; ui.roll_key = 60; ui.held_note = 4;
+        ui.page = PageId::Roll; ui.roll_key = 60; // a pad held on the step's note
+        ui.hold_note(4, q.events[0], roll_row(q.events[0], roll_lane(project->tracks[0])), ui.track, project->tracks[0].pattern);
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock && lock_place(*project, ui, q, tick, hold) && hold == 2 * sixteenth_ticks);
         // Erase + pot on a lock card: that lane's lock out; the step's note, the other lane's lock and the lane's
         // recorded moves stay, and the card shows the track's own value again.

@@ -61,9 +61,10 @@ juce::String where(const Snapshot& s, uint32_t tick) {
     return juce::String(roll_position(tick, s.project.bar_ticks(s.track().pattern), s.project.beat_ticks(s.track().pattern), s.pattern.q()));
 }
 
-// Shift on Roll: PHANTOM (lit when on), ROLL, AUDITION (lit when on; the preview audition notes).
+// Shift on Roll: PHANTOM (lit when on), ROLL, AUDITION (lit when on; the preview audition notes). AUDITION reads WRITE
+// during a take.
 SoftKeys roll_shift_keys(const Snapshot& s, juce::Colour c) {
-    SoftKeys keys {{"PHANTOM", "ROLL", "AUDITION"}, 1, c, {KeyIcon::None, KeyIcon::None, KeyIcon::None}};
+    SoftKeys keys {{"PHANTOM", "ROLL", s.ui.recording ? "WRITE" : "AUDITION"}, 1, c, {KeyIcon::None, KeyIcon::None, KeyIcon::None}};
     keys.toggles = 1 | 4; keys.lit = uint8_t((s.ui.phantom_notes ? 1 : 0) | (s.ui.settings.seq_audition && !s.ui.recording ? 4 : 0)); // a take writes as it plays in live: Audition shows off while it runs
     return keys;
 }
@@ -72,6 +73,8 @@ void draw(Paint& p, const Snapshot& s) {
     const auto& pattern = s.pattern;
     UiState ui = s.ui;
     const auto& track = s.track();
+    for (auto& sh : ui.audition) // another pattern's audition notes, until audition_grow drops them: not in roll_fit's rows
+        if (sh.pattern != track.pattern) sh = {};
     const int lane = roll_lane(track); // 16 Levels on a kit: a row a pitch of its pad, as a synth's
     roll_follow(pattern, ui, lane); // the view onto the cursor, even when it came from another page
     auto c = colour_of(s);
@@ -105,7 +108,7 @@ void draw(Paint& p, const Snapshot& s) {
     else if (marked) holds(ui.roll_marking ? pill(juce::String(marked) + " SEL") : pill(juce::String(marked) + " SEL", c)); // grey while Shift still marks
     else if (ui.edit_loop && ui.edit_loop_track == ui.track) holds(pill("LOOP", c));                             // the bars in view play over and over
     if (!ui.recording) {
-        if (focused && ui.held_note >= 0) h.left.push_back(pill("LOCK", c)); // its pad held: the pots lock it (roadmap P1)
+        if (ui.held_note >= 0 && roll_held_event(pattern, ui, lane, uint8_t(track.pattern)) >= 0) h.left.push_back(pill("LOCK", c)); // its pad held: the pots lock it (roadmap P1)
         if (focused) { // where it sits: the place bar's; a slice hit's slice after its pad (issue 24)
             h.left.push_back(chip(Icon::Note, juce::String(lane >= 0 ? note_name(roll_row(*focused, lane) + named_by) : key_label(track, focused->key)) +
                                                   (focused->slice ? juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(int(focused->slice)) : juce::String()), c));
@@ -272,7 +275,7 @@ void draw(Paint& p, const Snapshot& s) {
     for (const auto& sh : s.ui.audition) { // the preview audition notes: growing while held, fading once let go
         if (!sh.length) continue;
         if (sh.track != ui.track || sh.pattern != track.pattern) continue; // another track's or pattern's: not on this grid
-        float fade = sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / 1500.0f);
+        float fade = sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / float(audition_fade_ms));
         if (fade <= 0.0f) continue;
         int lane_sh = roll_lane(track);
         if (lane_sh >= 0 && int(sh.key) != lane_sh) continue; // lane mode: only this lane's audition notes
@@ -352,7 +355,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         return;
     }
     c.play_pad(pad, velocity, down);
-    if (!down && c.ui.held_note == int(pad)) c.ui.held_note = -1; // its cards back from the locks
+    if (!down && c.ui.held_note == int(pad)) c.ui.drop_held_note(); // its cards back from the locks
     const auto& t = c.track();
     const int lane = roll_lane(t);
     if (auditioning(c) && t.used()) { // Audition on: the pad sounds an audition note, nothing is written (down or let go)
@@ -364,7 +367,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
             int key = pad_key(c.project, t, pad), pitch = 0;
             const int32_t held = c.pad_keys[pad % 16][0];
             if (held >= 0) { key = held & 0xff; pitch = int8_t(uint8_t(held >> 8)); }
-            audition_note(c, key, pitch, velocity, true, pad);
+            audition_note(c, key, pitch, pad_velocity(c.project, t, pad, velocity), true, pad);
         }
         return;
     }
@@ -389,7 +392,11 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
             }
         }
     }
-    if (roll_focus(c.pattern(), c.ui, lane) >= 0) c.ui.held_note = int8_t(pad); // held on its note: the pots lock it (roadmap P1)
+    int at = roll_focus(c.pattern(), c.ui, lane);
+    if (at >= 0) { // held on its note: the pots lock it (roadmap P1)
+        const auto& e = c.pattern().events[size_t(at)];
+        c.ui.hold_note(pad, e, roll_row(e, lane), c.ui.track, c.track().pattern);
+    }
 }
 
 void wheel(Context& c, int delta) {
@@ -450,7 +457,7 @@ void soft(Context& c, int key) {
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
     if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
-    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()));
+    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), roll_key_limit(c.track()));
 }
 } // namespace
 

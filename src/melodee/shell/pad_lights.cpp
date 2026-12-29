@@ -33,6 +33,7 @@
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_sounds.h"
 #include "melodee/shell/step_lane.h"
+#include "melodee/shell/note_copy.h" // step_has_notes: the copy-mode lights' onset test
 #include "melodee/model/slice_banks.h"
 #include "melodee/model/slice_hits.h"
 #include "melodee/shell/zoom_view.h"
@@ -837,7 +838,7 @@ Look step_copy_look(const PadScene& s, unsigned pad) {
     const auto& p = shown(s);
     unsigned step = unsigned(s.ui.steps_bar) * bar_steps + pad;
     if (step >= p.steps()) return {};
-    bool notes = step_velocity(p, step, steps_lane(selected(s))) > 0;
+    bool notes = step_has_notes(p, step, steps_lane(selected(s))); // onset-only, as the copy itself requires
     if (s.ui.copy_from < 0) return notes ? track(selected_index(s), dim) : Look {};
     if (s.ui.copy_from == int(step)) return white(full);
     return notes ? red(faint) : track(selected_index(s), faint);

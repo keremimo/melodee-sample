@@ -260,9 +260,9 @@ struct UiState {
     bool chain_building = false;
     int8_t sequence_held = -1;
     uint8_t entry_length = 1, entry_velocity = 0, entry_chance = 100;
-    // The note a step entry wrote last (track, pattern, tick, key): Step Edit's NOTE cards edit it until the caret is
-    // moved by hand (shell/step_edit.h written_note); tick -1 none.
-    struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; } entry_note;
+    // The note a step entry wrote last (track, pattern, tick, key, pitch, slice): Step Edit's NOTE cards edit it until
+    // the caret is moved by hand (shell/step_edit.h written_note); tick -1 none.
+    struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; int8_t pitch = 0; uint8_t slice = 0; } entry_note;
     uint16_t entry_held = 0;
     bool entry_wrote = false;
     // Preview notes (Audition on, Shift + B3 on Roll, Shift + B1 PADS on Step Edit): a pad's or a MIDI key's press does not write
@@ -276,6 +276,21 @@ struct UiState {
     bool trig_cards = false;                  // Steps and Roll: their lit key again turns the cards to the note's TRIG row (roadmap P1)
     bool fill = false;                        // Play held while playing: Fill (FILL trig conditions play)
     int8_t held_note = -1;                    // Roll: the pad held on the note in focus (its cards lock it, roadmap P1)
+    // Roll: the note the held pad wrote or focused, which the pots act on whatever the cursor does: its tick, row
+    // (roll_row's), key, pitch and slice (tick and row alone can collide), and its track and pattern (a selection
+    // change drops it). held_tick -1: none.
+    int32_t held_tick = -1;
+    int16_t held_row = -1;
+    uint8_t held_track = 0, held_pattern = 0;
+    uint8_t held_key = 0;
+    int8_t held_pitch = 0;
+    uint8_t held_slice = 0;
+    void hold_note(unsigned pad, const Event& e, int row, unsigned track_no, unsigned pattern_no) {
+        held_note = int8_t(pad); held_tick = int32_t(e.tick); held_row = int16_t(row);
+        held_key = e.key; held_pitch = e.pitch; held_slice = e.slice;
+        held_track = uint8_t(track_no); held_pattern = uint8_t(pattern_no);
+    }
+    void drop_held_note() { held_note = -1; held_tick = -1; held_row = -1; }
     bool euclid_cards = false;                // Steps on a kit, STEPS a third time: the EUCLID row of the last pad's lane (roadmap P1)
     uint8_t vary_amount = 30;                 // Steps' VARY sheet (Push): how far thinner, busier, humanised go, percent
     // The fader (shell/fader.cpp): where it sits (-1 until it moves)
@@ -352,8 +367,8 @@ struct UiState {
     std::array<uint32_t, track_count> roll_span {};
     int32_t roll_at = -1;
     uint16_t roll_new = 0;
-    // Shift + B1 on Roll: the phantom notes' dots — notes past the rows, ghosts, the incoming
-    // MIDI notes shown while they sound — drawn or not.
+    // Shift + B1 on Roll: Roll's edge dots — the notes past the rows and the incoming MIDI notes
+    // shown while they sound — drawn or not. The grid ghosts follow phantom_on (snapshot.h), not this.
     bool phantom_notes = true;
     // Motion (shell/motion_cursor.h): the point under the encoder's cursor, by its lane (-1 none) and tick. In draw
     // mode (Shift + B3, shell/motion_points.h) the cursor is a place on the pattern, motion_tick, whatever the lane.
