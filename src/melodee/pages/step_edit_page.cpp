@@ -206,7 +206,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 // The note's length in steps, as a small number above it when it holds more than its own step.
                 const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
                 if (len_steps > 1 && (row + 1 >= step_rows || !rows_used[size_t(row + 1)]))
-                    p.text(juce::String(len_steps), x + 1.5f, cy - bh / 2 - 11, colw - 3, 10,
+                    p.text(juce::String(len_steps), x + 1.5f, cy - bh / 2 - 11, colw - 3, 11,
                            plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
                 continue;
             }
@@ -217,7 +217,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
             }
             const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
             if (len_steps > 1 && (row + 1 >= step_rows || !rows_used[size_t(row + 1)]))
-                p.text(juce::String(len_steps), x + 1.5f, cy - 12, colw - 3, 10,
+                p.text(juce::String(len_steps), x + 1.5f, cy - 13, colw - 3, 11,
                        plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
         }
         if (step.empty()) continue;
