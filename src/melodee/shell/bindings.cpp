@@ -1659,4 +1659,3 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
 }
 
 } // namespace melodee
-

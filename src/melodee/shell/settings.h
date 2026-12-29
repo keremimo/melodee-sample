@@ -40,7 +40,7 @@ inline const char* takeover_name(Takeover t) {
 struct Settings {
     enum Row : uint8_t { Palette, PadResponse, PadPressure, PadLights, KnobTakeover, KnobFxTakeover, FaderTakeover, DoubleSeq, CaptureBars, CaptureQuantize,
                          Screen, PlaceBarRow, SampleRate,
-                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, StickGesture, KeyRepeat, HintBar, MetronomeSound, PadColours, Rows };
+                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, StickGesture, KeyRepeat, HintBar, MetronomeSound, PadColours, StepLengthBars, Rows };
     // FEATURES (shell/features.h; Settings' K1): Full shows every page, Basic the stock app's pages plus tracks,
     // plug-ins, the mixer and Song. Full unless the file says Basic: a first install, and a file without the row
     // (from before it, or never saved with a setting changed), start on Full (read()).
@@ -116,6 +116,8 @@ struct Settings {
     // Note preview (shell/note_preview.h): a note written or moved on Step Edit or Roll without a pad playing it is
     // heard once (a step set in STEPS, a held step's or the marked notes' pitch, a paste).
     bool note_preview = true;
+    // Step Edit: also draw each note's length as a translucent bar past its start block; the number stays either way.
+    bool step_length_bars = false;
     // Mute (issue 27): Audio, a muted track or kit pad is silent at once, as on the MPC; Notes, it starts no new notes
     // and what it plays rings on (a MIDI track's notes end on their own), as on Elektron machines.
     bool note_mutes = false;
@@ -269,7 +271,7 @@ struct Settings {
                                     "Recall trim end", "Take auto end", "Auto end after", "Silence below", "Screen mirror", "Resolution", "Frame rate",
                                     "Pad fade", "Tap Tempo light", "Repeat velocity", "Follow", "Font", "Rec quantize", "USB volume",
                                     "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art", "Launch", "Scenes", "Expansions", "USB host", "Out to", "Out level", "In gain", "Slice fade",
-                                    "Right stick", "Key repeat", "Hint bar", "Metronome", "Pad colours"};
+                                    "Right stick", "Key repeat", "Hint bar", "Metronome", "Pad colours", "Length bars"};
         return names[row % Rows];
     }
     std::string value_text(unsigned row) const {
@@ -314,6 +316,7 @@ struct Settings {
         case TapLight: return tap_light ? "On" : "Off";
         case Autosave: return autosave ? "On" : "Off";
         case NotePreview: return note_preview ? "On" : "Off";
+        case StepLengthBars: return step_length_bars ? "On" : "Off";
         case MuteKind: return note_mutes ? "Notes" : "Audio";
         case MuteQuantize: return mute_quantize ? "On" : "Off";
         case Launch: return launch_at_end ? "Clip end" : "Next bar";
@@ -380,6 +383,7 @@ struct Settings {
         case TapLight: tap_light = !tap_light; break;
         case Autosave: autosave = !autosave; break;
         case NotePreview: note_preview = !note_preview; break;
+        case StepLengthBars: step_length_bars = !step_length_bars; break;
         case MuteKind: note_mutes = !note_mutes; break;
         case MuteQuantize: mute_quantize = !mute_quantize; break;
         case Launch: launch_at_end = !launch_at_end; break;
@@ -480,6 +484,7 @@ struct Settings {
         case TapLight: return tap_light;
         case Autosave: return autosave;
         case NotePreview: return note_preview;
+        case StepLengthBars: return step_length_bars;
         case MuteKind: return note_mutes;
         case MuteQuantize: return mute_quantize;
         case Launch: return launch_at_end;
@@ -543,6 +548,7 @@ struct Settings {
         case TapLight: tap_light = n; break;
         case Autosave: autosave = n; break;
         case NotePreview: note_preview = n; break;
+        case StepLengthBars: step_length_bars = n; break;
         case MuteKind: note_mutes = n; break;
         case MuteQuantize: mute_quantize = n; break;
         case Launch: launch_at_end = n; break;
@@ -615,7 +621,7 @@ struct Settings {
             << "\nscreen=" << int(screen) << "\npalette=" << int(palette) << "\nfont=" << int(font) << "\nplace_bar=" << int(place_bottom) << "\ncount_in=" << int(count_in) << "\nrec_quantize=" << int(rec_quantize)
             << "\nzero_snap=" << int(zero_snap) << "\nslice_play=" << int(slice_play) << "\nslice_pattern=" << int(slice_pattern) << "\nchop_mode=" << int(chop_mode) << "\nchop_preview=" << int(chop_preview) << "\nstems_best=" << int(stems_best) << "\nstems_make=" << int(stems_make) << "\npreview=" << int(preview) << "\nproject_sort=" << int(project_sort) << "\npreview_level=" << int(preview_level) << "\nmain_volume=" << int(main_volume) << "\ndouble_copies=" << int(double_copies) << "\nclick=" << int(click) << "\nclick_level=" << int(click_level) << "\nclick_sound=" << int(click_sound)
             << "\ncapture_bars=" << int(capture_bars) << "\ncapture_quantize=" << int(capture_quantise)
-            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nlaunch_end=" << int(launch_at_end) << "\nsequences=" << int(sequences) << "\nstick_gesture=" << int(stick_gesture) << "\nkey_repeat=" << int(key_repeat) << "\nhint_bar=" << int(hint_bar) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
+            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nstep_length_bars=" << int(step_length_bars) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nlaunch_end=" << int(launch_at_end) << "\nsequences=" << int(sequences) << "\nstick_gesture=" << int(stick_gesture) << "\nkey_repeat=" << int(key_repeat) << "\nhint_bar=" << int(hint_bar) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
             << "\ninput_source=" << int(input.source) << "\nmonitor=" << int(input.monitor) << "\nmonitor_before_mic=" << int(input.before_mic) << "\nthreshold=" << int(input.threshold)
             << "\nrec_length=" << int(input.length) << "\nrec_fx=" << int(input.fx) << "\nrec_gain=" << int(input.gain)
             << "\nnote_sound=" << int(input.notes.sound) << "\nnote_poly=" << int(input.notes.poly) << "\nnote_bends=" << int(input.notes.bends)
@@ -679,6 +685,7 @@ struct Settings {
             else if (key == "repeat_pressure") repeat_pressure = value != 0;
             else if (key == "seq_follow") seq_follow = uint8_t(std::clamp(value, 0, 2));
             else if (key == "note_preview") note_preview = value != 0;
+            else if (key == "step_length_bars") step_length_bars = value != 0;
             else if (key == "note_mutes") note_mutes = value != 0;
             else if (key == "mute_quantize") { mute_quantize = value != 0; mute_row = true; }
             else if (key == "launch_end") launch_at_end = value != 0;

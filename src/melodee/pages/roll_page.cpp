@@ -472,4 +472,3 @@ void pitch(Context& c, int way) {
 const PageSpec roll_page {draw, pad, wheel, push, soft, pitch};
 
 } // namespace melodee
-

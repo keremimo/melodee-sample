@@ -820,7 +820,10 @@ hold to steer, Shift + Seq to zoom in**.
     the caret moves on; B2 REST moves it on without writing, B3 ERASE
     steps back and takes that step out. K1–K3 are what a pad writes: its
     length in steps, velocity (Played: as hit) and chance. A chord on a
-    step is one undo. Erase + pad asks, then erases that pad's events.
+    step is one undo. Erase + pad asks, then erases that pad's events. A note
+    longer than one step keeps its length number; Settings > SEQ > Length bars
+    (Off by default) also draws the translucent bar past its start block,
+    clipped at the page's edges.
   - **STEPS**: the pads are the sixteen steps of the caret's bar for one
     sound (header chip STEPS · the sound): on a kit or Drums track the last
     pad (Sample held + pad picks another), the lane's notes alone (Roll

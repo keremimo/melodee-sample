@@ -459,7 +459,8 @@ PLAY mode (step entry):
   note's start moves a step earlier. A pad whose note is already in the
   caret's step selects it instead of rewriting it.
 - A note holding more than one step shows its length as a small number above
-  it.
+  it. **Settings → SEQ → Length bars** (Off by default) also draws a
+  translucent bar past its start block; the number stays either way.
 - The foot labels each step bar.beat; the bar's start and each beat are
   vertical lines.
 - The caret walks past the clip's end into spare steps (outlined); a step
@@ -507,8 +508,9 @@ In both modes:
 - Otherwise **SHIFT** + **K1**–**K3** set the clip length in sixteenths
   (the **STEPS** card, up to 64), Q and time signature.
 - **−** / **+** change the octave (on a kit, the bank).
-- Encoder push, **SEQ** or **SHIFT** + **SEQ** go back to Scenes,
-  Clips, Roll or Motion, whichever was open last on the track.
+- Encoder push returns to the page Step Edit was opened from. **SEQ** or
+  **SHIFT** + **SEQ** return to Scenes, Clips, Roll or Motion, whichever was
+  open last on the track.
 
 ![SHIFT held on Step Edit](../images/screens/stepeditshift.png)
 

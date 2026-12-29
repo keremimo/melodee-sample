@@ -8,7 +8,8 @@
 //   one step, the note's start moves a step earlier. A pad whose note is already in the caret's step selects it
 //   instead of rewriting it (K1-K3 then edit it). K1-K3 are what a pad writes: its length in steps, velocity
 //   (Played: as hit), chance. A note holding more than its own step shows its length in steps as a small number
-//   above it; the bar's start and each beat are vertical lines, the foot labels bar.beat.
+//   above it and, with Settings > SEQ > Length bars on, as a translucent bar past its start block; the bar's
+//   start and each beat are vertical lines, the foot labels bar.beat.
 //   Erase + pad erases all of that pad's events once B3 says so.
 //  STEPS: the pads are the sixteen steps of the caret's bar, for one sound (a kit's or Drums track's last pad,
 //   Sample held + pad picks another; a synth's last note). Tap a step on or off; hold one and K1-K3 lock the
@@ -234,6 +235,35 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
             p.g.setColour(colour::sec); p.g.strokePath(arc, juce::PathStrokeType(1.3f));
         }
         if (step.flags & step_slide) icon(p, Icon::Slide, x + colw - 9, top + 2, 8, colour::sec, 1.6f); // a slide: its sign
+    }
+    if (s.ui.settings.step_length_bars) { // the optional translucent bars, after the columns so no background covers them
+        for (size_t n = 0; n < pattern.events.size() && pattern.events[n].tick < page_to; ++n) {
+            const auto& e = pattern.events[n];
+            const uint32_t q = pattern.q();
+            if (e.tick / q >= steps) continue; // retained past a shortened pattern: spare columns have no note
+            const uint32_t loop = std::max<uint32_t>(pattern.lane_length(e.key), 1);
+            const uint32_t raw_end = e.tick + std::max<uint32_t>(e.length, q / 2);
+            // the end, held to the note's lane; a note past its lane: one step
+            const uint32_t lane_end = e.tick < loop ? loop : e.tick + q;
+            const uint32_t end = std::min(raw_end, lane_end);
+            if (end <= page_from) continue; // entirely on an earlier page, or clipped before this one
+            bool other = lane_only && int(e.key) != lane;
+            int row = std::clamp(index_of(pitch_of(e)) - base, 0, step_rows - 1);
+            float rh = ch / step_rows, cy = top + ch - (row + 0.5f) * rh;
+            float bh = 4 + 6 * e.velocity / 127.0f;
+            unsigned est = (end + q - 1) / q;
+            bool began_here = e.tick >= page_from;
+            unsigned k0 = began_here ? e.tick / q - first : 0;
+            float x = x_of(k0), xe = x_of(std::min(est - first, unsigned(bar_steps)));
+            if (xe <= x) continue;
+            auto ink = (other ? colour::line : c).withAlpha(0.4f);
+            if (!began_here) { // from an earlier page: just this page's part, clipped at the left
+                p.fill(x + 1.5f, cy - bh / 2, xe - x - 3, bh, ink, 1);
+                continue;
+            }
+            float bx = x + colw - 1.5f;
+            if (xe > bx) p.fill(bx, cy - bh / 2, xe - bx, bh, ink, 1);
+        }
     }
     // The +▸ mark at the right edge: the pattern can grow past its last step (amber: the caret is there).
     if (spare_mark(s.project, s.ui, pattern)) {
@@ -684,4 +714,3 @@ void step_button(Context& c, unsigned step, uint8_t velocity, bool down) {
 bool step_held_wheel(Context& c, int delta) { return held_wheel(c, delta); }
 
 } // namespace melodee
-

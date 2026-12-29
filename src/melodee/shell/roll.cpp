@@ -530,4 +530,3 @@ std::string roll_position(uint32_t tick, unsigned bar_ticks, unsigned beat_ticks
 }
 
 } // namespace melodee
-

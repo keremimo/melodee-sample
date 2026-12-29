@@ -235,4 +235,3 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
 }
 
 } // namespace melodee
-

@@ -915,4 +915,3 @@ inline bool chop_fresh(const UiState& ui) { return ui.chop_mode == ChopMode::Man
 inline bool chop_armed(const UiState& ui) { return chop_fresh(ui) && !ui.chop_take_at; }
 
 } // namespace melodee
-

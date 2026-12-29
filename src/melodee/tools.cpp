@@ -3987,6 +3987,10 @@ const Preview previews[] {
          step_edit_kit(shell, s);
          s.ui.turning = 1; s.ui.turned_at = s.now;
      }},
+    {"stepeditlength", [](Shell& shell, Snapshot& s) { // Settings > SEQ > Length bars: the translucent bars, the number kept
+         step_edit_kit(shell, s);
+         s.ui.settings.step_length_bars = true;
+     }},
     {"stepeditgrow", [](Shell& shell, Snapshot& s) { // the caret on the last bar: + and an arrow at the right edge, it can grow
          step_edit_kit(shell, s);
          s.ui.step_cursor = 27;

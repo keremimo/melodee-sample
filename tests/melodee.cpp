@@ -2793,6 +2793,18 @@ void button_remap() {
         notes = {at(0, 60, step_mute)};
         CHECK(preview_chord(notes, out) == 0); // only muted: nothing
     }
+    // Settings > SEQ > Length bars: Off unless the file turns Step Edit's translucent bars on.
+    {
+        Settings on;
+        CHECK(!on.step_length_bars);
+        on.step(Settings::StepLengthBars, 1);
+        Settings back; back.read(on.text());
+        CHECK(back.step_length_bars);
+        Settings old; old.read("note_preview=0\n"); // a file from before the row: Off
+        CHECK(!old.step_length_bars);
+        on.reset_factory();
+        CHECK(!on.step_length_bars);
+    }
     // Tap Tempo held (shell/tap_hold.h): a turn of the encoder shows the Tempo page until it is let go; held alone,
     // the page opens to stay; held on the page, it closes.
     {
