@@ -350,7 +350,7 @@ void draw_sound_panel(Paint& p, const Snapshot& s, juce::Colour c, float px, flo
 // its label - STEPS (the pads the bar's steps), WRITE (notes written), AUDITION (sounded, nothing written); the
 // choice shown follows the booleans, so Roll's AUDITION key and this key agree.
 SoftKeys shift_keys(const Snapshot& s, juce::Colour c) {
-    const unsigned choice = s.ui.step_pads() ? 0 : (s.ui.settings.seq_audition && !s.ui.recording ? 2 : 1); // a take writes as it plays in live: AUDITION shows WRITE while it runs
+    const unsigned choice = s.ui.step_pads() ? 0 : (s.ui.audition_on && !s.ui.recording ? 2 : 1); // a take writes as it plays in live: AUDITION shows WRITE while it runs
     const char* names[] {"STEPS", "WRITE", "AUDITION"};
     SoftKeys keys {{names[choice], "TIE", "INSERT"}, -1, c};
     keys.dots[0] = 3; keys.dot_at[0] = uint8_t(choice);
@@ -451,11 +451,9 @@ void draw(Paint& p, const Snapshot& s) {
     }
     if (s.ui.held_step >= 0) where += juce::String::fromUTF8(set == cards_sound ? " \xc2\xb7 SOUND" : " \xc2\xb7 LOCK"); // held: the pots lock it (SOUND: set its sound)
     h.left.push_back(edit_pattern_chip(s));
-    if (s.ui.phantom_track < track_count) h.left.push_back(pill("PH T" + juce::String(s.ui.phantom_track + 1) + "/P" + juce::String(s.ui.phantom_pattern + 1))); // phantom notes of that track and pattern
+    if (s.phantom_on) h.left.push_back(pill("PH T" + juce::String(s.ui.phantom_track + 1) + "/P" + juce::String(s.ui.phantom_pattern + 1))); // phantom notes of that track and pattern
     h.left.push_back(chip(where, colour::amber));
-    // No DOTS OFF / NO PHANTOM pill here: phantom_notes gates Roll's edge dots only (ui_state.h), so the
-    // pill would advertise a toggle that has no visible effect on this page.
-    if (s.ui.phantom_notes && s.ui.phantom_track >= track_count && !stock_controls()) // phantom on, no track yet: how to pick one (not under the stock profile)
+    if (s.ui.phantom_notes && !s.phantom_on && !stock_controls()) // phantom on, no used track yet: how to pick one
         h.left.push_back(pill(s.ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
     if (set == cards_euclid && lane >= 0) // the EUCLID row: the lane's rhythm, E(hits, steps)
         if (const EuclidLane* e = euclid_of(pattern, unsigned(lane)))
@@ -675,14 +673,11 @@ void soft(Context& c, int key) {
     if (ui.shift) {
         ui.shift_used = true;
         if (key == 0) { // PADS: cycle the pads' behaviour - STEPS, WRITE, AUDITION (dots under the label)
-            const unsigned choice = ui.step_pads() ? 0 : (ui.settings.seq_audition ? 2 : 1); // the stored mode cycles, so a take cannot lock STEPS out (the label shows the effective state)
+            const unsigned choice = ui.step_pads() ? 0 : (ui.audition_on ? 2 : 1); // the stored mode cycles, so a take cannot lock STEPS out (the label shows the effective state)
             const unsigned next = (choice + 1) % 3;
             ui.set_step_pads(next == 0);
             const bool audition = next == 2;
-            if (bool(ui.settings.seq_audition) != audition) { // WRITE and STEPS keep audition off; AUDITION turns it on
-                ui.settings.seq_audition = uint8_t(audition);
-                if (c.store) c.store->save_settings(ui.settings.text());
-            }
+            ui.audition_on = audition; // WRITE and STEPS: off
             ui.held_step = -1;
             const char* names[] {"Steps on", "Writing notes", "Audition on"};
             c.notice(ui::Icon::Pads, names[next]);

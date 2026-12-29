@@ -152,7 +152,7 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
             add(J::RollTrig, ui.trig_cards ? "NOTE CARDS" : "TRIG CARDS", "ROLL, B2");
         if (ui.page == PageId::Roll || ui.page == PageId::StepEdit) // phantom notes: another track's pattern, ghosted
             add(J::PhantomToggle, ui.phantom_notes ? "PHANTOM OFF" : "PHANTOM ON",
-                ui.phantom_track < track_count ? "S+Pad Bank+pad: track" : stock_controls() ? "" : "S+Pad Bank+pad: pick track"); // the stock profile's Pad Bank sets a bank, not a phantom track
+                ui.phantom_notes && ui.phantom_track < track_count && project.tracks[ui.phantom_track].used() ? "S+Pad Bank+pad: track" : stock_controls() ? "" : "S+Pad Bank+pad: pick track"); // the stock profile's Pad Bank sets a bank, not a phantom track
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();

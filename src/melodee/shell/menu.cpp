@@ -19,6 +19,7 @@
 #include "melodee/shell/sample_mode.h"
 #include "melodee/shell/stage_map.h"
 #include "melodee/shell/track_copy.h"
+#include "melodee/shell/step_edit.h"
 
 namespace melodee {
 namespace {
@@ -120,16 +121,7 @@ void run(Context& c, MenuJob job) {
         levels_chords_on_now(c);
         if (levels_chords_on(c.track())) levels_key(c, 1);
         break;
-    case J::PhantomToggle: // as Shift + B1 on Roll; off also clears the phantom track and pattern
-        c.ui.phantom_notes = !c.ui.phantom_notes;
-        if (c.ui.phantom_notes)
-            c.notice(ui::Icon::Check, c.ui.phantom_track < track_count || stock_controls() ? "Phantom on" : "Phantom on: S+Bank+pad");
-        else {
-            c.ui.phantom_track = 0xff;
-            c.ui.phantom_pattern = 0;
-            c.notice(ui::Icon::Ban, "Phantom off");
-        }
-        break;
+    case J::PhantomToggle: phantom_toggle(c); break; // as Shift + B1 on Roll
     default: break;
     }
 }

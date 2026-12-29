@@ -122,9 +122,10 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     if (plugins) states = plugins->states(&late); // each plug-in's state as it is now, beside the project
     // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3)
     const std::string from = project_path.empty() ? audio_staging_from : project_path;
+    const SelectedState selected {ui.track, in_seq_mode(ui), ui.phantom_notes, ui.phantom_track, ui.phantom_pattern};
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
-    write_selected_track(bytes, ui.track, in_seq_mode(ui)); // issues 187, 201: it opens on this track and mode again
+    write_selected_state(bytes, selected); // issues 187, 201: its track, SEQ and Phantom
     uint32_t number = 0;
     if (app_profile().stock_projects) number = store->save(path, bytes, from);
     else { // issue 90: the file names the project's own copies of its samples (shell/project_samples.h), made first
@@ -146,7 +147,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
         give_back(project, left);
         name_copies(project, plan, true); // the open project plays on from the files it has
         write_jams(collected, jams);
-        write_selected_track(collected, ui.track, in_seq_mode(ui));
+        write_selected_state(collected, selected);
         number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
     }
     if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
@@ -577,7 +578,7 @@ void Context::open(PageId page) {
         // without a track says how to pick one (Shift + Pad Bank + pad, shell/pad_bank.cpp).
         if (page == PageId::Roll || page == PageId::StepEdit) {
             const bool au = auditioning(*this), ph = ui.phantom_notes;
-            if (ph && ui.phantom_track >= track_count && !stock_controls()) // the pick gesture names Pad Bank, which the stock profile uses for banks
+            if (ph && (ui.phantom_track >= track_count || !project.tracks[ui.phantom_track].used()) && !stock_controls()) // no used phantom track: the pick gesture names Pad Bank
                 notice(ui::Icon::Check, au ? "Audition \xc2\xb7 Phantom: S+Bank+pad" : "Phantom: S+Bank+pad");
             else if (ph)
                 notice(ui::Icon::Check, au ? "Audition \xc2\xb7 Phantom on" : "Phantom on");

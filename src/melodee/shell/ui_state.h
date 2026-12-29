@@ -265,6 +265,8 @@ struct UiState {
     struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; int8_t pitch = 0; uint8_t slice = 0; } entry_note;
     uint16_t entry_held = 0;
     bool entry_wrote = false;
+    // Audition on (not saved: off at start and on opening a project).
+    bool audition_on = false;
     // Preview notes (Audition on, Shift + B3 on Roll, Shift + B1 PADS on Step Edit): a pad's or a MIDI key's press does not write
     // but sounds an audition note that grows while held and fades once let go (shell/step_edit.cpp audition_note,
     // audition_tick). One a key, kept while held and a while after; `released` is the press time while held (the
@@ -367,9 +369,9 @@ struct UiState {
     std::array<uint32_t, track_count> roll_span {};
     int32_t roll_at = -1;
     uint16_t roll_new = 0;
-    // Shift + B1 on Roll: Roll's edge dots — the notes past the rows and the incoming MIDI notes
-    // shown while they sound — drawn or not. The grid ghosts follow phantom_on (snapshot.h), not this.
-    bool phantom_notes = true;
+    // Phantom is an independent per-project opt-in, Off in a fresh project. It gates the ghost grid and the
+    // ghosts' edge dots on Roll; the track/pattern below select what the ghosts show.
+    bool phantom_notes = false;
     // Motion (shell/motion_cursor.h): the point under the encoder's cursor, by its lane (-1 none) and tick. In draw
     // mode (Shift + B3, shell/motion_points.h) the cursor is a place on the pattern, motion_tick, whatever the lane.
     int32_t motion_lane = -1, motion_tick = -1;
@@ -403,9 +405,9 @@ struct UiState {
     std::array<RollMark, roll_marks_max> roll_saved {};
     uint8_t roll_saved_marked = 0, roll_saved_track = 0;
     uint16_t roll_saved_pattern = 0;
-    // Phantom notes: any track's any pattern, drawn as phantom notes in Roll and Step Edit
-    // (Shift + Pad Bank + pad n picks the track, B1 PATTERN then a pad picks the pattern; again on the same track: off).
-    // 0xff: none.
+    // Phantom notes: any track's any pattern, drawn as phantom notes in Roll and Step Edit when phantom_notes is on
+    // (Shift + Pad Bank + pad n picks the track and enables it, B1 PATTERN then a pad picks the pattern; again on the same track: off).
+    // 0xff: none. Saved with the project only as an explicitly chosen mode, not enabled merely by loading it.
     uint8_t phantom_track = 0xff;
     uint8_t phantom_pattern = 0;   // the pattern of phantom_track shown
     bool phantom_patterns = false; // B1 while Shift + Pad Bank: pick TRACKs or the phantom PATTERN

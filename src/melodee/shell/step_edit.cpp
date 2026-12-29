@@ -10,6 +10,7 @@
 #include "melodee/shell/step_sounds.h"
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/pattern_name.h"
+#include "melodee/shell/app_profile.h"
 #include <string>
 #include <algorithm>
 
@@ -317,24 +318,7 @@ void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
             audition_note(c, 0, 0, velocity, false, pad);
             return;
         }
-        const auto& t = c.track();
-        int key = pad_key(c.project, t, pad);
-        if (key >= 0 && t.used()) {
-            int pitch = 0;
-            uint8_t v = velocity;
-            if (t.engine == EngineKind::Sampler && t.levels) { // 16 Levels: the levels pad's key at this pad's pitch, as the write below keeps it
-                Level level = levels_of(c.project, t, pad);
-                if (level.none) return; // Zones: a pad past the instrument's last key
-                key = int(sampler_first_note + t.levels_pad % sampler_pads);
-                pitch = level.semitones;
-                if (level.velocity) v = uint8_t(level.velocity);
-            } else if (c.pad_keys[pad % 16][0] >= 0) { // the key play_pad sounded (a shift included), as the write below records; pad_note packs the semitones above the key
-                const int32_t held = c.pad_keys[pad % 16][0];
-                key = held & 0xff; pitch = int8_t(uint8_t(held >> 8));
-            }
-            if (t.engine != EngineKind::Sampler) v = pad_velocity(c.project, t, pad, velocity);
-            audition_note(c, key, pitch, v, true, pad);
-        }
+        if (c.track().used()) audition_pad(c, pad, velocity);
         return;
     }
     if (!down) {
@@ -420,9 +404,9 @@ void audition_grow(Context& c) {
         if (loop && p.length) wrapped = std::max(wrapped, (s.tick + s.length) % p.length); // unwrapped ends of different loop passes are not comparable
     }
     // The view follows a held audition's end, so a note growing past the page's right edge scrolls the
-    // bar on (while playing too, unless Settings > SEQ > Follow has the caret); past the last step the
-    // caret lands on the spare (NEW BAR) page, so caret_to gets the end unclamped.
-    if (held && (ui.page == PageId::Roll || ui.page == PageId::StepEdit) && !seq_following(c)) {
+    // bar on (while playing too, unless Settings > SEQ > Follow has the caret). Step Edit can carry the
+    // caret into spare steps; Roll's view here stays inside the pattern.
+    if (held && ui.entry_held == 0 && (ui.page == PageId::Roll || ui.page == PageId::StepEdit) && !seq_following(c)) { // an entry gesture owns the caret, not the preview
         if (ui.page == PageId::Roll) roll_put_tick(p, ui, loop && p.length ? wrapped : end); // looping: the end wraps within the pattern
         else if (loop) caret_to(c, int(p.steps() ? (wrapped / q) % p.steps() : 0)); // looping: wrap within the pattern
         else caret_to(c, int(std::min<uint32_t>(end / q, spare_end(c.project, p, c.track().pattern) - 1)));
@@ -430,9 +414,23 @@ void audition_grow(Context& c) {
 }
 } // namespace
 
+void audition_pad(Context& c, unsigned pad, uint8_t velocity) {
+    const auto& t = c.track();
+    const int lane = roll_lane(t);
+    if (lane >= 0) { // 16 Levels on a kit: its pad's key at this pad's pitch (Zones: none past the last key)
+        const auto level = levels_of(c.project, t, pad);
+        if (!level.none) audition_note(c, lane, level.semitones, uint8_t(level.velocity ? level.velocity : velocity), true, pad);
+        return;
+    }
+    int key = pad_key(c.project, t, pad), pitch = 0;
+    const int32_t held = c.pad_keys[pad % 16][0]; // the key play_pad sounded, a shift included; pad_note packs the semitones above it
+    if (held >= 0) { key = held & 0xff; pitch = int8_t(uint8_t(held >> 8)); }
+    if (key >= 0) audition_note(c, key, pitch, pad_velocity(c.project, t, pad, velocity), true, pad);
+}
+
 bool auditioning(const Context& c) {
     const auto& ui = c.ui;
-    if (!ui.settings.seq_audition || ui.recording) return false;
+    if (!ui.audition_on || ui.recording) return false;
     if (ui.page == PageId::StepEdit && ui.step_pads()) return false; // STEPS wins there: the PADS key's label says STEPS, and its pads never reach entry_pad
     return ui.page == PageId::Roll || ui.page == PageId::StepEdit;
 }
@@ -487,9 +485,24 @@ void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, 
     audition_grow(c);
 }
 
+void phantom_toggle(Context& c) {
+    auto& ui = c.ui;
+    ui.phantom_notes = !ui.phantom_notes;
+    c.dirty = true; // saved by the next manual save or autosave
+    if (!ui.phantom_notes) {
+        ui.phantom_track = 0xff;
+        ui.phantom_pattern = 0;
+        ui.phantom_patterns = false;
+        c.notice(ui::Icon::Ban, "Phantom off");
+    } else {
+        const bool picked = ui.phantom_track < track_count && c.project.tracks[ui.phantom_track].used();
+        c.notice(ui::Icon::Check, picked || stock_controls() ? "Phantom on" : "Phantom on: S+Bank+pad");
+    }
+}
+
 void audition_tick(Context& c) {
     auto& ui = c.ui;
-    if ((ui.page != PageId::Roll && ui.page != PageId::StepEdit) || !ui.settings.seq_audition || ui.recording
+    if ((ui.page != PageId::Roll && ui.page != PageId::StepEdit) || !ui.audition_on || ui.recording
         || (ui.page == PageId::StepEdit && ui.step_pads())) { // as auditioning(): STEPS wins there, so a note held from Roll ends on the page change
         for (auto& s : ui.audition) s = UiState::AuditionNote {}; // off, another page, a take, or STEPS: no audition notes left hanging
         return;

@@ -15425,12 +15425,30 @@ void pad_colours() {
         auto file = save_project(*saved, *clips);
         CHECK(read_selected_track(file) == 0); // a file without it
         CHECK(!read_seq_mode(file));
+        const auto fresh = read_selected_state(file);
+        CHECK(fresh.track == 0 && !fresh.seq && !fresh.phantom && fresh.phantom_track == 0xff);
+        auto modes = file;
+        write_selected_state(modes, SelectedState {9, true, false, 3, 7}); // Phantom off clears its selection
+        auto read = read_selected_state(modes);
+        CHECK(read.track == 9 && read.seq && !read.phantom && read.phantom_track == 0xff && read.phantom_pattern == 0);
+        modes = file;
+        write_selected_state(modes, SelectedState {4, false, true, 3, 7});
+        read = read_selected_state(modes);
+        CHECK(read.track == 4 && !read.seq && read.phantom && read.phantom_track == 3 && read.phantom_pattern == 7);
+        auto cut = modes; cut.pop_back();
+        const auto truncated = read_selected_state(cut);
+        CHECK(truncated.track == 0 && !truncated.seq && !truncated.phantom && truncated.phantom_track == 0xff);
+        CHECK(load_project(modes, *again, *clips).empty());
         auto seq = file; write_selected_track(seq, 9, true); // issue 201: and whether SEQ was open
         CHECK(read_selected_track(seq) == 9 && read_seq_mode(seq) && load_project(seq, *again, *clips).empty());
+        const auto old = read_selected_state(seq);
+        CHECK(!old.phantom && old.phantom_track == 0xff); // missing mode bytes are Off/none
         write_selected_track(file, 9, false);
         CHECK(read_selected_track(file) == 9 && !read_seq_mode(file) && load_project(file, *again, *clips).empty());
         auto before = file; before.pop_back(); before[before.size() - 5] = 1; // a file of 0.18: the track alone
         CHECK(read_selected_track(before) == 9 && !read_seq_mode(before));
+        const auto short_old = read_selected_state(before);
+        CHECK(short_old.track == 9 && !short_old.seq && !short_old.phantom && short_old.phantom_track == 0xff);
         file.pop_back(); CHECK(read_selected_track(file) == 0 && read_selected_track({}) == 0 && !read_seq_mode({})); // cut short
     }
     CHECK(pad_light::track(0, pad_light::full).rgb.g == 29 && pad_light::track(2, pad_light::full).rgb.g == 127);

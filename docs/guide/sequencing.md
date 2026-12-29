@@ -409,26 +409,32 @@ are heard as you play them, with the setting on or off.
 
 **Audition** (**SHIFT** + **B3** on Roll; on Step Edit, **SHIFT** + **B1**
 (**PADS**) cycles through **STEPS**, **WRITE** and **AUDITION** — dots under
-the label; STEPS wins while it is on. Kept in Settings so it survives a
-restart): a pad's or a MIDI key's press sounds a note that grows while held —
+the label; STEPS wins while it is on. Off at start and whenever a project
+opens): a pad's or a MIDI key's press sounds a note that grows while held —
 from the playhead while playing, from the cursor or caret while stopped — and
 fades once let go. Nothing is written. Roll's **AUDITION** key agrees. During
 a **Seq Record** take, though, the pads and keys write as they play in live,
 and the key shows **WRITE** while the take runs.
 
 **Phantom notes**: another track's pattern, ghosted in its own colour on
-the grid, not editable. To set one up on Roll or Step Edit:
+the grid, not editable. Phantom is a separate per-project opt-in, **Off** in a
+fresh project; loading a project never turns it on by itself. To set one up on
+Roll or Step Edit:
 
-- **SHIFT** + **PAD BANK** + a pad picks the phantom **track**. The header
-  shows **PH T**_n_**/P**_m_. Press the same pad again to turn phantom off.
+- **SHIFT** + **PAD BANK** + a pad picks the phantom **track** and turns
+  phantom on. The header shows **PH T**_n_**/P**_m_. Press the same pad again
+  to turn phantom off.
 - **SHIFT** + **PAD BANK** + **B1** switches **B1** between **TRACK** and
   **PATTERN**. In **PATTERN**, **SHIFT** + **PAD BANK** + a pad picks which
   of that track's patterns is shown. The pattern already in view can't be
   picked.
 - **SHIFT** + **B1** on Roll (without **PAD BANK**) turns phantom on or off.
-  Off clears the track and pattern. On shows the edge dots that mark notes
-  past the visible rows — the edited pattern's in grey, the phantom track's
-  in its own colour. The Menu's **PHANTOM ON/OFF** does the same.
+  Off clears the track and pattern. On shows the ghost grid, and the phantom
+  track's notes past the visible rows as edge dots in its own colour (the
+  edited pattern's are always grey dots). The Menu's **PHANTOM ON/OFF** does the
+  same. Both modes are saved in Melodee's own project files by manual SAVE or
+  autosave; stock MPC/XPJ projects cannot carry these extra fields. With
+  autosave Off, use manual SAVE to keep a changed mode.
 
 **Step Edit**
 
