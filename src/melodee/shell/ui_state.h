@@ -261,17 +261,18 @@ struct UiState {
     bool chain_building = false;
     int8_t sequence_held = -1;
     uint8_t entry_length = 1, entry_velocity = 0, entry_chance = 100;
-    // The note a step entry wrote last (track, pattern, tick, key): Step Edit's NOTE cards edit it until the caret is
+    // The note a step entry wrote last (track, pattern, tick, key, pitch, slice): Step Edit's NOTE cards edit it until the caret is
     // moved by hand (shell/step_edit.h written_note); tick -1 none.
-    struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; } entry_note;
+    struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; int8_t pitch = 0; uint8_t slice = 0; } entry_note;
     uint16_t entry_held = 0;
     bool entry_wrote = false;
     // The step entry in hand (Step Edit's PLAY): the step it began on, the tick its notes were written at and their
-    // keys, so the wheel can reshape the note while the pad is held; and whether the caret was moved with the
-    // note's end already (entry_wheel), so letting go does not move it on again.
+    // keys and pitches, so the wheel can reshape the notes while the pads are held; and whether the caret was moved
+    // with the notes' end already (entry_wheel), so letting go does not move it on again.
     int16_t entry_caret = -1;
     uint32_t entry_tick = 0;
     std::bitset<256> entry_keys; // every key the entry wrote (one pad can write several; 256 bits cover all keys)
+    std::bitset<97> entry_pitches; // and every pitch, -48 .. 48 (16 Levels: one key, a pitch a pad)
     bool entry_moved = false;
     uint8_t entry_track = 0, entry_pattern = 0; // the track and pattern the entry began on: the wheel reshapes only there
     bool trig_cards = false;                  // Steps and Roll: their lit key again turns the cards to the note's TRIG row (roadmap P1)
@@ -279,6 +280,10 @@ struct UiState {
     int8_t held_note = -1;                    // Roll: the pad held on the note in focus (its cards lock it, roadmap P1)
     int32_t held_tick = -1;                   // Roll: the tick of the note the held pad wrote or focused, so the wheel
     int16_t held_row = -1;                    // reshapes that note (its row, roll_row's), not whatever the moved cursor now sits on
+    // The held note's key, pitch and slice: tick and row alone can collide (16 Levels pitches clamping to one row, a key's pitches on one row, two slices of one pad).
+    uint8_t held_key = 0;
+    int8_t held_pitch = 0;
+    uint8_t held_slice = 0;
     uint8_t held_track = 0, held_pattern = 0; // the track and pattern the held note belongs to: a track switch invalidates the gesture
     PageId step_edit_entry = PageId::Count;   // Step Edit: the page it was opened from (Push returns there); Count none recorded
     bool euclid_cards = false;                // Steps on a kit, STEPS a third time: the EUCLID row of the last pad's lane (roadmap P1)
@@ -389,6 +394,9 @@ struct UiState {
     bool roll_arm_told = false; // "Arm to write" said since Roll opened (roll_play)
     RollMark roll_wrote {};
     uint32_t roll_wrote_length = 0; // the pattern's length before the press grew it: Shift takes the growth back too
+    uint8_t roll_wrote_track = 0, roll_wrote_pattern = 0; // the track and pattern the press wrote on: a selection change voids the cancellation
+    bool roll_wrote_free = false;   // the pattern's Free flag before the press: restored with the length
+    bool roll_wrote_grew = false;    // the press grew the pattern to hold its note, wherever the wheel moved it since
     // SELECT on Roll (a double Shift tap): the encoder walks while the marks stay, Push marks or unmarks the note in
     // focus; a Shift tap leaves it. The first tap of a double tap clears the marks: they are kept here to come back.
     bool roll_select = false;

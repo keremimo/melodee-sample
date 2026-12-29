@@ -475,8 +475,10 @@ unsigned roll_script() {
 
     tap(B::SeqRecord);
     expect(ui.rec_armed, "Seq Record stopped: armed");
+    const uint32_t cursor = roll_tick(c.pattern(), ui, roll_lane(c.track()));
     hit(0);
-    expect(notes() == 1 && ui.rec_armed, "armed, a pad writes at the cursor and it stays armed");
+    expect(notes() == 1 && ui.rec_armed && roll_tick(c.pattern(), ui, roll_lane(c.track())) > cursor,
+           "armed, a pad writes and its release advances past it");
     key(high);
     expect(notes() == 2, "armed, a MIDI key writes at the cursor");
     c.close_gesture();
@@ -484,12 +486,12 @@ unsigned roll_script() {
     tap(B::SeqRecord);
     expect(!ui.rec_armed, "Seq Record again: not armed");
 
-    pad(0, true);
-    expect(notes() == 2 && ui.held_note == 0, "not armed, a pad on its note at the cursor picks it: the knobs lock it");
+    pad(3, true);
+    expect(notes() == 2 && ui.held_note == 3, "not armed, a pad on its note at the cursor picks it: the knobs lock it");
     button(B::Shift, true);
     expect(notes() == 2 && ui.roll_marked == 1, "Shift with it held marks the pad's notes and takes none out");
     button(B::Shift, false);
-    pad(0, false);
+    pad(3, false);
     roll_unmark(ui);
 
     c.open(PageId::StepEdit);

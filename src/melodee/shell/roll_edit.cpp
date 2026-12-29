@@ -47,14 +47,8 @@ void roll_play(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
     c.notice(ui::Icon::Rec, "Arm to write");
 }
 
-// The note the held pad wrote or focused, by its tick and row (UiState::held_tick, held_row) - not whatever the
-// cursor, moved along with the note's end, now sits on.
-int roll_held_event(const Pattern& p, const UiState& ui, int lane) {
-    if (ui.held_tick < 0) return -1;
-    for (size_t n = 0; n < p.events.size(); ++n)
-        if (int64_t(p.events[n].tick) == int64_t(ui.held_tick) && roll_row(p.events[n], lane) == int(ui.held_row)) return int(n);
-    return -1;
-}
+// The note the held pad wrote or focused, by its full identity (UiState::held_tick, held_row, held_key, held_pitch,
+// held_slice) - not whatever the cursor, moved along with the note's end, now sits on. (Defined in roll.cpp, with the other lookups.)
 
 bool roll_entry_wheel(Context& c, int delta) {
     auto& ui = c.ui;
@@ -68,7 +62,7 @@ bool roll_entry_wheel(Context& c, int delta) {
     }
     const int lane = roll_lane(c.track());
     auto& p = c.pattern();
-    int at = roll_held_event(p, ui, lane);
+    int at = roll_held_event(p, ui, lane, c.track().pattern);
     if (at < 0) return false;
     auto& e = p.events[size_t(at)];
     unsigned q = p.q();
@@ -76,9 +70,10 @@ bool roll_entry_wheel(Context& c, int delta) {
     int64_t tick = int64_t(e.tick);
     if (want < 1) { // below one step: the note's start moves a step earlier, its length one step (never negative)
         if (tick < q) return true; // not enough room to move back a full step without going negative
-        // Don't stack on an existing note at the target tick with the same pitch.
+        // Don't stack on an existing note at the target tick with the same pitch and slice (16 Levels: same
+        // key, different pitches - they share the key, not the row).
         for (const Event& other : p.events)
-            if (other.tick == uint32_t(tick - q) && other.key == e.key && &other != &e) return true;
+            if (other.tick == uint32_t(tick - q) && other.key == e.key && other.pitch == e.pitch && other.slice == e.slice && &other != &e) return true;
         tick -= q;
         want = 1;
         ui.held_tick = int32_t(tick); // the note moved: keep its identity
@@ -93,20 +88,11 @@ bool roll_entry_wheel(Context& c, int delta) {
     const uint32_t old_tick = e.tick;
     e.tick = uint32_t(tick);
     e.length = uint16_t(std::min<uint32_t>(uint32_t(want) * q, 0xffff));
-    // A backward start move can put the event out of tick order: re-sort before sync_pattern.
-    // The reference `e` is invalidated by sorting, so re-find the event by its identity.
-    if (tick < old_tick) { // moved backward: re-sort
-        const Event moved = e;
-        auto& events = p.events;
-        std::sort(events.begin(), events.end(), [](const Event& a, const Event& b) {
-            if (a.tick != b.tick) return a.tick < b.tick;
-            return a.key < b.key;
-        });
-        at = -1; // re-find by identity
-        for (size_t i = 0; i < events.size(); ++i)
-            if (events[i].tick == moved.tick && events[i].key == moved.key && events[i].length == moved.length) { at = int(i); break; }
-        if (at < 0) return true; // should not happen; the event was just there
-    }
+    // A backward start move can put the event out of tick order: re-sort before sync_pattern, by
+    // the full identity Pattern::add's binary search uses (tick, key, pitch, slice). Nothing
+    // below reads the event reference again, so no re-find is needed.
+    if (tick < old_tick)
+        p.sort();
     c.sync_pattern(ui.track, c.track().pattern);
     roll_put_caret(p, ui, uint32_t(tick) + uint32_t(want) * q, spare); // the cursor at the note's end
     roll_follow(p, ui, lane, spare);
@@ -134,7 +120,8 @@ void roll_after_note(Context& c) {
     auto& ui = c.ui;
     const int lane = roll_lane(c.track());
     auto& p = c.pattern();
-    int at = roll_held_event(p, ui, lane);
+    int at = roll_held_event(p, ui, lane, c.track().pattern);
+    if (at < 0 && ui.held_note >= 0 && (ui.held_track != ui.track || ui.held_pattern != c.track().pattern)) return; // the owner changed under the held pad: leave the cursor
     if (at < 0) at = roll_focus(p, ui, lane);
     if (at < 0) return;
     const auto& e = p.events[size_t(at)];
@@ -224,8 +211,7 @@ bool roll_selection_wheel(Context& c, int way) {
     if (selected(c) && !ui.roll_select) { // SELECT: the encoder walks, the marks stay
         if (ui.shift) ui.shift_used = true;
         c.touch_scope(pattern_scope(c.project, ui), marks_gesture | (ui.shift ? 1u : 0u));
-        const int max_key = c.track().engine == EngineKind::Sampler ? int(sampler_last_key) : 127;
-        bool moved = ui.shift ? roll_marks_pitch(c.pattern(), ui, way, lane, max_key) : roll_marks_move(c.pattern(), ui, way);
+        bool moved = ui.shift ? roll_marks_pitch(c.pattern(), ui, way, lane, roll_key_limit(c.track())) : roll_marks_move(c.pattern(), ui, way);
         if (!moved) { c.notice(ui::Icon::Ban, ui.shift ? "Out of range" : "At clip edge"); return true; } // no room to move them
         c.sync_pattern(ui.track, c.track().pattern);
         roll_select(c.pattern(), ui, lane);
@@ -257,10 +243,11 @@ bool roll_shift_wheel(Context& c, int way) {
     unsigned q = p.q();
     unsigned beat = std::max(1u, c.project.beat_ticks(c.track().pattern));
     unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
-    uint32_t jump = q < beat ? beat : bar; // a beat while Q is finer than a quarter, else a bar
+    uint32_t jump = q < ticks_per_quarter ? beat : bar; // a beat while Q is finer than a quarter, else a bar
     uint32_t from = roll_tick(p, ui, lane);
     int64_t target = int64_t(from) + way * int64_t(jump);
     for (const auto& e : p.events) { // the first event before the jump's end, if any
+        if (e.tick >= p.length) break; // past the end: retained, not drawn, not a stop
         if (roll_row(e, lane) < 0) continue;
         int64_t t = int64_t(e.tick);
         if (way > 0 && t > int64_t(from) && t < target) target = t;
@@ -313,15 +300,19 @@ bool roll_shift_down(Context& c) {
     const auto& t = c.track();
     if (roll_lane(t) >= 0) return false; // 16 Levels on a kit: the pads are pitches of one pad
     auto& p = c.pattern();
-    if (ui.roll_pad_wrote >= 0 && (ui.held_pads >> ui.roll_pad_wrote & 1)) { // the press was to choose, not to write
+    // The record belongs to the track and pattern the press wrote on: a selection change meanwhile (MIDI Remote,
+    // a launch) voids it, so the cancellation cannot touch another pattern's note or length.
+    const bool wrote_here = ui.roll_wrote_track == ui.track && ui.roll_wrote_pattern == t.pattern;
+    if (ui.roll_pad_wrote >= 0 && (ui.held_pads >> ui.roll_pad_wrote & 1) && wrote_here) { // the press was to choose, not to write
         for (size_t n = p.lower(ui.roll_wrote.tick); n < p.events.size() && p.events[n].tick == ui.roll_wrote.tick; ++n)
             if (p.events[n].key == ui.roll_wrote.key && p.events[n].pitch == ui.roll_wrote.pitch) {
                 p.events.erase(p.events.begin() + long(n));
                 // The press may have grown the pattern to hold the note (NEW BAR): take the growth back too, so
-                // cancellation restores the clip as it was, not just the note. Only when the note sat past the
-                // original length, in the grown area.
-                if (ui.roll_wrote_length && ui.roll_wrote.tick >= ui.roll_wrote_length && ui.roll_wrote_length < p.length) {
+                // cancellation restores the clip as it was, not just the note. The growth is kept apart from the
+                // note's tick: the wheel may have moved the note back inside the old length.
+                if (ui.roll_wrote_grew && ui.roll_wrote_length && ui.roll_wrote_length < p.length) {
                     p.length = ui.roll_wrote_length;
+                    p.free = ui.roll_wrote_free;
                     p.fit_lanes();
                 }
                 break;
@@ -330,6 +321,7 @@ bool roll_shift_down(Context& c) {
     }
     ui.roll_pad_wrote = -1;
     ui.roll_wrote_length = 0;
+    ui.roll_wrote_grew = false;
     std::vector<int> keys;
     for (unsigned pad = 0; pad < 16; ++pad)
         if (ui.held_pads >> pad & 1) { int key = pad_key(c.project, t, pad); if (key >= 0) keys.push_back(key); }
@@ -387,4 +379,3 @@ bool roll_selection_repeat(Context& c) {
 }
 
 } // namespace melodee
-

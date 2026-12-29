@@ -375,7 +375,7 @@ bool lock_place(const Project& project, const UiState& ui, const Pattern& patter
         return true;
     }
     if (ui.page == PageId::Roll && ui.held_note >= 0) { // the held pad's note, as long as it is
-        int at = roll_held_event(pattern, ui, roll_lane(track));
+        int at = roll_held_event(pattern, ui, roll_lane(track), track.pattern);
         if (at < 0) return false;
         tick = pattern.events[size_t(at)].tick; hold = std::max<uint32_t>(pattern.events[size_t(at)].length, 1);
         return true;
@@ -1412,7 +1412,8 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         }
         default: { // NOTE: an event highlighted on the caret's step takes K1-K3, its own values (as on Roll)
             // Not in STEPS mode: there the lane-aware path below provides the cards for the selected lane.
-            if (!spare && !ui.step_pads()) {
+            // An entry's written note keeps the cards until the caret is moved by hand.
+            if (!spare && !ui.step_pads() && written_note(pattern, ui, ui.track, track.pattern) < 0) {
                 int n = selected_event(pattern, ui);
                 if (n >= 0) {
                     const auto& e = pattern.events[size_t(n)];
@@ -1606,15 +1607,16 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
     case PageId::Plugins:
         return {Binding {Kind::PluginJump, 0, 0, std::max(int(ui.plugins_count) - 1, 1), ui.plugins_cursor}, Binding {}, Binding {}};
     case PageId::Modules: return {}; // GET MORE: the catalog's line where the cards are
-    case PageId::Roll: { // the note in focus: K1 its length in steps of Q, K2 velocity, K3 chance; none, no cards
-        // A held pad's note is found by its retained identity (held_tick, held_row), not the moved cursor.
-        int at = ui.held_note >= 0 ? roll_held_event(pattern, ui, roll_lane(track)) : roll_focus(pattern, ui, roll_lane(track));
+    case PageId::Roll: { // the note in focus: K1 its length in steps of Q, K2 velocity, K3 chance; none: the next new note's cards
+        // A held pad's note is found by its retained identity (held_tick, held_row, held_key, held_pitch, held_slice), not the moved cursor.
+        int at = ui.held_note >= 0 ? roll_held_event(pattern, ui, roll_lane(track), track.pattern) : roll_focus(pattern, ui, roll_lane(track));
         const bool marks = roll_selected(ui, track.pattern) && ui.held_note < 0;
         if (at < 0 && marks) { // marked notes: K1 and K3 set them all, read off the first
             auto marked = roll_marked_events(pattern, ui);
             if (!marked.empty()) at = int(marked.front());
         }
         if (at < 0) { // no note in focus: K1-K3 set the next new note's length, velocity and chance
+            if (ui.held_note >= 0) return {}; // a held pad's note is gone (erased mid-hold): no cards, not the next note's
             const unsigned q = pattern.q();
             const unsigned steps = std::max(1u, (unsigned(ui.roll_new) + q / 2) / q);
             return {Binding {Kind::EventLength, 1, 1, 64, int(std::min(steps, 64u))},

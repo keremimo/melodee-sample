@@ -107,10 +107,10 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
     unsigned steps = pattern.steps(), first = caret / bar_steps * bar_steps;
     int lane = steps_lane(s.track());
     bool lane_only = s.ui.step_pads() && lane >= 0; // STEPS on a kit: the lane's notes, the others quiet
-    // Pitch as rows of the project's scale, step_rows of them centred on the notes in view: every note rendered
-    // on the page (starting on one of its steps). The note in hand - a held pad's key on this track, sounded
-    // and, writing, written - stays inside the rows: the window shifts the least that does, the notes far from
-    // it clamping to an edge row.
+    // Pitch as rows of the project's scale, step_rows of them centred on the notes in view: every note starting
+    // on one of the page's steps, drawn or past the per-step draw cap. The note in hand - a held pad's key on
+    // this track, sounded and, writing, written - stays inside the rows: the window shifts the least that does,
+    // the notes far from it clamping to an edge row.
     std::array<uint8_t, 12> degrees {};
     unsigned count = std::max(1u, scale_degrees(s.project.scale, degrees));
     auto row_key = [&](int index) {
@@ -127,7 +127,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
     int lo = 1000, hi = -1, pull_lo = 1000, pull_hi = -1; // pull: the note in hand, kept inside the rows below
     auto span = [&](int key) { int at = index_of(key); lo = std::min(lo, at); hi = std::max(hi, at); };
     auto pull = [&](int key) { int at = index_of(key); pull_lo = std::min(pull_lo, at); pull_hi = std::max(pull_hi, at); };
-    for (const auto& e : pattern.events) { // every note rendered on this page: starting on one of its steps
+    for (const auto& e : pattern.events) { // every note starting on one of this page's steps, drawn or past the cap
         if (e.tick >= page_to) break;
         if (e.tick < page_from || e.tick / pattern.q() >= steps) continue; // an earlier page's, or past the pattern's steps
         span(pitch_of(e));
@@ -165,6 +165,8 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         const bool on_beat = tick % beat == 0;
         if (tick % bar_t == 0) p.fill(x - 0.5f, top, 1.5f, ch, colour::mid.withAlpha(0.55f)); // the bar's start: a clear line
         else if (on_beat) p.fill(x - 0.5f, top, 1, ch, colour::line); // a beat
+        for (uint32_t b = tick / beat * beat + beat; b < tick + pattern.q(); b += beat) // a beat inside the step: Q not dividing the beat
+            p.fill(x + float(b - tick) / float(pattern.q()) * stepw - 0.5f, top, 1, ch, colour::line);
         auto ink = here ? colour::amber : inside && !pattern.step(st).empty() ? colour::sec : colour::dim;
         juce::String label;
         { // Bar.beat, as the MPC counts it, on the first step of a beat only; at Q of 1/4 or 1/4T every step is a
@@ -177,7 +179,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         }
         p.text(label, x - 4, top + ch + 2, colw + 8, 13, plain(ink, type::small, here || on_beat ? Weight::Bold : Weight::Medium),
                juce::Justification::centred);
-        if (here) { // the caret's mark under its number
+        if (here) { // the caret's mark under its column
             juce::Path mark;
             mark.addTriangle(x + 3.2f, top + ch + 21, x + 8.2f, top + ch + 16, x + 13.2f, top + ch + 21);
             p.g.setColour(colour::amber);
@@ -186,6 +188,9 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         if (!inside) continue;
         const auto& step = pattern.step(st);
         auto in = step_events(pattern, st);
+        std::array<bool, step_rows> rows_used {}; // a length label above a note needs the row above it empty
+        for (unsigned n = 0; n < in.count && n < notes_per_step; ++n)
+            rows_used[size_t(std::clamp(index_of(pitch_of(pattern.events[in.first + n])) - base, 0, step_rows - 1))] = true;
         for (unsigned n = 0; n < in.count && n < notes_per_step; ++n) { // each note at its pitch's row, as tall as it is hard
             const auto& e = pattern.events[in.first + n];
             int row = std::clamp(index_of(pitch_of(e)) - base, 0, step_rows - 1);
@@ -199,7 +204,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 if (e.sample) p.ring(x + 0.5f, cy - bh / 2 - 1, colw - 1, bh + 2, colour::text.withAlpha(0.85f), 2.5f, 1.2f); // a sample of its own
                 // The note's length in steps, as a small number above it when it holds more than its own step.
                 const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
-                if (len_steps > 1)
+                if (len_steps > 1 && (row + 1 >= step_rows || !rows_used[size_t(row + 1)]))
                     p.text(juce::String(len_steps), x + 1.5f, cy - bh / 2 - 11, colw - 3, 10,
                            plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
                 continue;
@@ -210,7 +215,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 p.fill(x + 1.5f + h * (hw + gap), cy - bh / 2, hw, bh, ink_note, 1);
             }
             const unsigned len_steps = (e.length + pattern.q() - 1) / pattern.q();
-            if (len_steps > 1)
+            if (len_steps > 1 && (row + 1 >= step_rows || !rows_used[size_t(row + 1)]))
                 p.text(juce::String(len_steps), x + 1.5f, cy - 12, colw - 3, 10,
                        plain(ink_note.withAlpha(0.75f), type::small, Weight::Bold), juce::Justification::centred);
         }
@@ -467,7 +472,10 @@ void draw(Paint& p, const Snapshot& s) {
     if (keys_shown.empty()) p.text("Rest", ix, cy - 9, 80, 18, plain(colour::dim, type::body));
     if (s.ui.step_pads()) return; // STEPS: the caret goes where a pad is held, not on
     unsigned end = spare_end(s.project, pattern, s.track().pattern); // on into the spare steps while it can grow, else round
-    juce::String next = juce::String((caret + 1 >= end ? 0 : caret + 1) + 1);
+    unsigned shown = caret + 1 >= end ? 0 : caret + 1; // the next step, round the end
+    if (held && s.ui.entry_wrote && s.ui.entry_track == s.ui.track && s.ui.entry_pattern == s.track().pattern) // an entry in progress: where its release leaves the caret
+        shown = entry_release_step(pattern, s.ui, caret, end);
+    juce::String next = juce::String(shown + 1);
     auto next_style = plain(colour::amber, type::body, Weight::Bold);
     float nw = p.width(next, next_style) + 14;
     p.fill(px + pw - 8 - nw, cy - 9, nw, 18, colour::raised, 9);

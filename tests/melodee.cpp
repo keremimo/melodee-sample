@@ -6484,6 +6484,12 @@ void projects_and_polish() {
             roll.roll_marked = 0;
             if (view == 2) roll_remark(roll, notes.events), roll.roll_mark_track = 2, roll.roll_mark_pattern = 5;
             roll.held_note = view == 3 ? 0 : -1;
+            if (view == 3) { // the pad held on the first note: its identity kept, as the press records it
+                roll.held_tick = int32_t(notes.events[0].tick);
+                roll.held_row = int16_t(roll_row(notes.events[0], roll_lane(project.tracks[2])));
+                roll.held_key = notes.events[0].key; roll.held_pitch = notes.events[0].pitch; roll.held_slice = notes.events[0].slice;
+                roll.held_track = roll.track; roll.held_pattern = uint8_t(project.tracks[2].pattern);
+            }
             unsigned seen = 0;
             for (bool shift : {false, true})
                 for (const auto& b : page_bindings(project, roll, notes, shift)) {
@@ -8052,13 +8058,13 @@ void roll() {
     // Roll's cards are the note in focus; none there, they set the next new note's length, velocity and chance.
     Project project;
     synth(project.tracks[0], 0);
-    ui.page = PageId::Roll; ui.track = 0;
+    ui.page = PageId::Roll; ui.track = 0; ui.roll_at = -1; // the cursor on step 6's first note of the key
     auto cards = page_bindings(project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[1].kind == Binding::Kind::EventVelocity && cards[2].kind == Binding::Kind::EventChance);
     CHECK(cards[1].value == 100 && cards[2].value == 100 && cards[0].value == 1);
     ui.roll_key = 63;
     auto fresh = page_bindings(project, ui, p);
-    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 100);
+    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 0); // velocity 0: as played
     Binding chance; chance.kind = Binding::Kind::EventChance;
     CHECK(binding_scope(project, ui, chance).kind == UndoScope::Kind::Pattern);
 }
@@ -8218,12 +8224,17 @@ void roll_marks_velocity_shift() {
     auto cards = page_bindings(project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[2].kind == Binding::Kind::EventChance);
     CHECK(cards[1].kind == Binding::Kind::MarksVelocity && cards[1].value == 60 && cards[1].min == 1 && cards[1].max == 87);
+    ui.step_cursor = 4;                           // onto step 4's E4: a marked note genuinely in focus
     ui.roll_key = 64;                             // a marked note in focus: K2 still moves them all
     CHECK(page_bindings(project, ui, p)[1].kind == Binding::Kind::MarksVelocity);
     CHECK(binding_scope(project, ui, cards[1]).kind == UndoScope::Kind::Pattern);
     ui.roll_marking = true;                       // still marking: the note in focus alone
     CHECK(page_bindings(project, ui, p)[1].kind == Binding::Kind::EventVelocity);
     ui.roll_marking = false; ui.held_note = 2;    // a pad held: its locks, not the marks
+    ui.held_tick = int32_t(p.events[0].tick);     // on the cursor's note: its identity kept, as the press records it
+    ui.held_row = int16_t(roll_row(p.events[0], roll_lane(project.tracks[0])));
+    ui.held_key = p.events[0].key; ui.held_pitch = p.events[0].pitch; ui.held_slice = p.events[0].slice;
+    ui.held_track = ui.track; ui.held_pattern = uint8_t(project.tracks[0].pattern);
     CHECK(page_bindings(project, ui, p)[1].kind != Binding::Kind::MarksVelocity);
 }
 
@@ -8271,7 +8282,7 @@ void roll_levels() {
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[1].kind == Binding::Kind::EventVelocity);
     ui.roll_key = 65;
     auto fresh = page_bindings(*project, ui, p);
-    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 100);
+    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 0); // velocity 0: as played
 }
 
 // Chop's Zero Snap and the slice edges' fades: a cut lands on a zero
@@ -11553,9 +11564,9 @@ void ratchets() {
         put(q, 1, 60, 100);
         q.events[0].ratchet = 3; q.events[0].ramp = -40;
         ui.page = PageId::StepEdit; ui.set_step_pads(true); ui.step_cursor = 1;
-        // The main row: the event highlighted on the caret's step takes K1-K3, its own values (as on Roll).
+        // The main row in STEPS mode: the caret step's lane note takes K1-K3, its own values.
         auto main = page_bindings(*project, ui, q, false);
-        CHECK(main[0].kind == Binding::Kind::EventLength && main[0].value == 1 && main[1].kind == Binding::Kind::EventVelocity && main[1].value == 100);
+        CHECK(main[0].kind == Binding::Kind::StepLength && main[0].value == 1 && main[1].kind == Binding::Kind::StepVelocity && main[1].value == 100);
         ui.step_cards = 2; // TRIG
         auto trig = page_bindings(*project, ui, q, false);
         CHECK(trig[0].kind == Binding::Kind::StepRatchet && trig[0].value == 3 && trig[0].min == 1 && trig[0].max == 8);
@@ -11582,9 +11593,7 @@ void ratchets() {
         kit.add(other); kit.add(first);
         project->tracks[3].last_pad = 4;
         ui.page = PageId::StepEdit; ui.step_cards = 0;
-        // The last pad's note is the selected event: step_event indexes the step's notes by key (the hit, +1, +4),
-        // as roll_select keeps it after the pad's note job.
-        ui.step_event = 2;
+        // step_event stays 0 (the velocity-100 hit), so the check tells the last pad's lane note (30) from the highlighted event.
         CHECK(page_bindings(*project, ui, kit, false)[1].value == 30);
     }
 }
@@ -12012,8 +12021,8 @@ void pattern_motion() {
         uint32_t tick = 0, hold = 0;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && hold == 2 * sixteenth_ticks);
         ui.held_step = -1;
-        // The step let go: the event highlighted on the caret's step takes K1-K3 (as on Roll); nothing held locks.
-        CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::EventLength && !lock_place(*project, ui, q, tick, hold));
+        // The step let go: in STEPS mode the caret step's lane note takes K1-K3; nothing held locks.
+        CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength && !lock_place(*project, ui, q, tick, hold));
         // A step held on Step Edit's pads carried to another page (the MPC: the page changed while it is held) locks
         // nothing there, as main; only a device's own step button held (held_step_button, the Move's) locks off Step Edit.
         ui.page = PageId::Stage; ui.held_step = 3;
@@ -12021,7 +12030,11 @@ void pattern_motion() {
         ui.held_step_button = true;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock);
         ui.held_step_button = false; ui.held_step = -1; ui.page = PageId::StepEdit;
-        ui.page = PageId::Roll; ui.roll_key = 60; ui.held_note = 4;
+        ui.page = PageId::Roll; ui.roll_key = 60; ui.held_note = 4; // a pad held on the step's note: its identity kept, as the press records it
+        ui.held_tick = int32_t(q.events[0].tick);
+        ui.held_row = int16_t(roll_row(q.events[0], roll_lane(project->tracks[0])));
+        ui.held_key = q.events[0].key; ui.held_pitch = q.events[0].pitch; ui.held_slice = q.events[0].slice;
+        ui.held_track = ui.track; ui.held_pattern = uint8_t(project->tracks[0].pattern);
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock && lock_place(*project, ui, q, tick, hold) && hold == 2 * sixteenth_ticks);
         // Erase + pot on a lock card: that lane's lock out; the step's note, the other lane's lock and the lane's
         // recorded moves stay, and the card shows the track's own value again.

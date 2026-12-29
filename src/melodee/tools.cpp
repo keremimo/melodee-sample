@@ -7034,6 +7034,124 @@ unsigned save_as_jobs() {
     return failed;
 }
 
+// The wheel turned, a button pressed or let go, as the surface sends them.
+SurfaceEvent wheel_event(int delta) {
+    SurfaceEvent e;
+    e.input.kind = SurfaceInput::Kind::Control;
+    e.input.index = uint8_t(SurfaceControl::Wheel);
+    e.input.delta = delta;
+    return e;
+}
+SurfaceEvent button_event(SurfaceButton which, bool down) {
+    SurfaceEvent e;
+    e.input.kind = SurfaceInput::Kind::Button;
+    e.input.index = uint8_t(which);
+    e.input.pressed = down;
+    return e;
+}
+
+// Step Edit's and Roll's held-pad, wheel and button gestures, pressed as the surface sends them.
+unsigned step_entry_jobs() {
+    auto owned_host = std::make_unique<EngineHost>();
+    auto owned_shell = std::make_unique<Shell>(*owned_host);
+    auto& shell = *owned_shell;
+    starter_project(shell.project(), shell.patterns());
+    uint32_t now = 1000;
+    unsigned failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("MOVE_JOBS failed: step entry, %s\n", what); ++failed; }
+    };
+    auto with = [&](auto&& what) { return shell.console(now, what); };
+    auto send = [&](const SurfaceEvent& e) { shell.surface(e, now += 20); };
+    auto pad = [&](unsigned n, bool down) {
+        SurfaceEvent e;
+        e.pad = int(n);
+        e.midi.status = down ? 0x90 : 0x80;
+        e.midi.key = uint8_t(n);
+        e.midi.value = down ? 100 : 0;
+        send(e);
+    };
+    auto wheel = [&](int delta) { send(wheel_event(delta)); };
+    auto pattern = [&] { return with([](Context& c) { return c.pattern(); }); };
+    auto caret = [&] { return with([](Context& c) { return edit_caret(c.ui, c.pattern()); }); };
+    auto length_at = [&](uint32_t tick) {
+        return with([&](Context& c) {
+            for (const auto& e : c.pattern().events) if (e.tick == tick) return uint32_t(e.length);
+            return uint32_t(0);
+        });
+    };
+    with([](Context& c) {
+        c.select_track(0);
+        c.open(PageId::StepEdit);
+        auto& p = c.pattern();
+        p.events.clear();
+        p.length = 4 * c.project.bar_ticks();
+        p.free = false;
+        c.ui.step_cursor = 0;
+        c.ui.steps_bar = 0;
+        c.ui.spare_step = -1;
+        c.ui.entry_length = 1;
+        c.sync_pattern(c.ui.track, c.track().pattern);
+    });
+    const uint32_t q = pattern().q();
+    pad(0, true);
+    wheel(1);
+    check(length_at(0) == 2 * q && caret() == 2, "the held pad's note grows and the caret follows its end");
+    pad(0, false);
+    pad(1, true);
+    check(length_at(2 * q) == q, "the next pad starts at the configured one-step length");
+    wheel(1);
+    check(length_at(0) == 2 * q && length_at(2 * q) == 2 * q && caret() == 4,
+          "the second gesture shapes only its own note and moves the caret");
+    pad(1, false);
+    check(caret() == 4, "releasing the second pad leaves the caret past its note");
+    with([](Context& c) { c.ui.step_cursor = int16_t(c.pattern().steps() - 1); c.ui.entry_length = 20; });
+    pad(2, true);
+    pad(2, false);
+    check(caret() == with([](Context& c) { return spare_end(c.project, c.pattern(), c.track().pattern) - 1; }),
+          "a note past the clip's end: the caret to the spare steps' end, not round");
+    const bool levels = with([](Context& c) { // 16 Levels on a kit: two pads held, two pitches of one key, both shaped
+        for (unsigned t = 0; t < track_count; ++t)
+            if (c.project.tracks[t].engine == EngineKind::Sampler && c.project.tracks[t].used()) { c.select_track(t); break; }
+        auto& p = c.pattern();
+        c.track().levels = true;
+        p.events.clear();
+        c.ui.step_cursor = 0; c.ui.spare_step = -1; c.ui.entry_length = 1;
+        entry_pad(c, 0, 100, true);
+        entry_pad(c, 1, 100, true);
+        entry_wheel(c, 1);
+        const bool both = p.events.size() == 2 && p.events[0].pitch != p.events[1].pitch
+                          && p.events[0].length == 2 * p.q() && p.events[1].length == 2 * p.q();
+        entry_pad(c, 0, 0, false);
+        entry_pad(c, 1, 0, false);
+        c.track().levels = false;
+        c.select_track(0);
+        return both;
+    });
+    check(levels, "16 Levels: the wheel shapes every pitch held");
+    auto button = [&](SurfaceButton which, bool down) { send(button_event(which, down)); };
+    // Roll: Shift while the writing pad is held takes its note back, and the bar the press grew, Free again.
+    const uint32_t bar = with([](Context& c) {
+        c.open(PageId::Roll);
+        auto& p = c.pattern();
+        p.events.clear();
+        p.length = c.project.bar_ticks();
+        p.free = true;
+        c.ui.rec_armed = true;
+        roll_put_caret(p, c.ui, p.length, spare_end(c.project, p, c.track().pattern));
+        c.sync_pattern(c.ui.track, c.track().pattern);
+        return c.project.bar_ticks();
+    });
+    pad(2, true);
+    check(pattern().length == 2 * bar && !pattern().free && pattern().events.size() == 1, "a pad past the end writes and grows the clip");
+    button(SurfaceButton::Shift, true);
+    check(pattern().length == bar && pattern().free && pattern().events.empty(), "Shift takes the note and the growth back");
+    button(SurfaceButton::Shift, false);
+    pad(2, false);
+    with([](Context& c) { c.ui.rec_armed = false; });
+    return failed;
+}
+
 // The Move's pattern, sequencing and sound jobs (the 2026-12-11 audit, builder A), pressed as the Move sends them:
 // Loop held the whole pattern, Loop Mode's long keys, Delete + a step, a held step one undo step, a note track's step
 // held + pad, Repeat and the arp one rate and never both on, Copy across a kit's banks, Delete and Shift + Delete on
@@ -10986,6 +11104,7 @@ int move_jobs() {
     failed += plugin_add_steps();
     failed += move_note_fx();
     failed += move_direct();
+    failed += step_entry_jobs();
     failed += move_seq_jobs();
     failed += move_navigation();
     failed += move_layout();

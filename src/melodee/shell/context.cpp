@@ -573,11 +573,11 @@ void Context::open(PageId page) {
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
         // A fresh page: no note in hand, wherever it was jumped from (the Song arranger into Roll, say), so a held
-        // pad and the wheel reshape the note being added as ever.
-        ui.held_note = -1; ui.held_tick = -1; ui.held_row = -1; ui.held_step = -1;
-        ui.held_trig = false; ui.held_step_button = false; // with the step, as everywhere else it is let go
-        ui.entry_held = 0; ui.entry_wrote = false; ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset();
-        ui.roll_pad_wrote = -1; ui.roll_wrote_length = 0;
+        // pad and the wheel reshape the note being added as ever. held_step stays: its own button lets it go.
+        ui.held_note = -1; ui.held_tick = -1; ui.held_row = -1;
+        ui.entry_held = 0; ui.entry_wrote = false; entry_forget(ui);
+        ui.roll_pad_wrote = -1; ui.roll_wrote_length = 0; ui.roll_wrote_grew = false;
+        ui.roll_spare = ui.spare_step = -1; // the caret back inside the pattern
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
     if (page == PageId::Roll) { // a kit's Roll opens on its pads' rows: the bank in view, the last pad's row
@@ -1042,7 +1042,7 @@ void Context::apply(const Binding& b, int value) {
             const int n = written_note(p, ui, ui.track, t.pattern);
             if (n < 0) break;
             auto& e = p.events[size_t(n)];
-            if (b.kind == Kind::StepLength) e.length = note_ticks(uint64_t(std::clamp(value, 1, 16)) * p.q());
+            if (b.kind == Kind::StepLength) e.length = note_ticks(uint64_t(std::clamp(value, 1, 64)) * p.q());
             else if (b.kind == Kind::StepVelocity) e.velocity = uint8_t(std::clamp(value, 1, 127));
             else if (b.kind == Kind::StepChance) e.chance = uint8_t(std::clamp(value, 0, 100));
             sync_pattern(ui.track, t.pattern);
@@ -2651,6 +2651,7 @@ void Context::set_length(uint32_t ticks) {
     if (p.length == ticks && !p.free) return;
     p.length = ticks;
     p.free = false;
+    ui.roll_wrote_grew = false; ui.roll_wrote_length = 0; // a length set by hand voids the press's growth record: Shift cancels the note only
     sync_pattern(ui.track, track().pattern);
 }
 
@@ -2664,6 +2665,7 @@ void Context::set_free() {
     p.free = true;
     p.length = bar;
     p.fit_lanes();
+    ui.roll_wrote_grew = false; ui.roll_wrote_length = 0; // as set_length: the growth record is void
     sync_pattern(ui.track, track().pattern);
 }
 
@@ -3281,6 +3283,8 @@ void Context::cursor_to_start() {
         roll_select(p, ui, roll_lane(track()));
     } else { // Step Edit: the caret to step 0 (as caret_to(0) does)
         ui.step_cursor = 0; ui.steps_bar = 0; ui.spare_step = -1; ui.step_event = 0;
+        ui.roll_spare = -1; // Roll's spare step too
+        entry_by_hand(ui);
     }
     notice(ui::Icon::Stop, "Pattern start");
 }

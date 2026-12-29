@@ -335,10 +335,11 @@ Roll is a piano roll. On a kit, each row is a pad.
   step, the note's start moves a step earlier.
 - **K1**–**K3** with no note in focus set the next new note's length,
   velocity and chance.
-- The view scrolls past the clip's end into spare space (the **NEW BAR**
-  page, outlined) — the wheel walks on into it, and walking back re-enters
-  the clip; a note written there extends the clip. The clip's end is
-  a visible boundary.
+- The view scrolls past the clip's end into spare space — the wheel walks
+  on into it, and walking back re-enters the clip; a note written there
+  extends the clip. The clip's end stays marked by a line in the track's
+  colour, thickened while the caret is past it, and a block at the overview
+  strip's right end.
 - **SHIFT** + **PLAY** plays from the cursor; **SHIFT** + **STOP** returns
   the cursor to the clip's start.
 

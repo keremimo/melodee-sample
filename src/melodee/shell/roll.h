@@ -48,6 +48,13 @@ inline unsigned roll_view_margin(unsigned steps) { return steps / 8; }
 inline int roll_lane(const Track& t) {
     return t.engine == EngineKind::Sampler && t.levels ? int(sampler_first_note + t.levels_pad % sampler_pads) : -1;
 }
+// The highest key the track's roll may show: a kit's pad keys reach sampler_last_key; a 16 Levels roll's pitch rows
+// stop at 127, as roll_row clamps them, and so does every other track.
+inline int roll_key_limit(const Track& t) {
+    return t.engine == EngineKind::Sampler && roll_lane(t) < 0 ? int(sampler_last_key) : 127;
+}
+// A note's identity at its tick: its key, pitch and slice.
+inline bool same_note(const Event& e, uint8_t key, int8_t pitch, uint8_t slice) { return e.key == key && e.pitch == pitch && e.slice == slice; }
 // The row a note sits on: its key, or with a lane its pitch over C4 (60, an instrument's root); -1 off the roll.
 inline int roll_row(const Event& e, int lane) {
     if (lane < 0) return e.key;
@@ -161,7 +168,8 @@ bool roll_marks_velocity(Pattern& pattern, const UiState& ui, int low);
 // Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone. `hop`
 // semitones at once instead (Shift + Minus/Plus: an octave, 12); with hop > 1 the chord is skipped. `end_steps`
 // (spare_end): the caret stays in the spare steps when it is there, instead of being clamped back into the pattern.
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, int hop = 1, unsigned end_steps = 0);
+// `key_limit` (roll_key_limit): the cursor's key never passes the track's own top.
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, int hop = 1, unsigned end_steps = 0, int key_limit = 127);
 // Shift + B2's mode: the wheel walks steps of Q only, keeping the pitch, not stopping on the notes in them.
 void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane = -1);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.
@@ -174,9 +182,11 @@ void roll_play(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff 
 // The write itself: `key` at the cursor's tick, NEW NOTE long, or the note there focused if it is already written. With 16 Levels on a
 // kit (roll_lane), the levels pad's key at `pitch` semitones, with the level's cutoff (-1 the pad's own).
 void roll_write(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff = -1);
-// The note the held pad wrote or focused, by its tick and row (UiState::held_tick, held_row): its index in
-// pattern.events, or -1. The wheel reshapes this note, not whatever the moved cursor now sits on.
-int roll_held_event(const Pattern& p, const UiState& ui, int lane);
+// The note the held pad wrote or focused, by its tick, row, key and pitch (UiState::held_tick, held_row, held_key,
+// held_pitch): its index in pattern.events, or -1. The wheel reshapes this note, not whatever the moved cursor now
+// sits on. The retained track and pattern must still be the selection (`pattern_no`), or -1: a change mid-hold
+// invalidates the identity.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no);
 // While a pad is held on its note (UiState::held_note, held_tick), the wheel reshapes that note: one step of Q a
 // detent, the cursor moving with its end; turned below one step, the note's start moves a step earlier. False when
 // no pad is held, so the wheel keeps its own job.

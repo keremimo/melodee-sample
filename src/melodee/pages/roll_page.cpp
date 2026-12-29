@@ -120,7 +120,7 @@ void draw(Paint& p, const Snapshot& s) {
     else if (marked) holds(ui.roll_marking ? pill(juce::String(marked) + " SEL") : pill(juce::String(marked) + " SEL", c)); // grey while Shift still marks
     else if (ui.edit_loop && ui.edit_loop_track == ui.track) holds(pill("LOOP", c));                             // the bars in view play over and over
     if (!ui.recording) {
-        if (focused && ui.held_note >= 0) h.left.push_back(pill("LOCK", c)); // its pad held: the pots lock it (roadmap P1)
+        if (focused && ui.held_note >= 0 && roll_held_event(pattern, ui, lane, track.pattern) >= 0) h.left.push_back(pill("LOCK", c)); // its pad held on this note: the pots lock it (roadmap P1)
         if (focused) { // where it sits: the place bar's; a slice hit's slice after its pad (issue 24)
             h.left.push_back(chip(Icon::Note, juce::String(lane >= 0 ? note_name(roll_row(*focused, lane) + named_by) : key_label(track, focused->key)) +
                                                   (focused->slice ? juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(int(focused->slice)) : juce::String()), c));
@@ -354,7 +354,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         c.ui.held_note = -1; // its cards back from the locks
         c.ui.held_tick = -1; c.ui.held_row = -1;
     }
-    if (c.ui.roll_pad_wrote == int(pad)) { c.ui.roll_pad_wrote = -1; c.ui.roll_wrote_length = 0; } // a new press, or let go: its note stays
+    if (c.ui.roll_pad_wrote == int(pad)) { c.ui.roll_pad_wrote = -1; c.ui.roll_wrote_length = 0; c.ui.roll_wrote_grew = false; } // a new press, or let go: its note stays
     if (!down || !c.track().used()) return;
     if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
     if (c.ui.recording && c.host.playing()) return; // played in live by Seq Record
@@ -368,6 +368,7 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         int v = t.layout == PadLayout::Levels ? level_velocity(pad) : velocity;
         const size_t before = c.pattern().events.size();
         const uint32_t length_before = c.pattern().length;
+        const bool free_before = c.pattern().free;
         roll_play(c, pad_key(c.project, t, pad), uint8_t(v));
         if (c.pattern().events.size() > before) { // written: Shift while it is held takes it back (issue 110)
             int at = roll_focus(c.pattern(), c.ui, lane);
@@ -376,6 +377,10 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
                 c.ui.roll_pad_wrote = int8_t(pad);
                 c.ui.roll_wrote = {e.tick, e.key, e.pitch};
                 c.ui.roll_wrote_length = length_before; // the length before this press: Shift takes any growth back
+                c.ui.roll_wrote_track = uint8_t(c.ui.track); // the record's owner: a selection change voids it
+                c.ui.roll_wrote_pattern = uint8_t(c.track().pattern);
+                c.ui.roll_wrote_free = free_before; // restored with the length
+                c.ui.roll_wrote_grew = c.pattern().length > length_before; // kept apart from the note's tick: the wheel may move it back inside
             }
         }
     }
@@ -384,6 +389,9 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         c.ui.held_note = int8_t(pad);
         c.ui.held_tick = int32_t(c.pattern().events[size_t(at)].tick);
         c.ui.held_row = int16_t(roll_row(c.pattern().events[size_t(at)], lane)); // the note's row kept, so a moved cursor cannot retarget the wheel
+        c.ui.held_key = c.pattern().events[size_t(at)].key;
+        c.ui.held_pitch = c.pattern().events[size_t(at)].pitch;
+        c.ui.held_slice = c.pattern().events[size_t(at)].slice;
         c.ui.held_track = uint8_t(c.ui.track);          // the track and pattern the note belongs to: a selection
         c.ui.held_pattern = uint8_t(c.track().pattern); // change invalidates the wheel gesture rather than retargeting it
     }
@@ -457,7 +465,7 @@ void soft(Context& c, int key) {
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
     if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
-    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), 1, spare_end(c.project, c.pattern(), c.track().pattern));
+    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), 1, spare_end(c.project, c.pattern(), c.track().pattern), roll_key_limit(c.track()));
 }
 } // namespace
 

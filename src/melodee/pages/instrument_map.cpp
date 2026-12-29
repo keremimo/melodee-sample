@@ -108,8 +108,8 @@ void zone_tiles(Paint& p, const LoadedSample& m, const KeyRow& k, float y, float
     }
 }
 
-// The keyboard: white keys in `white`, black ones in BG, each in `lit` when it is lit. Every key the same
-// width, inset half a pixel so a borderline shows between them and at the row's end.
+// The keyboard: white keys in `white`, black ones in BG, each in `lit` when it is lit. White keys share the
+// row's width, black ones are narrower (0.6x), inset half a pixel so a borderline shows between them and at the row's end.
 void keyboard(Paint& p, const KeyRow& k, float y, float h, juce::Colour white, const std::array<juce::Colour, 128>& lit, const std::array<bool, 128>& on,
               int ghost = -1, juce::Colour ghost_c = {}) {
     for (int n = k.lo; n <= k.hi; ++n)

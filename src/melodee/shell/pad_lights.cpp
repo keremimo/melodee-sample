@@ -530,7 +530,8 @@ Look step_edit_look(const PadScene& s, const Heard& snd, unsigned pad) {
     if (key < 0) return {};
     Look base;
     int chosen = selected_event(p, s.ui);
-    unsigned velocity = step_velocity_over(p, edit_caret(s.ui, p), key); // a spare step holds nothing; a long note rings over the caret
+    // In the spare steps nothing lights, even a note ringing over.
+    unsigned velocity = in_spare(s.ui, p) ? 0 : step_velocity_over(p, edit_caret(s.ui, p), key);
     if (chosen >= 0 && p.events[size_t(chosen)].key == key) base = white(full);
     else if (velocity) base = velocity_look(selected_index(s), velocity);
     else if (t.engine != EngineKind::Sampler || t.pads[unsigned(key - int(sampler_first_note)) % sampler_pads].used()) base = track(selected_index(s), faint);

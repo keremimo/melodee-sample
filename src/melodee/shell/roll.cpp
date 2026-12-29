@@ -56,9 +56,9 @@ void roll_put_caret(const Pattern& pattern, UiState& ui, uint32_t tick, unsigned
     const unsigned steps = pattern.steps(), q = pattern.q();
     if (tick / q >= steps && end_steps > steps) { // into the spare steps: the view may scroll past the pattern's end
         put_cursor(ui, steps - 1);
-        // Clamp to the last permitted spare step (end_steps - 1), the same bound roll_follow's view uses, so an
-        // endpoint exactly at end_steps stays visible instead of scrolling out of view.
-        ui.roll_spare = int16_t(std::min<unsigned>(tick / q, end_steps - 1));
+        // Held to the last spare step (roll_follow's bound); roll_at with it.
+        if (tick / q >= end_steps) tick = (end_steps - 1) * q;
+        ui.roll_spare = int16_t(tick / q);
         ui.roll_at = int32_t(tick);
         return;
     }
@@ -154,6 +154,19 @@ int roll_focus(const Pattern& pattern, const UiState& ui, int lane) {
     return at;
 }
 
+// The note the held pad wrote or focused, by its full identity (UiState::held_tick, held_row, held_key, held_pitch,
+// held_slice) - not whatever the cursor, moved along with the note's end, now sits on. The retained track and
+// pattern must still be the selection (`pattern_no`), or -1: a change mid-hold (MIDI Remote, a launch) invalidates
+// the identity rather than retargeting another pattern's note at the same tick and row. The slice matters: two
+// slices of one pad are two notes of one key and pitch.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no) {
+    if (ui.held_tick < 0 || ui.held_track != ui.track || ui.held_pattern != pattern_no) return -1;
+    for (size_t n = 0; n < p.events.size(); ++n)
+        if (int64_t(p.events[n].tick) == int64_t(ui.held_tick) && roll_row(p.events[n], lane) == int(ui.held_row)
+            && p.events[n].key == ui.held_key && p.events[n].pitch == ui.held_pitch && p.events[n].slice == ui.held_slice) return int(n);
+    return -1;
+}
+
 void roll_follow(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps) {
     int cursor = int(roll_caret(pattern, ui)), first = int(roll_first(pattern, ui, end_steps));
     const unsigned view = roll_view_steps(pattern, ui);
@@ -229,7 +242,7 @@ void roll_step(const Pattern& pattern, UiState& ui, int way, int lane, unsigned 
     roll_select(pattern, ui, lane);
 }
 
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop, unsigned end_steps) {
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop, unsigned end_steps, int key_limit) {
     uint32_t tick = roll_tick(pattern, ui, lane);
     roll_put_caret(pattern, ui, tick, end_steps); // keeps the caret in the spare steps when it is there
     int key = ui.roll_key, next = -1;
@@ -238,8 +251,8 @@ void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, int hop,
             if (way > 0 && k > key && (next < 0 || k < next)) next = k;
             if (way < 0 && k < key && (next < 0 || k > next)) next = k;
         });
-    // Up to 255, not 127: a sampler track's rows reach sampler_last_key (163); the row rendering enforces the track's own limit.
-    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? hop : -hop), 0, 255));
+    // Never past the track's own top (roll_key_limit): a kit's pad keys reach sampler_last_key, pitch rows stop at 127.
+    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? hop : -hop), 0, key_limit));
     roll_follow(pattern, ui, lane, end_steps);
     roll_select(pattern, ui, lane);
 }

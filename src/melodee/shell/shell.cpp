@@ -650,7 +650,7 @@ void Shell::press(Button b, bool pressed) {
     if (pressed && (b == Button::Minus || b == Button::Plus) && ui.shift && ui.page == PageId::Roll) {
         ui.shift_used = true;
         roll_pitch(context_.pattern(), ui, b == Button::Plus ? 1 : -1, roll_lane(context_.track()), 12,
-                   spare_end(context_.project, context_.pattern(), context_.track().pattern));
+                   spare_end(context_.project, context_.pattern(), context_.track().pattern), roll_key_limit(context_.track()));
         return;
     }
     const auto& page = page_spec(ui.page);
@@ -990,13 +990,22 @@ void Shell::wheel(int delta) {
 }
 
 void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
+    const uint16_t bit = uint16_t(1u << (pad % 16));
+    auto end_entry = [&] { // a release the entry pads may not see: the entry still ends (idempotent: entry_pad clears the bit first)
+        if (ui_.entry_held & bit) {
+            ui_.entry_held = uint16_t(ui_.entry_held & ~bit);
+            entry_let_go(context_);
+        }
+    };
     if (card_owns_controls(ui_)) { // the pads only play the selected track's sound
         if (down) ui_.held_pads |= 1u << pad; else ui_.held_pads &= ~(1u << pad);
         context_.play_pad(pad, down ? ui_.settings.velocity(velocity) : 0, down);
+        if (!down) end_entry(); // card mode skips the release net below
         return;
     }
     if (!down) {
         hit(pad, velocity, down);
+        end_entry(); // after hit(), so entry_pad's own release wins when it ran
         // Whatever took the release (another page's pads, the Loop grid, the Name sheet), the pad lets go of
         // all it started: its notes, the step it held on Steps, the pattern it held under Seq.
         context_.release_pad(pad);
