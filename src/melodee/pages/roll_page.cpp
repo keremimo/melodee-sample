@@ -175,9 +175,12 @@ void draw(Paint& p, const Snapshot& s) {
         p.fill(0, top + r * row_h, zone::width, row_h - 0.5f, shade ? colour::quiet : colour::surf);
         if (off) hatch45(p, gut, top + r * row_h, zone::width - gut, row_h, colour::line.withAlpha(0.7f)); // an off-scale row, hatched
         if (keyboard) {
-            juce::Colour key_c = is_root ? c : shade ? juce::Colour(0xff050505) : colour::text.withAlpha(0.65f);
+            // White keys ignore the palette, edged on a light one; the scale root keeps the track's colour.
+            juce::Colour key_c = is_root ? c : shade ? juce::Colour(0xff050505) : juce::Colour(0xffffffff);
             float kw = keys_w;
-            p.fill(0, top + r * row_h, kw, row_h - 0.5f, key_c, 0.5f);
+            const bool edged = palette().light && !shade && !is_root;
+            if (edged) p.fill(0, top + r * row_h, kw, row_h, colour::mid);
+            p.fill(0, top + r * row_h, edged ? kw - 0.5f : kw, row_h - 0.5f, key_c, 0.5f);
             if (shade) p.fill(kw - 0.5f, top + r * row_h, 0.5f, row_h, colour::text.withAlpha(0.7f)); // a stroke at the key's right end
             if (off) hatch45(p, 0, top + r * row_h, kw, row_h, colour::line.withAlpha(0.7f));
         }
