@@ -117,9 +117,9 @@ inline void roll_unmark(UiState& ui) { ui.roll_marked = 0; ui.roll_marking = fal
 bool roll_is_marked(const Pattern& pattern, const UiState& ui, size_t n);
 // The marked notes still in the pattern: their indexes in pattern.events, in order.
 std::vector<size_t> roll_marked_events(const Pattern& pattern, const UiState& ui);
-// Shift + wheel with no selection yet (the Context, shell/roll_edit.cpp): an event in focus is selected, else the
-// cursor jumps a beat (a bar when Q is a quarter or longer), stopping at the next event's tick when one comes first.
-bool roll_shift_wheel(Context& c, int way);
+// Shift + wheel: walks `way` detents, marking the note in focus at the start and at each detent (another pattern's
+// marks dropped first).
+void roll_mark_walk(const Pattern& pattern, UiState& ui, int way, unsigned pattern_index, int lane = -1, unsigned gain = 1);
 // The marked notes `way` steps of Q later (earlier), hopping over notes of the same row in their way; false when one
 // would leave the pattern. The cursor goes with them.
 bool roll_marks_move(Pattern& pattern, UiState& ui, int way);

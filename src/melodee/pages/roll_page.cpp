@@ -33,13 +33,12 @@
 // change), B1 back; a pad or a pot closes it. With Seq Record on while
 // playing, pads play in live. Shift + Play plays from the cursor's step,
 // Shift + Stop (stopped) puts the cursor to the pattern's start.
-// Shift + wheel on a note selects it (drawn with a white outline); on an empty
-// stop it jumps a beat (a bar when Q is a quarter or longer), stopping at the
-// next note when one comes first. The selected notes take the controls: the wheel
+// Shift + wheel marks notes one by one along the wheel's walk (drawn with a
+// white outline). Shift let go, the marked notes take the controls: the wheel
 // moves them a step of Q, Shift + wheel a row, Erase deletes, Mute mutes
 // (drawn hollow; again plays them), Note Repeat steps their ratchet, K1 and
 // K3 set all of them, K2 moves their velocities together; a Shift tap clears
-// the selection.
+// the marks.
 #include "melodee/engine/engine_host.h"
 #include "melodee/model/scales.h"
 #include "melodee/pages/common.h"

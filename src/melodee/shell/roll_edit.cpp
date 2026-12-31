@@ -220,43 +220,7 @@ bool roll_selection_wheel(Context& c, int way) {
     }
     if (!ui.shift) return false;
     ui.shift_used = true;
-    return roll_shift_wheel(c, way); // on an event: select it; else jump a beat (or bar), stopping at the next event
-}
-
-// Shift + wheel on Roll, no selection yet: an event in focus is selected (the marks become just it, as on
-// Step Edit); else the cursor jumps a beat (a bar when Q is a quarter or longer), stopping at the next
-// event's tick when one comes before the jump's end.
-bool roll_shift_wheel(Context& c, int way) {
-    auto& ui = c.ui;
-    const int lane = roll_lane(c.track());
-    auto& p = c.pattern();
-    int at = roll_focus(p, ui, lane);
-    if (at >= 0) { // on an event: select it
-        roll_unmark(ui);
-        ui.roll_mark_track = ui.track; ui.roll_mark_pattern = c.track().pattern;
-        const auto& e = p.events[size_t(at)];
-        ui.roll_marks[0] = {e.tick, e.key, e.pitch};
-        ui.roll_marked = 1;
-        c.notice(ui::Icon::Note, "1 note selected");
-        return true;
-    }
-    unsigned q = p.q();
-    unsigned beat = std::max(1u, c.project.beat_ticks(c.track().pattern));
-    unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
-    uint32_t jump = q < ticks_per_quarter ? beat : bar; // a beat while Q is finer than a quarter, else a bar
-    uint32_t from = roll_tick(p, ui, lane);
-    int64_t target = int64_t(from) + way * int64_t(jump);
-    for (const auto& e : p.events) { // the first event before the jump's end, if any
-        if (e.tick >= p.length) break; // past the end: retained, not drawn, not a stop
-        if (roll_row(e, lane) < 0) continue;
-        int64_t t = int64_t(e.tick);
-        if (way > 0 && t > int64_t(from) && t < target) target = t;
-        if (way < 0 && t < int64_t(from) && t > target) target = t;
-    }
-    const unsigned spare = spare_end(c.project, p, c.track().pattern);
-    roll_put_caret(p, ui, uint32_t(std::clamp<int64_t>(target, 0, int64_t(spare) * q - 1)), spare);
-    roll_follow(p, ui, lane, spare);
-    roll_select(p, ui, lane);
+    roll_mark_walk(c.pattern(), ui, way, c.track().pattern, lane, roll_wheel_gain(c, way));
     return true;
 }
 

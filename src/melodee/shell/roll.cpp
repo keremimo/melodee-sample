@@ -321,6 +321,21 @@ std::vector<size_t> roll_marked_events(const Pattern& pattern, const UiState& ui
     return out;
 }
 
+void roll_mark_walk(const Pattern& pattern, UiState& ui, int way, unsigned pattern_index, int lane, unsigned gain) {
+    if (ui.roll_mark_track != ui.track || ui.roll_mark_pattern != pattern_index) ui.roll_marked = 0;
+    ui.roll_mark_track = ui.track; ui.roll_mark_pattern = uint16_t(pattern_index);
+    auto mark = [&] {
+        int at = roll_focus(pattern, ui, lane);
+        if (at < 0 || roll_is_marked(pattern, ui, size_t(at)) || ui.roll_marked >= UiState::roll_marks_max) return;
+        ui.roll_marks[ui.roll_marked++] = mark_of(pattern.events[size_t(at)]);
+    };
+    if (!ui.roll_marking) { ui.roll_marking = true; mark(); } // the note the walk starts on
+    for (int n = std::abs(way); n > 0; --n) {
+        roll_step(pattern, ui, way > 0 ? 1 : -1, lane, gain);
+        mark();
+    }
+}
+
 bool roll_marks_move(Pattern& pattern, UiState& ui, int way) {
     if (!way) return false;
     const int64_t q = pattern.q(), length = pattern.length;

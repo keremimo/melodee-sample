@@ -8081,8 +8081,8 @@ void roll() {
     CHECK(binding_scope(project, ui, chance).kind == UndoScope::Kind::Pattern);
 }
 
-// Roll's selection: pads held + Shift mark the held keys' notes (roll_mark_keys), SELECT's Push marks the note in
-// focus (roll_toggle_mark); the marks then move, change pitch, mute, ratchet and go together.
+// Roll's selection: Shift + wheel marks notes along the wheel's walk; the marks then move, change pitch, mute,
+// ratchet and go together.
 void roll_marks() {
     Pattern p;
     p.length = 4 * 4 * ticks_per_quarter; // 64 steps of 1/16
@@ -8091,14 +8091,16 @@ void roll_marks() {
     const uint32_t s = sixteenth_ticks;
     UiState ui;
     ui.track = 3; ui.roll_key = 70; roll_put_tick(p, ui, 5 * s + 3 * s / roll_quarters);
-    roll_mark_keys(p, ui, 2, {60, 57});                           // step 6's C4 and step 8's A3
-    CHECK(ui.roll_marked == 2 && ui.roll_mark_track == 3 && ui.roll_mark_pattern == 2);
-    roll_put_tick(p, ui, 6 * s); ui.roll_key = 64;                 // the cursor onto step 6's E4
-    CHECK(roll_toggle_mark(p, ui, 2) == 1);
-    roll_put_tick(p, ui, 8 * s);                                  // the cursor onto step 8, as the walk left it
+    roll_mark_walk(p, ui, 1, 2);                                  // nothing at the start; onto step 6's C4
+    CHECK(ui.roll_marking && ui.roll_marked == 1 && ui.roll_mark_track == 3 && ui.roll_mark_pattern == 2);
+    roll_mark_walk(p, ui, 2, 2);                                  // E4, then the empty quarter after it
+    CHECK(ui.roll_marked == 2 && ui.step_cursor == 6 && ui.roll_at == int32_t(6 * s + s / roll_quarters));
+    roll_mark_walk(p, ui, 7, 2);                                  // step 8's A3
     CHECK(ui.roll_marked == 3 && roll_marked_events(p, ui).size() == 3);
-    CHECK(roll_selection(ui, 2) && roll_selected(ui, 2));         // a selection at once
+    CHECK(roll_selection(ui, 2) && !roll_selected(ui, 2));        // still marking
     CHECK(!roll_selection(ui, 1));                                // another pattern: none
+    ui.roll_marking = false;
+    CHECK(roll_selected(ui, 2));
     // The wheel: a step of Q later, the cursor with them.
     CHECK(roll_marks_move(p, ui, 1) && ui.step_cursor == 9);
     CHECK(p.events.size() == 5 && roll_marked_events(p, ui).size() == 3);
