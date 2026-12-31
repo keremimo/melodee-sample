@@ -105,7 +105,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for model in MODELS:
         if not model.is_file():
-            raise SystemExit(f"no {model.relative_to(ROOT)}: run python3 tools/dependencies.py")
+            raise SystemExit(f"no {model.relative_to(ROOT)}: tools/notes/convert_model.py makes it")
     for model in MODELS: # a model converted after dependency preparation must still match its pin
         if file_digest(model) != NOTES_MODEL_SHA256[model.stem]:
             raise SystemExit(f"{model.relative_to(ROOT)} checksum mismatch; tools/notes/convert_model.py makes it")
