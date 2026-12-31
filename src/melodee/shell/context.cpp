@@ -609,6 +609,7 @@ void Context::select_track(unsigned t) {
     stage_tick(UINT32_MAX); // a sound still waiting to load lands on the track it was turned on
     if (t % track_count != ui.track) ui.note_knobs = 0; // Record's knobs are the input's again
     if (t % track_count != ui.track) close_note_fx(ui); // a MIDI FX's full page, sheet or picker is its track's
+    if (t % track_count != ui.track) ui.spare_step = ui.roll_spare = -1; // the caret's spare steps were the other pattern's
     ui.track = uint8_t(t % track_count);
     ui.held_step = -1;
     ui.held_trig = false;
@@ -2252,6 +2253,7 @@ void Context::launch(unsigned t, unsigned p, LaunchAt at) {
         tr.chain_count = 0; chain_queued[t % track_count] = false;
         if (chain_lead == int(t % track_count)) chain_lead = -1;
     }
+    if (t % track_count == ui.track && tr.pattern != p % pattern_count) ui.spare_step = ui.roll_spare = -1; // as select_track
     tr.pattern = uint8_t(p % pattern_count);
     tr.off = false; // a launch ends off (sequence links)
     ui.lead_pattern = tr.pattern; // BPM per pattern: the one launched last leads
