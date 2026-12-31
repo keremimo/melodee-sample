@@ -7153,6 +7153,19 @@ unsigned step_entry_jobs() {
     button(SurfaceButton::Shift, false);
     pad(2, false);
     with([](Context& c) { c.ui.rec_armed = false; });
+    // Roll: Shift + Minus undoes, Shift + Plus redoes.
+    with([](Context& c) {
+        c.open(PageId::Roll);
+        Binding b; b.kind = Binding::Kind::FeelHumanize; b.min = b.max = 55;
+        c.apply(b, 55);
+        c.close_gesture();
+    });
+    button(SurfaceButton::Shift, true);
+    button(SurfaceButton::Minus, true); button(SurfaceButton::Minus, false);
+    check(pattern().feel.humanize != 55, "Roll: Shift + Minus undoes");
+    button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
+    check(pattern().feel.humanize == 55, "Shift + Plus redoes");
+    button(SurfaceButton::Shift, false);
     return failed;
 }
 

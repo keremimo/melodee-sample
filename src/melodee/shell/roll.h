@@ -165,11 +165,10 @@ bool roll_marks_span(const Pattern& pattern, const UiState& ui, int& low, int& h
 // `low` is held to 1 .. 127 - (high - low), so no note stops at 1 or 127 and the spacing stays. True when one changed.
 bool roll_marks_velocity(Pattern& pattern, const UiState& ui, int low);
 
-// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone. `hop`
-// semitones at once instead (Shift + Minus/Plus: an octave, 12); with hop > 1 the chord is skipped. `end_steps`
+// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone. `end_steps`
 // (spare_end): the caret stays in the spare steps when it is there, instead of being clamped back into the pattern.
 // `key_limit` (roll_key_limit): the cursor's key never passes the track's own top.
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, int hop = 1, unsigned end_steps = 0, int key_limit = 127);
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, unsigned end_steps = 0, int key_limit = 127);
 // Shift + B2's mode: the wheel walks steps of Q only, keeping the pitch, not stopping on the notes in them.
 void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane = -1);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.

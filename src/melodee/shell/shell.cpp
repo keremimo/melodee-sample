@@ -40,7 +40,6 @@
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/note_jobs.h"
 #include "melodee/shell/roll.h"
-#include "melodee/shell/spare_bar.h"
 #include "melodee/shell/mix_hub.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/stage_map.h"
@@ -643,14 +642,6 @@ void Shell::press(Button b, bool pressed) {
                 else leave.store(true);
             }
         }
-        return;
-    }
-    // Shift + Minus/Plus on Roll: an octave. After the modal handlers above, so the Name sheet's cursor,
-    // a question's answer and the other sheets keep Minus/Plus when they own the controls.
-    if (pressed && (b == Button::Minus || b == Button::Plus) && ui.shift && ui.page == PageId::Roll) {
-        ui.shift_used = true;
-        roll_pitch(context_.pattern(), ui, b == Button::Plus ? 1 : -1, roll_lane(context_.track()), 12,
-                   spare_end(context_.project, context_.pattern(), context_.track().pattern), roll_key_limit(context_.track()));
         return;
     }
     const auto& page = page_spec(ui.page);

@@ -468,7 +468,7 @@ void soft(Context& c, int key) {
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
     if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
-    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), 1, spare_end(c.project, c.pattern(), c.track().pattern), roll_key_limit(c.track()));
+    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), spare_end(c.project, c.pattern(), c.track().pattern), roll_key_limit(c.track()));
 }
 } // namespace
 
