@@ -459,6 +459,13 @@ void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, 
     if (c.host.playing()) start = uint32_t(std::max(c.host.position_of(ui.track), 0)) / q * q;
     else if (ui.page == PageId::Roll) start = roll_tick(p, ui, roll_lane(c.track()));
     else start = edit_caret(ui, p) * q;
+    if (!c.host.playing()) { // stopped: where the latest held note has grown to, not the cursor a step past it; within a step, a chord on its step
+        const UiState::AuditionNote* last = nullptr;
+        for (const auto& h : ui.audition)
+            if (h.held && h.track == ui.track && h.pattern == c.track().pattern && (!last || h.released > last->released)) last = &h;
+        if (last) start = last->tick + now_ticks(c, last->released) / q * q;
+        if (last && audition_looping(c) && p.length) start %= p.length;
+    }
     // Stopped: allow spare-step positions (the caret may be past the pattern's end); playing: clamp to the pattern.
     if (c.host.playing()) start = std::min(start, p.length ? p.length - 1 : 0);
     else start = std::min(start, uint32_t(spare_end(c.project, p, c.track().pattern)) * q);
