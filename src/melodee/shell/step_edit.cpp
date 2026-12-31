@@ -480,11 +480,13 @@ void entry_move(Context& c, int way) {
     caret_to(c, int(caret_of(c.pattern(), c.ui)) + way);
 }
 
-bool entry_select(Context& c) {
+bool entry_select(Context& c, int way) {
     auto& p = c.pattern();
     auto in = step_events(p, caret_of(p, c.ui));
-    if (!in.count) return false;
-    c.ui.step_event = uint8_t((unsigned(c.ui.step_event) + 1) % in.count); // the next of the step's events
+    const int next = int(std::min<unsigned>(c.ui.step_event, in.count ? in.count - 1 : 0)) + (way > 0 ? 1 : -1);
+    if (in_spare(c.ui, p) || next < 0 || next >= int(in.count)) return false; // past the step's events: the jump
+    c.ui.step_event = uint8_t(std::min(next, 255));
+    c.ui.entry_note = {}; // the selected event takes the cards
     return true;
 }
 
@@ -495,14 +497,16 @@ void entry_jump(Context& c, int way) {
     unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
     uint32_t jump = q < beat ? beat : bar; // a beat while Q is finer than a quarter, else a bar
     int64_t from = int64_t(caret) * q, target = from + way * int64_t(jump);
-    for (const auto& e : p.events) { // the first event before the jump's end, if any
+    for (const auto& e : p.events) { // the first event's step before the jump's end, if any (never the caret's own)
         if (e.tick >= p.length) break; // past the end: retained, not a stop
-        int64_t t = int64_t(e.tick);
+        int64_t t = int64_t(e.tick) / q * q;
         if (way > 0 && t > from && t < target) target = t;
         if (way < 0 && t < from && t > target) target = t;
     }
-    c.ui.entry_note = {};
+    entry_by_hand(c.ui);
     caret_to(c, int(target / q));
+    const unsigned count = in_spare(c.ui, p) ? 0 : step_events(p, caret_of(p, c.ui)).count;
+    if (way < 0 && count) c.ui.step_event = uint8_t(std::min(count - 1, 255u)); // back: onto the step's last event
 }
 
 void set_event_nudge(Context& c, int offset) {

@@ -7166,6 +7166,24 @@ unsigned step_entry_jobs() {
     button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
     check(pattern().feel.humanize == 55, "Shift + Plus redoes");
     button(SurfaceButton::Shift, false);
+    // Step Edit: Shift + wheel walks the caret step's notes, then jumps on past them (a beat at 1/16).
+    with([](Context& c) {
+        c.open(PageId::StepEdit);
+        c.ui.set_step_pads(false);
+        auto& p = c.pattern();
+        p.events.clear();
+        p.length = c.project.bar_ticks();
+        for (uint8_t key : {60, 64}) { Event e; e.key = key; e.length = p.q(); e.velocity = 100; p.add(e); }
+        c.ui.step_cursor = 0; c.ui.spare_step = -1; c.ui.step_event = 0;
+        c.sync_pattern(c.ui.track, c.track().pattern);
+    });
+    auto step_event = [&] { return with([](Context& c) { return unsigned(c.ui.step_event); }); };
+    button(SurfaceButton::Shift, true);
+    wheel(1);
+    check(caret() == 0 && step_event() == 1, "Shift + wheel: the step's next note");
+    wheel(1);
+    check(caret() == 4, "past its last note: a beat on");
+    button(SurfaceButton::Shift, false);
     return failed;
 }
 

@@ -132,9 +132,9 @@ void entry_move(Context& c, int way);
 // Shift + wheel: the caret one beat on (a bar when Q is a quarter or longer), stopping at the next event's
 // step when one comes before the beat's/bar's end; wraps round the pattern.
 void entry_jump(Context& c, int way);
-// Shift + wheel on an event: the step's events selected one by one (cycling), as Roll marks its notes with
-// Shift + wheel. False when the caret's step holds none, so the wheel jumps a beat or bar instead.
-bool entry_select(Context& c);
+// Shift + wheel: the step's next (`way` < 0: previous) event selected; false past its first or last, so the
+// wheel jumps a beat or bar instead.
+bool entry_select(Context& c, int way);
 // While a step entry's pad is held (PLAY), the wheel reshapes the note being added: its length one step of Q a
 // detent, the caret moving with its end (so it sits right after the note); turned below one step, the note's start
 // moves a step earlier instead. The shaped length belongs to the held note only: the next pad starts at K1's
