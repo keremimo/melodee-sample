@@ -23,8 +23,8 @@ Previous: [Exit and troubleshooting](exit-and-troubleshooting.md) · [Contents](
 | **−** / **+** | Octave, bank, or list. On Stage's **FX** and **MIDI FX**: the effect before or after. On Motion: the lane in hand. On the mixer: held, the card (**+**) or the strips (**−**). | Undo / redo. Hold **SHIFT** + **−**: the undo list. |
 | **SAMPLE RECORD** | On a kit: record onto a pad. On a keygroup, plug-in or MIDI track: record what you play as notes. On an audio track: its **INPUT**. With **SEQ** held: freeze clips. | Audio Recall: onto a pad on a kit, as notes on a keygroup, plug-in or MIDI track |
 | **SEQ RECORD** | Arm or stop recording | Recall |
-| **STOP** | Stop. Again while stopped: all notes off. | All notes off |
-| **PLAY** | Play from the start (on Song, from the cursor). Held while playing: Fill. | Continue |
+| **STOP** | Stop. Again while stopped: all notes off. | All notes off; stopped on Roll and Step Edit, also the cursor to the clip's start |
+| **PLAY** | Play from the start (on Song, from the cursor). Held while playing: Fill. | Continue; stopped on Roll and Step Edit, play from the cursor |
 
 Roll's marked notes are in [The clip editors](sequencing.md#the-clip-editors). The light
 show is in [Light show](basics.md#light-show).
