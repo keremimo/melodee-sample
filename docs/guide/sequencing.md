@@ -299,7 +299,8 @@ Roll is a piano roll. On a kit, each row is a pad.
 
 - Turn the encoder to walk through the notes of a step, low to high, then
   on to the next step. **−** / **+** walk the chord in the step, then move
-  the cursor's pitch a semitone.
+  the cursor's pitch a semitone. **SHIFT** + **B2** switches the encoder to
+  steps of Q only, past the notes (**WHEEL STEPS** in the header).
 - The note under the cursor is white and named in the header. The ruler shows
   the cursor's place in the track's colour: bar, beat and step (**3.4.2**).
 - To write notes with the pads, stop and press **SEQ RECORD** (its light
@@ -445,7 +446,9 @@ PLAY mode (step entry):
   you release the pads.
 - **B2** (**REST**) moves on without writing. **B3** (**BACKSPACE**) goes back
   and removes that step.
-- The encoder moves the caret through every bar.
+- The encoder moves the caret through every bar. **SHIFT** + encoder selects
+  the step's notes one by one, then jumps a beat (a bar when Q is a quarter
+  or longer), stopping at a step with notes.
 - **K1** length, **K2** velocity (Played uses your velocity), **K3** chance
   of what a pad writes.
 - After a pad writes, **K1**-**K3** set that pad's note on its step, its own
