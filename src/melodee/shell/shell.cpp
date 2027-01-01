@@ -1214,6 +1214,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     out.note_picture = context_.note_picture;
     out.jams = context_.jam_view;           // jam capture: JAMS on Song
     out.pattern = context_.pattern();
+    context_.held_grown(out.pattern); // a note Seq Record is writing grows while held
     for (unsigned t = 0; t < track_count; ++t)
         out.has_notes[t] = !patterns_->at[t][project_->tracks[t].pattern].empty();
     out.playing = host.playing();

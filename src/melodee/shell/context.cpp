@@ -826,20 +826,38 @@ void Context::record_release(int key) {
     }
     for (auto& h : held_notes) {
         if (h.key != key || h.track % track_count != ui.track % track_count) continue; // the same key on another track is its own
-        h.key = -1;
         auto& p = patterns.at[h.track % track_count][h.pattern % pattern_count];
-        int position = 0;
-        uint32_t ticks = 0;
-        if (!host.heard_place(h.track, hit_ns, position, ticks)) ticks = host.ticks();
-        int32_t held = int32_t(ticks - h.since); // let go before the first tick (an early hit): the shortest
-        for (size_t n = p.lower(h.tick); n < p.events.size() && p.events[n].tick == h.tick; ++n)
-            if (p.events[n].key == uint8_t(key) && p.events[n].pitch == int8_t(key >> 8) && p.events[n].slice == uint8_t(note_slice(key) + 1)) {
-                p.events[n].length = note_ticks(uint64_t(std::max<int32_t>(held, 1)));
-                sync_pattern(h.track, h.pattern);
-                break;
-            }
+        if (Event* e = held_event(p, h)) {
+            e->length = held_length(h, hit_ns);
+            sync_pattern(h.track, h.pattern);
+        }
+        h.key = -1;
         return;
     }
+}
+
+// The note a held key wrote in `p`, or null.
+Event* Context::held_event(Pattern& p, const Held& h) const {
+    for (size_t n = p.lower(h.tick); n < p.events.size() && p.events[n].tick == h.tick; ++n)
+        if (p.events[n].key == uint8_t(h.key) && p.events[n].pitch == int8_t(h.key >> 8) && p.events[n].slice == uint8_t(note_slice(h.key) + 1))
+            return &p.events[n];
+    return nullptr;
+}
+
+// A held note's length from its press to `ns`, both as heard; let go before the first tick (an early hit): the shortest.
+uint32_t Context::held_length(const Held& h, uint64_t ns) const {
+    int position = 0;
+    uint32_t ticks = 0;
+    if (!host.heard_place(h.track, ns, position, ticks)) ticks = host.ticks();
+    return note_ticks(uint64_t(std::max<int32_t>(int32_t(ticks - h.since), 1)));
+}
+
+void Context::held_grown(Pattern& p) const {
+    if (!host.playing()) return;
+    const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    for (const auto& h : held_notes)
+        if (h.key >= 0 && h.track % track_count == ui.track % track_count && h.pattern % pattern_count == project.tracks[ui.track % track_count].pattern % pattern_count)
+            if (Event* e = held_event(p, h)) e->length = held_length(h, now);
 }
 
 namespace {

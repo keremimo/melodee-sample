@@ -117,6 +117,9 @@ public:
     // Notes the take wrote that are still held: their length is what was played.
     struct Held { int32_t key = -1; uint8_t track = 0, pattern = 0; uint32_t tick = 0, since = 0; };
     std::array<Held, 16> held_notes {};
+    // The take's notes still held, in `p` (the selected pattern's copy for the screen): as long as held so far, as
+    // record_release() will make them.
+    void held_grown(Pattern& p) const;
     int take_track = -1, take_pattern = -1;
     bool in_take(unsigned t, unsigned p) const { return take_edit && take_track == int(t) && take_pattern == int(p); } // Seq Record on this pattern
     // Free length (shell/free_length.h): the take growing its pattern a bar at a time (track -1: none); whether the
@@ -1372,6 +1375,8 @@ private:
     unsigned tap_count = 0;
     void record(int key, int velocity, int cutoff = -1, uint8_t flags = 0); // cutoff: 16 Levels Filter's, kept with the note (roadmap P3); flags: the note's (step_tuned)
     void record_release(int key);
+    Event* held_event(Pattern& p, const Held& h) const;
+    uint32_t held_length(const Held& h, uint64_t ns) const;
     std::array<std::bitset<128>, track_count> pressure_taken {}; // keys whose PRESSURE lane took a press above none
 };
 

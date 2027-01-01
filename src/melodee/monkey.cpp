@@ -503,6 +503,20 @@ unsigned roll_script() {
     hit(5);
     key(61);
     expect(notes() == 2, "playing with Seq Record off, pads and keys write nothing");
+    { // Seq Record: a held pad's note grows on the screen while held
+        tap(B::SeqRecord);
+        auto snap = std::make_unique<Snapshot>();
+        auto longest = [](const Pattern& p) { uint32_t n = 0; for (const auto& e : p.events) n = std::max(n, e.length); return n; };
+        auto drawn = [&] { shell->snapshot(*snap, now); return longest(snap->pattern); };
+        const size_t before = notes();
+        pad(5, true);
+        wait(1600);
+        const uint32_t first = drawn();
+        wait(1600);
+        expect(notes() == before + 1 && first > longest(c.pattern()) && drawn() > first, "Seq Record: the held note grows on the screen");
+        pad(5, false);
+        tap(B::SeqRecord);
+    }
     tap(B::Stop);
     std::printf("MELODEE_MONKEY roll script: %u checks, %u failed\n", checked, failed);
     return failed;
