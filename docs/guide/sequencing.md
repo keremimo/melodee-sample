@@ -298,9 +298,11 @@ Roll is a piano roll. On a kit, each row is a pad.
 ![Roll](../images/screens/roll.png)
 
 - Turn the encoder to walk through the notes of a step, low to high, then
-  on to the next step. **−** / **+** walk the chord in the step, then move
-  the cursor's pitch a semitone. **SHIFT** + **B2** switches the encoder to
-  steps of Q only, past the notes (**WHEEL STEPS** in the header).
+  on to the next step. **SHIFT** + **B2** switches the encoder to steps of
+  Q only, past the notes (**WHEEL STEPS** in the header).
+- **−** / **+**: octave (kit: bank); the cursor follows.
+- Hold **−** and turn the encoder to jump to bar starts, hold **+** for bar
+  ends, into the spare steps while the clip can grow.
 - The note under the cursor is white and named in the header. The ruler shows
   the cursor's place in the track's colour: bar, beat and step (**3.4.2**).
 - To write notes with the pads, stop and press **SEQ RECORD** (its light
@@ -357,7 +359,8 @@ controls act on all the marked notes:
 ![Marked notes on Roll](../images/screens/rollmarks.png)
 
 - The encoder moves them a step. **SHIFT** + encoder moves them a row.
-- **−** / **+** move them an octave.
+- **−** / **+** move them an octave. Hold **−** or **+** and turn the
+  encoder to move them a bar.
 - **K1** and **K3** set their length and chance.
 - **SHIFT** + **K1** (**NUDGE**) moves them all early or late by the same
   number of ticks, off the grid. The card shows how far the note under the
@@ -380,8 +383,8 @@ controls act on all the marked notes:
 
 **SELECT**: to mark notes that are not next to each other, tap **SHIFT**
 twice quickly. The header shows **SELECT**, and the marks you had stay.
-The encoder and **−** / **+** move the cursor and leave the marked notes
-where they are; push the encoder to mark the note under the cursor, or to
+The encoder and **−** / **+** move the cursor (and the pads) and leave the
+marked notes where they are; push the encoder to mark the note under the cursor, or to
 unmark it. Tap **SHIFT** once to leave **SELECT**: the marked notes then
 take the controls as above.
 
@@ -510,7 +513,8 @@ In both modes:
   the rest later. The last step's notes fall off the end.
 - Otherwise **SHIFT** + **K1**–**K3** set the clip length in sixteenths
   (the **STEPS** card, up to 64), Q and time signature.
-- **−** / **+** change the octave (on a kit, the bank).
+- **−** / **+**: octave (kit: bank). Hold **−** and turn the encoder for
+  bar starts, **+** for bar ends.
 - Encoder push returns to the page Step Edit was opened from. **SEQ** or
   **SHIFT** + **SEQ** return to Scenes, Clips, Roll or Motion, whichever was
   open last on the track.

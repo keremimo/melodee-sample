@@ -132,6 +132,9 @@ void entry_move(Context& c, int way);
 // Shift + wheel: the caret one beat on (a bar when Q is a quarter or longer), stopping at the next event's
 // step when one comes before the beat's/bar's end; wraps round the pattern.
 void entry_jump(Context& c, int way);
+// Minus / Plus held + wheel on Roll and Step Edit: the caret to a bar's start (`ends`: Plus, its last step; bar_stop),
+// into the spare steps too; Roll stops at its ends, Step Edit wraps. Roll's marked notes move a bar instead.
+void caret_bar(Context& c, int way, bool ends);
 // Shift + wheel: the step's next (`way` < 0: previous) event selected; false past its first or last, so the
 // wheel jumps a beat or bar instead.
 bool entry_select(Context& c, int way);

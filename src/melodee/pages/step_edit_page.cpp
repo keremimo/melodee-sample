@@ -22,7 +22,8 @@
 // the lane's length). B2 REST moves the caret on without writing, B3 ERASE steps back and takes that step out, the
 // wheel moves it. Shift + B2 TIE ties the caret's notes into the next step, Shift + B3 INSERT puts an empty step at
 // the caret and moves the rest on (one undo each). Shift + K1-K3 otherwise: the pattern's length, Q, the time
-// signature. Minus / Plus the octave (a kit's bank). Push, Seq or Shift + Seq go back to the page under it.
+// signature. Minus / Plus the octave (a kit's bank); held + wheel bar starts (Minus) or ends (Plus). Push goes back
+// to the page it was opened from; Seq or Shift + Seq to Scenes, Clips, Roll or Motion, the one last open.
 // Picture (Steps' drawing round the caret's bar): each step's notes at their pitch on step_rows scale rows,
 // centred on the notes rendered in view (the page's own), taller for harder, a ratchet as
 // its hits, an accent's dot, a tie's arc, a slide's sign, a lock's square, a condition's ring, where it plays now;
@@ -699,9 +700,7 @@ void soft(Context& c, int key) {
 // Minus / Plus: the octave the pads play (a kit's bank).
 void nudge(Context& c, int way) {
     if (sounds_open(c.ui)) { sounds_track_step(c, way); return; } // the sounds of the next track
-    auto& t = c.track();
-    if (t.engine == EngineKind::Sampler) t.bank = uint8_t((t.bank + sampler_banks + way) % sampler_banks);
-    else octave(c, way);
+    pads_octave(c, way);
 }
 } // namespace
 

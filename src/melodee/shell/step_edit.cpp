@@ -509,6 +509,32 @@ void entry_jump(Context& c, int way) {
     if (way < 0 && count) c.ui.step_event = uint8_t(std::min(count - 1, 255u)); // back: onto the step's last event
 }
 
+void caret_bar(Context& c, int way, bool ends) {
+    if (c.ui.page == PageId::Roll && roll_marks_bar(c, way)) return;
+    if (seq_following(c)) return;
+    const auto& p = c.pattern();
+    const int64_t q = p.q(), bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    const unsigned end = spare_end(c.project, p, c.track().pattern);
+    if (c.ui.page == PageId::Roll) {
+        const int lane = roll_lane(c.track());
+        const int64_t tick = roll_tick(p, c.ui, lane), last = (int64_t(end) - 1) * q;
+        int64_t to = bar_stop(tick, bar, q, ends, way);
+        if (ends && to > last && tick < last) to = last; // a short last bar: its last step
+        if (to < 0 || to > last) return;
+        roll_put_caret(p, c.ui, uint32_t(to), end);
+        roll_follow(p, c.ui, lane, end);
+        roll_select(p, c.ui, lane);
+        return;
+    }
+    const int64_t tick = int64_t(caret_of(p, c.ui)) * q, last = (int64_t(end) - 1) * q;
+    int64_t to = bar_stop(tick, bar, q, ends, way);
+    if (ends && to > last && tick < last) to = last; // a short last bar: its last step
+    else if (to > last) to = ends ? std::min(bar - q, last) : 0; // on from the last: the first
+    else if (to < 0) to = ends ? last : last / bar * bar; // back from the first: the last, spare steps too
+    entry_by_hand(c.ui);
+    caret_to(c, int(to / q));
+}
+
 void set_event_nudge(Context& c, int offset) {
     auto& pattern = c.pattern();
     if (c.ui.page == PageId::Roll && roll_selected(c.ui, c.track().pattern)) { // the marked notes, by the lead's ticks

@@ -417,11 +417,19 @@ void Shell::usage_tick(uint32_t now) {
 
 // Each press on a page is one undo step of what the page edits, unless it kept
 // an edit of its own (parity phase 10); Shift and undo / redo themselves are not.
+namespace {
+// Roll's and Step Edit's Minus / Plus act as they are let go, so held they take the wheel (not in a sheet or the sounds).
+bool nudge_held(const UiState& ui) {
+    return (ui.page == PageId::Roll && !ui.sheet_open) || (ui.page == PageId::StepEdit && !sounds_open(ui));
+}
+} // namespace
+
 void Shell::button(Button b, bool pressed) {
     if (card_owns_controls(ui_)) { // SD card access (shell/card_access.h): B1, the question's B3, Play and Stop
         if (!pressed) { // a button held as the card went away lets go, doing nothing
             if (b == Button::Shift) ui_.shift = false;
             if (b == Button::TapTempo) tap.down = false;
+            if ((b == Button::Minus || b == Button::Plus) && (b == Button::Plus) == (edit_nudge.way > 0)) edit_nudge = {};
             if (b == Button::Play || b == Button::Stop) press(b, pressed);
             else let_go(context_, b);
             return;
@@ -439,7 +447,7 @@ void Shell::button(Button b, bool pressed) {
     // (b) step 6), and the mixer's Minus / Plus (held, the strips or the card: shell/mixer_channels.h).
     const bool release_acts = b == Button::Erase || b == Button::WheelPush
                            || (b == Button::Mute && !ui_.fx_panel && fx_door_chain(context_.project, ui_) >= 0)
-                           || ((b == Button::Minus || b == Button::Plus) && mixer_view.down) || (b == Button::TopRight && ui_.to_pads_hold.down);
+                           || ((b == Button::Minus || b == Button::Plus) && (mixer_view.down || edit_nudge.way)) || (b == Button::TopRight && ui_.to_pads_hold.down);
     if ((!pressed && !release_acts) || b == Button::Shift || ((b == Button::Minus || b == Button::Plus) && ui_.shift)) { press(b, pressed); return; }
     PageEdit step(context_, b, false);
     press(b, pressed);
@@ -466,6 +474,13 @@ void Shell::press(Button b, bool pressed) {
     }
     if ((b == Button::Minus || b == Button::Plus) && !pressed && mixer_view.down && (b == Button::Plus) == (mixer_view.way > 0)) {
         if (const int way = mixer_view_release(mixer_view); way && ui.page == PageId::Mixer) page_spec(ui.page).nudge(context_, way); // a tap
+        return;
+    }
+    if ((b == Button::Minus || b == Button::Plus) && !pressed && edit_nudge.way && (b == Button::Plus) == (edit_nudge.way > 0)) {
+        const int way = edit_nudge.way;
+        const bool tap = !edit_nudge.used && !ui.shift;
+        edit_nudge = {};
+        if (tap && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) page_spec(ui.page).nudge(context_, way);
         return;
     }
     if (b == Button::Play && !pressed && ui.fill) context_.fill(false); // Fill lasts while Play is held
@@ -747,6 +762,7 @@ void Shell::press(Button b, bool pressed) {
         else if (record_track_keys()) context_.record_octave(-1); // the source track's pads, while they play
         else if (pad_bank_move(context_, -1)) {}
         else if (ui.page == PageId::Mixer) mixer_view_press(mixer_view, -1, context_.now); // a tap nudges as it is let go; held, the strips
+        else if (nudge_held(ui)) edit_nudge = {-1, false}; // Roll, Step Edit: a tap as it is let go; held, the wheel a bar
         else page.nudge(context_, -1);
         break;
     case Button::Plus:
@@ -757,6 +773,7 @@ void Shell::press(Button b, bool pressed) {
         else if (record_track_keys()) context_.record_octave(1);
         else if (pad_bank_move(context_, 1)) {}
         else if (ui.page == PageId::Mixer) mixer_view_press(mixer_view, 1, context_.now); // held, the card
+        else if (nudge_held(ui)) edit_nudge = {1, false};
         else page.nudge(context_, 1);
         break;
     // The pads the tracks (Pad Bank held, a track move or copy): B2 MOVE, B3 COPY, B1 back (shell/pad_bank.h).
@@ -954,6 +971,11 @@ void Shell::wheel(int delta) {
     }
     if (seq_wheel(context_, delta)) return;     // Seq held: the tempo
     if (pad_bank_move(context_, delta)) return; // Pad Bank held: the wheel jumps banks
+    if (edit_nudge.way && nudge_held(ui_)) { // Minus / Plus held on Roll or Step Edit: bar starts (Plus: ends), marks a bar
+        edit_nudge.used = true;
+        for (int n = std::abs(delta); n > 0; --n) caret_bar(context_, delta > 0 ? 1 : -1, edit_nudge.way > 0);
+        return;
+    }
     if (sample_held_page(*project_, ui_) == PageId::Keys && prog_pads(context_.track())) { // Keys on Prog: the progression
         ui_.sample_used = true;
         if (!ui_.prog_storing) prog_wheel(context_, delta);

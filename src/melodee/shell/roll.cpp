@@ -242,16 +242,9 @@ void roll_step(const Pattern& pattern, UiState& ui, int way, int lane, unsigned 
     roll_select(pattern, ui, lane);
 }
 
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane, unsigned end_steps, int key_limit) {
-    uint32_t tick = roll_tick(pattern, ui, lane);
-    roll_put_caret(pattern, ui, tick, end_steps); // keeps the caret in the spare steps when it is there
-    int key = ui.roll_key, next = -1;
-    notes_on(pattern, tick, lane, [&](size_t, int k) { // the chord first
-        if (way > 0 && k > key && (next < 0 || k < next)) next = k;
-        if (way < 0 && k < key && (next < 0 || k > next)) next = k;
-    });
-    // Never past the track's own top (roll_key_limit): a kit's pad keys reach sampler_last_key, pitch rows stop at 127.
-    ui.roll_key = uint8_t(next >= 0 ? next : std::clamp(key + (way > 0 ? 1 : -1), 0, key_limit));
+void roll_key_move(const Pattern& pattern, UiState& ui, int rows, int lane, unsigned end_steps, int key_limit) {
+    roll_put_caret(pattern, ui, roll_tick(pattern, ui, lane), end_steps);
+    ui.roll_key = uint8_t(std::clamp(int(ui.roll_key) + rows, 0, key_limit));
     roll_follow(pattern, ui, lane, end_steps);
     roll_select(pattern, ui, lane);
 }

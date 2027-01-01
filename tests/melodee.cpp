@@ -7958,9 +7958,15 @@ void roll() {
     UiState ui;
     ui.step_cursor = 6; ui.roll_key = 60;
     CHECK(roll_focus(p, ui) >= 0 && p.events[size_t(roll_focus(p, ui))].key == 60);
-    roll_pitch(p, ui, 1); CHECK(ui.roll_key == 64);                           // Minus / Plus: the chord in the step first
-    roll_pitch(p, ui, 1); CHECK(ui.roll_key == 65 && roll_focus(p, ui) < 0);  // then a semitone
-    roll_pitch(p, ui, -1); CHECK(ui.roll_key == 64);                          // and back onto the chord's top
+    ui.roll_key = 64;
+    roll_key_move(p, ui, 16); CHECK(ui.roll_key == 80);                       // with the pads: a kit's bank
+    roll_key_move(p, ui, -16); CHECK(ui.roll_key == 64);
+    {   // Minus held + wheel: bar starts; Plus: bar ends (a bar 384 ticks, a step 24)
+        CHECK(bar_stop(0, 384, 24, false, 1) == 384 && bar_stop(500, 384, 24, false, 1) == 768);
+        CHECK(bar_stop(500, 384, 24, false, -1) == 384 && bar_stop(384, 384, 24, false, -1) == 0);
+        CHECK(bar_stop(0, 384, 24, true, 1) == 360 && bar_stop(360, 384, 24, true, 1) == 744);
+        CHECK(bar_stop(500, 384, 24, true, -1) == 360 && bar_stop(0, 384, 24, true, -1) == -24);
+    }
     const uint32_t q = sixteenth_ticks, quarter = q / roll_quarters;
     roll_step(p, ui, 1); // the wheel: past the chord's top, a quarter of the step on; no note there keeps the pitch
     CHECK(ui.step_cursor == 6 && ui.roll_at == int32_t(6 * q + quarter) && ui.roll_key == 64 && roll_focus(p, ui) < 0);
@@ -8276,10 +8282,7 @@ void roll_levels() {
     CHECK(at >= 0 && p.events[size_t(at)].key == lane && p.events[size_t(at)].pitch == 4);
     CHECK(roll_focus(p, ui) < 0);                                 // read as pad rows, nothing sits on 64
     ui.roll_key = int(sampler_first_note); CHECK(roll_focus(p, ui, lane) < 0); // pad 1's note is no row here
-    ui.roll_key = 60;
-    roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 64);         // the chord up
-    roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 67);
-    roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 68 && roll_focus(p, ui, lane) < 0); // then a semitone
+    ui.roll_key = 68;
     roll_step(p, ui, 16, lane); CHECK(ui.step_cursor == 4 && ui.roll_key == 62); // onto step 4's D4, four quarters a step
     roll_step(p, ui, 20, lane); CHECK(ui.step_cursor == 9 && ui.roll_key == 55);
     roll_step(p, ui, 4, lane); CHECK(ui.step_cursor == 10 && ui.roll_key == 55);

@@ -224,6 +224,19 @@ bool roll_selection_wheel(Context& c, int way) {
     return true;
 }
 
+bool roll_marks_bar(Context& c, int way) {
+    auto& ui = c.ui;
+    if (!selected(c) || ui.roll_select) return false;
+    c.touch_scope(pattern_scope(c.project, ui), marks_gesture | 2u);
+    const int64_t bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    if (!roll_marks_shift(c.pattern(), ui, way * bar)) { c.notice(ui::Icon::Ban, "No room here"); return true; }
+    const int lane = roll_lane(c.track());
+    c.sync_pattern(ui.track, c.track().pattern);
+    roll_follow(c.pattern(), ui, lane);
+    roll_select(c.pattern(), ui, lane);
+    return true;
+}
+
 void roll_shift_up(Context& c) {
     auto& ui = c.ui;
     if (ui.roll_marking) { // the marking done: the marks act now

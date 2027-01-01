@@ -7623,6 +7623,45 @@ unsigned undo_jobs() {
     check(pattern().events[0].key == 60 && pattern().feel.humanize == 77, "the octave undone");
     undo();
     check(pattern().feel.humanize != 77, "the next undo takes the edit before");
+    {   // Plus: the pads an octave, the cursor with them; Minus held + wheel: the next bar's start, no tap; Plus: the bar before's end
+        auto button = [&](SurfaceButton which, bool down) { shell.surface(button_event(which, down), now += 20); };
+        auto wheel = [&](int delta) { shell.surface(wheel_event(delta), now += 20); };
+        auto state = [&] { return shell.console(now, [](Context& c) {
+            return std::array<int64_t, 3> {c.track().octave, c.ui.roll_key, roll_tick(c.pattern(), c.ui, roll_lane(c.track()))}; }); };
+        const int64_t bar = shell.console(now, [](Context& c) {
+            roll_unmark(c.ui); c.track().octave = 3; c.ui.roll_key = 60; c.ui.step_cursor = 0; c.ui.roll_at = -1;
+            c.pattern().length = 2 * c.project.bar_ticks(c.track().pattern);
+            return int64_t(c.project.bar_ticks(c.track().pattern)); });
+        const int64_t q = pattern().q();
+        button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
+        check(state() == std::array<int64_t, 3> {4, 72, 0}, "Plus: the pads and the cursor an octave up");
+        button(SurfaceButton::Minus, true); wheel(1); button(SurfaceButton::Minus, false);
+        check(state() == std::array<int64_t, 3> {4, 72, bar}, "Minus + wheel: the next bar's start, no octave");
+        button(SurfaceButton::Plus, true); wheel(-1); button(SurfaceButton::Plus, false);
+        check(state() == std::array<int64_t, 3> {4, 72, bar - q}, "Plus + wheel back: the first bar's end, no octave");
+        const int kit = shell.console(now, [](Context& c) {
+            for (unsigned t = 0; t < track_count; ++t)
+                if (c.project.tracks[t].engine == EngineKind::Sampler) { c.select_track(t); break; }
+            c.open(PageId::Roll); c.track().bank = 0; c.ui.roll_key = 40;
+            return int(c.ui.track); });
+        button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
+        check(shell.console(now, [](Context& c) { return c.track().bank == 1 && c.ui.roll_key == 56; }), "a kit: Plus the next bank, the cursor 16 rows up");
+        shell.console(now, [kit](Context& c) { c.project.tracks[size_t(kit)].bank = 0; c.select_track(0); });
+        // Step Edit, Plus held + wheel: back from the first bar to the spare steps' last, on from there to the first bar's end
+        auto caret = [&] { return shell.console(now, [](Context& c) {
+            return std::array<int64_t, 2> {edit_caret(c.ui, c.pattern()), spare_end(c.project, c.pattern(), c.track().pattern)}; }); };
+        shell.console(now, [](Context& c) { c.open(PageId::StepEdit); c.ui.step_cursor = 0; });
+        button(SurfaceButton::Plus, true); wheel(-1);
+        const auto spare = caret();
+        check(spare[0] == spare[1] - 1 && spare[1] * q > 2 * bar, "Step Edit, Plus + wheel back from step 0: the spare steps' last");
+        wheel(1); button(SurfaceButton::Plus, false);
+        check(caret()[0] == (bar - q) / q, "on from the last: the first bar's end");
+        shell.console(now, [bar](Context& c) { c.pattern().length = uint32_t(bar / 2); c.ui.step_cursor = 0; });
+        button(SurfaceButton::Plus, true); wheel(-1); wheel(1); button(SurfaceButton::Plus, false);
+        check(caret()[0] == (bar - q) / q, "a clip shorter than a bar: on from the last, the bar's end in the spare steps");
+        shell.console(now, [bar](Context& c) { c.pattern().length = uint32_t(2 * bar); });
+        shell.console(now, [](Context& c) { c.open(PageId::Roll); });
+    }
     // The console's A on an empty place of Roll writes a note: a step of its own.
     {
         console::Console con(shell);

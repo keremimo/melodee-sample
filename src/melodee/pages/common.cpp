@@ -1201,6 +1201,13 @@ void octave(Context& c, int way) {
     }
     t.octave = int8_t(std::clamp(t.octave + way, 0, 7));
 }
+int pads_octave(Context& c, int way) {
+    auto& t = c.track();
+    const int bank = t.bank, oct = t.octave;
+    if (t.engine == EngineKind::Sampler) t.bank = uint8_t((t.bank + sampler_banks + way) % sampler_banks);
+    else octave(c, way);
+    return 16 * (int(t.bank) - bank) + 12 * (int(t.octave) - oct); // a bank is 16 pads
+}
 void no_wheel(Context&, int) {}
 void no_push(Context&) {}
 unsigned key_pages(const Snapshot& s, unsigned key, std::array<juce::String, 6>& names, unsigned& at) {

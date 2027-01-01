@@ -5,8 +5,9 @@
 // lane per pad, numbered as the pads are (the kit's bank in view). Each
 // note sits at its own tick for its own length, over bar lines, any number
 // to a step. The cursor is a step of Q (the wheel: through each chord's
-// notes, then the next step) and a pitch (Minus / Plus: the chord in the step, then a semitone);
-// the note there is in focus, drawn white, and the cards edit it (K1 length,
+// notes, then the next step) and a pitch (Minus / Plus: the pads' octave, a
+// kit's bank, the cursor with them; held + wheel bar starts or ends); the
+// note there is in focus, drawn white, and the cards edit it (K1 length,
 // K2 velocity, K3 chance; B2 again the TRIG row: K1 a ratchet's hits, drawn
 // along the note, K2 their velocity ramp, Shift + K2 a kit pad's pitch ramp).
 // Shift + K3 ZOOM: the view's width, 16 steps of Q until set (shell/roll.h roll_view_steps).
@@ -466,8 +467,9 @@ void soft(Context& c, int key) {
 
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
-    if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
-    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), spare_end(c.project, c.pattern(), c.track().pattern), roll_key_limit(c.track()));
+    if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: the pads)
+    const int rows = pads_octave(c, way), lane = roll_lane(c.track()); // as Step Edit's; the cursor follows the pads
+    if (rows && lane < 0) roll_key_move(c.pattern(), c.ui, rows, lane, spare_end(c.project, c.pattern(), c.track().pattern), roll_key_limit(c.track()));
 }
 } // namespace
 

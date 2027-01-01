@@ -165,10 +165,21 @@ bool roll_marks_span(const Pattern& pattern, const UiState& ui, int& low, int& h
 // `low` is held to 1 .. 127 - (high - low), so no note stops at 1 or 127 and the spacing stays. True when one changed.
 bool roll_marks_velocity(Pattern& pattern, const UiState& ui, int low);
 
-// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone. `end_steps`
-// (spare_end): the caret stays in the spare steps when it is there, instead of being clamped back into the pattern.
-// `key_limit` (roll_key_limit): the cursor's key never passes the track's own top.
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, unsigned end_steps = 0, int key_limit = 127);
+// The cursor's key `rows` up (down), held to 0 .. key_limit (roll_key_limit): with the pads when Minus / Plus move
+// them. `end_steps` (spare_end): the caret stays in the spare steps when it is there.
+void roll_key_move(const Pattern& pattern, UiState& ui, int rows, int lane = -1, unsigned end_steps = 0, int key_limit = 127);
+// The cursor's key a row up (down): roll_key_move by one, for a controller's row encoder.
+inline void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, unsigned end_steps = 0, int key_limit = 127) {
+    roll_key_move(pattern, ui, way > 0 ? 1 : -1, lane, end_steps, key_limit);
+}
+// Minus / Plus held + wheel `way`, from `tick`: Minus a bar's start (on: the next; back: this bar's, or the one
+// before when on it); Plus (`ends`) a bar's last step of `q` (on: this bar's, or the next when on it; back: the
+// previous bar's). May fall before 0 or past the pattern.
+inline int64_t bar_stop(int64_t tick, int64_t bar, int64_t q, bool ends, int way) {
+    const int64_t start = tick / bar * bar, end = start + bar - q;
+    if (!ends) return way > 0 ? start + bar : start < tick ? start : start - bar;
+    return way > 0 ? (tick < end ? end : end + bar) : start - q;
+}
 // Shift + B2's mode: the wheel walks steps of Q only, keeping the pitch, not stopping on the notes in them.
 void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane = -1);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.
@@ -202,6 +213,8 @@ void roll_flag(Context& c, uint8_t flag);
 // The selection's jobs with the Context: the wheel (moves; Shift: pitch, or marks while marking), Shift let go (marking
 // ends; a tap clears the marks), Mute and Note Repeat pressed (false when there is no selection: their own job).
 bool roll_selection_wheel(Context& c, int way);
+// Minus / Plus held + wheel with notes marked (not in SELECT): the marks a bar on (back); false with none.
+bool roll_marks_bar(Context& c, int way);
 // The wheel's pace on Roll (wheel_gain): 1 turned slowly, up to 64 turned fast.
 unsigned roll_wheel_gain(Context& c, int way);
 void roll_shift_up(Context& c);

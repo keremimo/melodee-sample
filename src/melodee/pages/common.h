@@ -176,6 +176,8 @@ void step_plugin_page(Context& c, unsigned entry, int way);
 // Defaults: pads play the selected track, Minus / Plus move its octave.
 void play_pad(Context& c, unsigned pad, uint8_t velocity, bool down);
 void octave(Context& c, int way);
+// Minus / Plus on Roll and Step Edit: the pads an octave (a kit: a bank); the rows their keys moved.
+int pads_octave(Context& c, int way);
 void no_wheel(Context&, int);
 void no_push(Context&);
 void play_soft(Context& c, int key); // B1-B3 open Stage on that section (Pads, Keys)
