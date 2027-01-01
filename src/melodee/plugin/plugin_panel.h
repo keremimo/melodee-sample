@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/controller/mappings.h"
 #include "melodee/model/limits.h"
 #include "melodee/plugin/plugin_screen.h"
 #include <algorithm>
@@ -32,7 +33,7 @@ struct PluginPanelParam {
     uint16_t steps = 0;  // the values it takes when fewer than plugin_param_max (Shift + wheel steps by one), else 0
     bool pinned = false; // on PINNED (plugin/pinned_params.h)
     int32_t index = -1;  // its index in the plug-in
-    char id[48] {};      // its stable id (PluginParamTarget::id)
+    char id[controller::mapping_id_cap] {}; // its stable id (PluginParamTarget::id), as long as a mapping's
 };
 
 struct PluginPanel {

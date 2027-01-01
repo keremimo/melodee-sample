@@ -5,6 +5,7 @@
 #include "melodee/engine/engine_host.h"
 #include "melodee/plugin/plugin_panel.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/shell/midi_route.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/note_jobs.h" // edit_loop_tap (the Loop button)
 #include "melodee/shell/pattern_name.h"
@@ -876,7 +877,7 @@ void LaunchkeyMk4::state_changed(uint32_t event, uint32_t time) {
         hide_temporary();
         show_track_name(false);
         set_tracks();
-        if (encoder_mode == EncoderMode::Plugin || encoder_mode == EncoderMode::Transport) set_encoders();
+        set_encoders(); // the Mixer and Sends pages follow the used tracks
         set_faders();
         set_pads();
     }
@@ -1479,12 +1480,13 @@ void LaunchkeyMk4::replay_capture(uint32_t now_ms) {
         if (now_ms - replay_start < e.at - replay_first_at) break; // not due yet
         if (e.down) { // a Note On: on the track selected now, remembered for its Note Off
             const unsigned t = context.ui.track % track_count;
-            const int key = pad_key(context.project, context.project.tracks[t], e.pad);
+            const auto& tr = context.project.tracks[t];
+            const int key = note_key(tr, int(drum_first_note + e.pad), context.midi_every_key(tr)); // the key MIDI-in played
             if (key >= 0) {
                 if (replay_key[e.pad] >= 0) context.midi_key(replay_track[e.pad], replay_key[e.pad], 0, false); // the pad's open note first
                 context.midi_key(t, key, e.velocity, true);
                 replay_key[e.pad] = key;          // its Note Off goes to the same track and key,
-                replay_track[e.pad] = uint8_t(t); // even after a track change or a re-resolved pad
+                replay_track[e.pad] = uint8_t(t); // even after a track change
             }
         } else if (replay_key[e.pad] >= 0) { // a Note Off: the pair its Note On went out on
             context.midi_key(replay_track[e.pad], replay_key[e.pad], 0, false);

@@ -224,7 +224,7 @@ void Context::switch_mapping_level(int slot) {
     PluginParamTarget target;
     if (!mapped_target(m, false, target)) { notice(ui::Icon::Ban, "Not this track"); return; }
     m.entry = target.entry;
-    m.set_id(target.id);
+    if (!m.set_id(target.id)) { notice(ui::Icon::Ban, "Id too long"); return; }
     if (!put_project_mapping(m)) { notice(ui::Icon::Ban, "Mappings full"); return; }
     ui.settings.maps[unsigned(slot) - cap] = controller::ParamMapping {};
     if (store) store->save_settings(ui.settings.text());
