@@ -60,9 +60,11 @@ std::vector<pid_t> spawned_children;
 pid_t poweroff_child = 0;        // the running poweroff child, 0 none; its exit status lands in poweroff_exit
 std::atomic<int> poweroff_exit {-1}; // exit status of the last finished poweroff child; -1 none
 pid_t suspend_child = 0;          // the running suspend child, 0 none (killed if no suspend was seen)
+std::atomic<int> suspend_exit {-1}; // exit status of the last finished suspend child; -1 none
 pid_t suspend_cancel_child = 0;   // the running suspend-job cancel child, 0 none; a new suspend waits for it
 pid_t usb_restore_child = 0;      // the running USB recovery child, 0 none; a new suspend waits for it
 pid_t stock_web_stop_child = 0;  // the running `systemctl stop az0x-webserver` child, 0 none/done
+bool stock_web_stopped = false;   // its stop child finished: bind on the next pass, not on the 10 s retry
 void reap_children() {
     for (auto it = spawned_children.begin(); it != spawned_children.end();) {
         int status = 0;
@@ -71,10 +73,10 @@ void reap_children() {
             const pid_t pid = *it;
             it = spawned_children.erase(it);
             if (pid == poweroff_child) { poweroff_child = 0; poweroff_exit.store(WIFEXITED(status) ? WEXITSTATUS(status) : 128, std::memory_order_relaxed); }
-            if (pid == suspend_child) suspend_child = 0;
+            if (pid == suspend_child) { suspend_child = 0; suspend_exit.store(WIFEXITED(status) ? WEXITSTATUS(status) : 128, std::memory_order_relaxed); }
             if (pid == suspend_cancel_child) suspend_cancel_child = 0;
             if (pid == usb_restore_child) usb_restore_child = 0;
-            if (pid == stock_web_stop_child) stock_web_stop_child = 0;
+            if (pid == stock_web_stop_child) { stock_web_stop_child = 0; stock_web_stopped = true; }
         } else
             ++it;
     }
@@ -130,7 +132,7 @@ bool request_suspend() {
     if (usb_restore_child) return false; // it must not overwrite this suspend's config
     pid_t pid = 0;
     // systemctl runs in the child's foreground - exec replaces the shell, so the tracked PID is systemctl itself
-    // and a withdrawal's kill leaves no orphaned systemctl to submit a suspend after the cancellation - so the
+    // and a cancellation's kill leaves no orphaned systemctl to submit a suspend afterwards - so the
     // ask stays tracked until the suspend or a failure. The wakeup enable is the working build's again: the
     // first file of each find batch, not all of them.
     if (!spawn_detached("sync; find /sys/devices/platform/fdd40000.i2c -path '*/power/wakeup' -exec sh -c 'echo enabled > \"$1\"' _ {} + 2>/dev/null; "
@@ -360,7 +362,7 @@ void MelodeeApp::move_now(const MoveInput& event) {
 
 void MelodeeApp::midi(const MidiPortInfo& port, const MidiPacket& packet) {
     const uint32_t now = now_ms();
-    if (packet.size && packet.bytes[0] < 0xF8) touched.store(now, std::memory_order_relaxed); // notes, not the clock
+    if (packet.size && (packet.bytes[0] < 0xF8 || packet.bytes[0] == 0xFA || packet.bytes[0] == 0xFB)) touched.store(now, std::memory_order_relaxed); // notes and Start/Continue, not the clock
     shell.midi(port, packet, now);
 }
 void MelodeeApp::midi_lost() { shell.midi_lost(); }
@@ -979,6 +981,18 @@ void MelodeeApp::service(Hardware& hardware) {
     reap_children();
     if (const int pe = poweroff_exit.exchange(-1, std::memory_order_relaxed); pe > 0) // the child failed: the stock app's fallback
         power_off_failed.store(true);
+    if (const int se = suspend_exit.exchange(-1, std::memory_order_relaxed); se > 0 && sleep_asked) {
+        // The suspend child exited non-zero and the MPC never slept (no clock drift was seen): the suspend
+        // failed. Recover now, not at the 30 s timeout, so a failing suspend neither freezes the shell's
+        // tick nor re-asks on a loop. A child we killed ourselves (wake, cancellation) lands here with
+        // sleep_asked already false and is ignored.
+        cancel_suspend_job(); // it may have submitted the job before failing
+        if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); }
+        else restore_usb_power();
+        usb_host_saved = -1;
+        shell.resumed();
+        sleep_asked = false;
+    }
     const uint32_t now = now_ms();
     const uint32_t boot = boot_ms();
     if (service_prev_at && boot - service_prev_boot > now - service_prev_at + 500) {
@@ -1017,7 +1031,9 @@ void MelodeeApp::service(Hardware& hardware) {
     if (!shows) { saver_since = 0; saver_stamp = 0; }
     const unsigned sleep_choice = shell.sleep_after(); // 0 Off, else index into screensaver::sleep_after + 1
     const uint32_t delay_ms = sleep_choice ? uint32_t(melodee::screensaver::sleep_after[(sleep_choice - 1) % melodee::screensaver::sleep_after.size()]) * 60000u : 0xFFFFFFFFu;
-    if (saver_since && !sleep_asked && now - saver_since > delay_ms) { saver_since = 0; shell.ask_sleep(saver_stamp); }
+    const bool card_busy = hardware.card.status().state != CardShareState::Home // lent to a computer
+                           || update_installing || melodee::update_running(uint8_t(shell.updates().phase())); // or an update installs
+    if (saver_since && !sleep_asked && now - saver_since > delay_ms && !card_busy && shell.may_ask_sleep(saver_stamp)) { saver_since = 0; shell.ask_sleep(saver_stamp); }
 
     keep_rest_off();
     if (wake_grace) { // the wake's first moments: absorb dropouts the transition itself costs, whenever they land
@@ -1062,18 +1078,18 @@ void MelodeeApp::service(Hardware& hardware) {
             sleep_asked = false;
         } // the press that wakes is swallowed below, by suspend_at
     }
-    // The ask runs in a child: if no suspend was seen within 30 s of it, or the sheet's STAY withdrew the request
+    // The ask runs in a child: if no suspend was seen within 30 s of it, or the sheet's STAY cancelled the request
     // after the child was already spawned, the child is killed and any queued systemd job cancelled, so it cannot
     // suspend while the user is working again; SLEEP re-arms and the USB role the child changed is restored.
     if (sleep_asked && (!shell.sleeping() || now_ms() - suspend_at > 30000)) {
-        const bool withdrawn = !shell.sleeping(); // STAY: the sheet already cleared its own state, no resume to report
+        const bool cancelled = !shell.sleeping(); // STAY: the sheet already cleared its own state, no resume to report
         if (suspend_child) { kill(suspend_child, SIGKILL); suspend_child = 0; }
         cancel_suspend_job(); // by numeric job ID, so the job cannot suspend the MPC later while the user works
         // One recovery child only: both helpers clear autosuspend, and a second would overwrite the first's pid.
         if (usb_host_saved == 1) { restore_usb_host(); shell.context().usb_port().want(true); }
         else restore_usb_power(); // autosuspend off on every recovery, whatever the USB role was
         usb_host_saved = -1;
-        if (!withdrawn) shell.resumed();
+        if (!cancelled) shell.resumed();
         sleep_asked = false;
     }
     // A short press of Power opens the Exit sheet - not the one that woke the MPC from sleep (within 2 s of
@@ -1412,16 +1428,17 @@ melodee::net::UsbLease* MelodeeApp::usb_lease() {
 // then told each pass what it shows. The card's folder is looked up once a second, and only while the card is home.
 void MelodeeApp::web_service(Hardware& hardware) {
     const uint32_t now = now_ms();
-    if (!web_running && (!web_tried_at || now - web_tried_at >= 10000)) {
+    if (!web_running && (!web_tried_at || stock_web_stopped || now - web_tried_at >= 10000)) {
         usb_lease(); // who may ask, before the page opens
         if (!web_tried_at) { // first pass: stop the stock listener, and only bind once it has finished
             stop_stock_web_server();
             web_tried_at = now ? now : 1;
         }
-        if (stock_web_stop_child) { // the stock listener may still hold port 80: try again in 10 s, but not forever
+        if (stock_web_stop_child) { // the stock listener may still hold port 80: bind once its stop has finished, on a hung stop after 30 s anyway
             if (now - web_tried_at > 30000) { kill(stock_web_stop_child, SIGKILL); stock_web_stop_child = 0; } // a hung stop: bind anyway
             else return;
         }
+        stock_web_stopped = false; // consumed: this pass binds; a failed bind retries on the 10 s guard
         web_tried_at = now ? now : 1;
         std::string error;
         web_running = web.start(error);

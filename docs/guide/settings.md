@@ -108,7 +108,8 @@ track without a cover shows the logo.
 screensaver shows), or **+5**, **+15**, **+30** or **+60 min** after the saver would
 show. Press the **POWER** button to wake up the MPC. The MPC doesn't suspend
 automatically while the sequencer plays, a sample take is armed or recording,
-or a render runs, just like the screensaver. Auto sleep is Off by default.
+or a render runs, just like the screensaver, nor while the SD card is lent to a
+computer or an update installs. Auto sleep is Off by default.
 
 ## Palette and Font
 

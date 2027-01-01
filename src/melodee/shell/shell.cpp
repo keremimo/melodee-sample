@@ -132,12 +132,34 @@ struct HitStamp {
 };
 } // namespace
 
+// Closes the Exit sheet and drops what it was asked to do.
+void Shell::close_exit() {
+    ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
+    leave_after_save = -1;
+    off_after_save = sleep_after_save = false;
+    exit_auto_ = false;
+}
+
+// Auto sleep opens the Exit sheet while the screensaver shows, so nobody sees it. The first input closes it, as STAY
+// does, and cancels a suspend already requested: the service thread stops the suspend it started. The sheet is
+// cleared here, together with the flag, because the service thread reads the cleared flag as cancelled and skips
+// resumed().
+bool Shell::dismiss_auto_sleep(uint32_t now) {
+    if (!ui_.exit_open || !exit_auto_) return false;
+    close_exit();
+    activity_stamp.store(now, std::memory_order_relaxed); // the input counts as activity all the same
+    sleep.store(false, std::memory_order_relaxed); // no suspend left pending
+    return true;
+}
+
 void Shell::midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
     ++context_.heavy_serial;
     context_.now = now;
-    if (packet.size && packet.bytes[0] < 0xF8) last_input_ = now; // notes and controllers, not the clock: the background save waits
-    if (packet.size && packet.bytes[0] < 0xF8) activity_stamp.store(now, std::memory_order_relaxed); // MIDI is activity too: it cancels a pending auto-sleep
+    const bool activity = packet.size && (packet.bytes[0] < 0xF8 || packet.bytes[0] == 0xFA || packet.bytes[0] == 0xFB); // notes, controllers, Start/Continue: not the clock or sensing
+    if (activity) last_input_ = now; // the background save waits
+    if (activity) activity_stamp.store(now, std::memory_order_relaxed); // MIDI is activity too: it cancels a pending auto-sleep
+    if (activity) dismiss_auto_sleep(now); // and closes the auto-sleep sheet, cancelling a suspend already asked, as a control does
     HitStamp stamp(context_, packet.timestamp_ns);
     midi_io.receive(context_, port, packet);
 }
@@ -186,13 +208,7 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
 
 void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
-    if (ui_.exit_open && exit_auto_ && !event.syncing) { // the auto-sleep sheet, opened under the screensaver where a hand cannot see it: the first control closes it, as STAY does (a syncing position reply is not a control)
-        ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
-        leave_after_save = -1;
-        off_after_save = sleep_after_save = false;
-        exit_auto_ = false;
-        activity_stamp.store(now, std::memory_order_relaxed); // the press counts as activity all the same
-        sleep.store(false, std::memory_order_relaxed); // no suspend left pending; the service thread's withdrawal path stops a child already spawned
+    if (!event.syncing && dismiss_auto_sleep(now)) { // a syncing position reply is not a control
         // A press only dismisses the sheet; a held control's release still falls through, so Loop, Mute and
         // Note Repeat do not stay held (their cleanup lives in the normal path below).
         const bool release = event.pad >= 0 ? !((event.midi.status & 0xf0) == 0x90 && event.midi.value > 0)
@@ -641,7 +657,7 @@ void Shell::press(Button b, bool pressed) {
         const uint8_t pick = ui.exit_pick % 4; // 0 STAY, 1 SLEEP, 2 POWER OFF, 3 MPC APP
         if (b == Button::WheelPush && !ui.exit_off && !ui.exit_sleep && pick != 1)
             b = pick == 3 ? Button::TopRight : pick == 2 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_sleep = ui.exit_saved = ui.exit_save_refused = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; exit_auto_ = false; sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
+        if (b == Button::TopLeft) { close_exit(); sleep.store(false, std::memory_order_relaxed); } // STAY: no suspend is left pending
         const bool want_sleep = b == Button::WheelPush && pick == 1 && !ui.exit_sleep; // once chosen, Push does not ask it again (as POWER OFF)
         if ((b == Button::TopMiddle || b == Button::TopRight || want_sleep) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;

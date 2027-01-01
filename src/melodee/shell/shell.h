@@ -153,6 +153,8 @@ public:
     // Any thread: input the shell's own paths do not see (the app's power key, a gamepad, the Move) counts as
     // activity too, so it cancels a pending auto-sleep ask exactly as a control on the MPC does.
     void note_activity(uint32_t now) { activity_stamp.store(now, std::memory_order_relaxed); }
+    // False on the activity stamp an automatic sleep failed on, until new input.
+    bool may_ask_sleep(uint32_t stamp) const { return int64_t(stamp) != sleep_failed_stamp.load(std::memory_order_relaxed); }
     void ask_sleep(uint32_t stamp) {
         sleep_ask_stamp.store(stamp, std::memory_order_relaxed);
         sleep_ask.store(true, std::memory_order_release); // the stamp first: lights() reads both under the acquire
@@ -210,6 +212,8 @@ private:
     std::string pad_summary() const;   // the last pad's Sample Mode values (phase 4)
     std::string p3_summary() const;    // roadmap P3: layers, loop crossfade, voices and their slots
     unsigned follows_total() const;    // roadmap P5: follow actions come on every track since start
+    bool dismiss_auto_sleep(uint32_t now); // the auto-sleep sheet closed by the first input, as STAY does; true when it was open
+    void close_exit(); // the Exit sheet and its pending leave, save wait or sleep choice cleared
     std::atomic<uint32_t> capture_kept {0}; // roadmap P5: notes the capture ring holds, for `status`
     std::atomic<uint32_t> loading_now {0}, load_us_now {0}; // the Loading sheet (bit 0) and samples left; the last parked build
     std::atomic<uint64_t> button_levels {0};
@@ -289,7 +293,8 @@ private:
     // Service thread: auto-sleep (the screensaver has shown long enough; controls and MIDI reset it). MIDI
     // thread acts on it in lights(): save, then suspend, as the Exit sheet's SLEEP.
     std::atomic<bool> sleep_ask {false};
-    bool exit_auto_ = false; // the Exit sheet was opened by the auto-sleep ask, not by a hand: any control closes it, as STAY does
+    std::atomic<int64_t> sleep_failed_stamp {-1}; // -1: none
+    bool exit_auto_ = false; // the Exit sheet was opened by Auto sleep, not by the user: any control closes it, as STAY does
     SampleLibrary* library_ = nullptr;
     unsigned library_seen = ~0u;
     std::array<int16_t, track_count> keyed_roots_sent = [] { std::array<int16_t, track_count> a {}; a.fill(60); return a; }(); // as the sampler starts

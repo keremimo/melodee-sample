@@ -357,6 +357,10 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (!start_seen) start_seen = now ? now : 1;
         if (ui_.starting && (!store_->start_waits() || now - start_seen >= start_most_ms)) ui_.starting = false;
         const auto exit_save = leave_after_save >= 0 ? context_.save_state(uint32_t(leave_after_save)) : Context::SaveState::Out;
+        if (leave_after_save >= 0 && exit_save == Context::SaveState::Refused && exit_auto_) { // nobody to read why
+            close_exit();
+            sleep_failed_stamp.store(sleep_saved_activity, std::memory_order_relaxed);
+        }
         if (leave_after_save >= 0 && exit_save == Context::SaveState::Refused) { // said why: Melodee stays, the sheet open
             leave_after_save = -1;
             off_after_save = ui_.exit_off = false;
@@ -374,17 +378,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     // MPC woke up from sleep: clear the Exit sheet's sleep state
     if (resume_ask.exchange(0)) {
         if (ui_.exit_open) {
-            ui_.exit_open = false;
-            ui_.exit_off = false;
-            ui_.exit_sleep = false;
-            ui_.exit_saved = false;
-            ui_.exit_save_refused = false;
-            ui_.exit_asked = false;
-            ui_.exit_unsaved = false; // a stale refusal from before the sleep must not skip a later Exit's save
-            leave_after_save = -1;
-            off_after_save = false;
-            sleep_after_save = false;
-            exit_auto_ = false;
+            if (exit_auto_) sleep_failed_stamp.store(sleep_saved_activity, std::memory_order_relaxed); // a wake stamps new activity first, a failed suspend does not
+            close_exit();
         }
     }
     overview_tick(context_);  // the Set Overview's Play: the project it opened played once it is in
@@ -396,11 +391,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         else if (off_after_save) power_off.store(true);
         else if (!sleep_after_save) leave.store(true); // MPC APP, the save refused: away all the same, as its tile warns
         else { // auto-sleep cancelled by input since the ask: close the sheet as STAY does, so no suspend or save wait is left pending
-            ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false;
-            leave_after_save = -1;
-            off_after_save = sleep_after_save = false;
-            exit_auto_ = false;
-            sleep.store(false, std::memory_order_relaxed); // withdraw a suspend the recheck already asked, if any
+            close_exit();
+            sleep.store(false, std::memory_order_relaxed); // cancel a suspend the recheck already asked, if any
         }
     }
     context_.note_key_tick(); // SCALE (MIDI FX) on the project's key
@@ -532,7 +524,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     unsigned presses = power.load(std::memory_order_relaxed);
     if (presses != power_seen) { // a second press while it is open closes it, as B1 STAY does
         power_seen = presses;
-        if (ui_.exit_open) { ui_.exit_open = ui_.exit_off = ui_.exit_sleep = ui_.exit_saved = ui_.exit_save_refused = ui_.exit_asked = ui_.exit_unsaved = false; leave_after_save = -1; off_after_save = sleep_after_save = false; exit_auto_ = false; sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
+        if (ui_.exit_open) { close_exit(); sleep.store(false, std::memory_order_relaxed); } // closed: no suspend is left pending
         else { // the wheel starts on STAY; where the device asked to shut down (Ableton Move), on POWER OFF
             ui_.exit_asked = power_asked.load(std::memory_order_relaxed);
             ui_.exit_pick = ui_.exit_asked ? 2 : 0; // POWER OFF is the third of four picks now
@@ -542,15 +534,16 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
 
     // Auto-sleep
     { const bool asked = sleep_ask.exchange(false, std::memory_order_acq_rel); // input after the request invalidates it
-      const bool fresh = activity_stamp.load(std::memory_order_acquire) == sleep_ask_stamp.load(std::memory_order_acquire);
-      if (asked && fresh && !ui_.exit_open && leave_after_save < 0
+      const uint32_t stamp = activity_stamp.load(std::memory_order_acquire); // the one the freshness check passes on
+      const bool fresh = stamp == sleep_ask_stamp.load(std::memory_order_acquire);
+      if (asked && fresh && may_ask_sleep(stamp) && !ui_.exit_open && leave_after_save < 0
           && ui_.ask == UiState::Ask::None && !ui_.name.open()) { // not over a question or the Name sheet: they own the controls
         ui_.exit_open = true;
         ui_.exit_pick = 1;
         ui_.exit_sleep = true;
         sleep_after_save = true;
         exit_auto_ = true; // opened by the ask, not by a hand: the next control closes it (Shell::surface)
-        sleep_saved_activity = activity_stamp.load(std::memory_order_acquire); // input after the ask cancels the suspend
+        sleep_saved_activity = stamp; // input after the ask cancels the suspend
         context_.send({Command::Type::Stop});
         context_.send({Command::Type::AllNotesOff, 255});
         ProjectStore::View v;

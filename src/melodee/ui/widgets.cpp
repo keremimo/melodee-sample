@@ -128,10 +128,11 @@ void star(Paint& p, float cx, float cy, float r, juce::Colour c) {
 template <size_t N>
 static void key_tiles_n(Paint& p, const std::array<KeyTile, N>& tiles, float y, float h) {
     float column = zone::width / float(N);
+    const float margin = N == 4 ? 4 : 6; // smaller gaps for narrower tiles
     for (size_t n = 0; n < tiles.size(); ++n) {
         const auto& t = tiles[n];
         if (t.icon == Icon::None) continue;
-        float x = n * column + 6, w = column - 12, cx = x + w / 2;
+        float x = n * column + margin, w = column - 2 * margin, cx = x + w / 2;
         auto ground = t.primary && !t.off ? colour::raised : colour::panel;
         auto ink = t.off ? colour::dim : t.danger ? colour::rec : t.primary ? t.colour : colour::mid;
         auto sub_ink = t.off ? colour::dim : colour::mid;
