@@ -14,7 +14,7 @@
 
 namespace melodee::console {
 
-ActionList actions_for(const Project& project, const UiState& ui, const std::array<std::array<char, 24>, 3>& soft) {
+ActionList actions_for(const Project& project, const UiState& ui, const std::array<std::array<char, 24>, 3>& soft, int pin_slot) {
     ActionList out;
     auto add = [&](ActionItem::Kind kind, unsigned index, const char* name, const char* key, bool danger = false, bool shift = false,
                    unsigned with = 0) {
@@ -57,7 +57,7 @@ ActionList actions_for(const Project& project, const UiState& ui, const std::arr
     }
     // HERE: the page's own jobs (shell/menu.h), their MPC shortcuts left out: the controller has none of them.
     std::array<MenuItem, menu_here_max> here {};
-    const unsigned n = menu_here(project, ui, here);
+    const unsigned n = menu_here(project, ui, here, pin_slot);
     for (unsigned k = 0; k < n; ++k) add(Kind::Here, k, here[k].name, "", here[k].danger);
     if (!sheet) {
         // The page's chords: a button held round another (shell/shell.cpp's), named by what they do.

@@ -459,7 +459,7 @@ void Console::open_actions(uint32_t now) {
     const auto labels = row_seen().labels;
     state.list = shell.console(now, [&](Context& c) {
         if (c.ui.menu) c.ui.menu = menu_closed;
-        return actions_for(c.project, c.ui, labels);
+        return actions_for(c.project, c.ui, labels, plugin_pin_slot(c.project, c.ui, c.pattern()));
     });
     state.actions = state.list.count > 0;
     state.action = state.action_top = 0;

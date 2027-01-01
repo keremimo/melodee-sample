@@ -174,8 +174,11 @@ public:
     // Melodee, or it is not open. Any thread.
     bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
     // The parameter on `slot` of the entry's pages (PluginLayout::slots) pinned onto PINNED, or off it
-    // (plugin/pinned_params.h): written to the card and laid out again on the rack's thread. MIDI thread.
-    void pin(unsigned entry, unsigned slot);
+    // (plugin/pinned_params.h): written to the card and laid out again on the rack's thread; false when there is
+    // none. MIDI thread. pin_done(): each pin's outcome once, for the shell's notice.
+    struct PinDone { bool ok = false, pinned = false; std::string name; };
+    bool pin(unsigned entry, unsigned slot);
+    bool pin_done(PinDone& out);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
@@ -306,7 +309,7 @@ private:
     void sleep(unsigned entry, uint32_t generation, std::chrono::steady_clock::time_point until, bool wait);
     void switch_program(unsigned entry, uint32_t generation, int program);
     void find_presets(unsigned entry, uint32_t generation); // a CLAP plug-in's, once it plays
-    void toggle_pin(unsigned entry, uint32_t generation, unsigned slot); // pin(), on the rack's thread
+    bool toggle_pin(unsigned entry, uint32_t generation, int index, PinDone& done); // pin(), on the rack's thread
     std::vector<int> pinned_of(PluginHandle& handle, std::vector<PinnedPlugin>& pins); // its pins' indices; problems said
     std::string use_plugin_home();                  // before a plug-in opens: $HOME on the card; it ("" no card)
     void list(const std::string& folder, const std::string& row, int32_t row_id); // `row` as in browse()
@@ -407,6 +410,7 @@ private:
     std::set<std::string> companion_stopped;
     std::vector<std::string> screen_notices;
     std::vector<std::string> reload_notices;        // plug-ins opened again as their file changed (under `lock`)
+    std::vector<PinDone> pins_done;                 // pin()'s outcomes (under `lock`)
     uint32_t watch_last = 0;                        // when watch_files() last looked (rack's thread)
     std::map<std::string, std::vector<std::string>> screen_problems;
     std::string screen_problems_written;

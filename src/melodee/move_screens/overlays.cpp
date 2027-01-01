@@ -8,6 +8,7 @@
 #include "melodee/move_screens/move_screens.h"
 #include "melodee/pages/ask_words.h"
 #include "melodee/pages/common.h"
+#include "melodee/shell/bindings.h"
 #include "melodee/shell/history_list.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/levels_keys.h"
@@ -208,7 +209,7 @@ void menu_sheet(Screen& s, const Snapshot& snap) {
     s.clear();
     if (snap.ui.menu == 1) { // HERE: the page's jobs
         std::array<MenuItem, menu_here_max> items {};
-        const unsigned count = menu_here(snap.project, snap.ui, items);
+        const unsigned count = menu_here(snap.project, snap.ui, items, plugin_pin_slot(snap.project, snap.ui, snap.pattern));
         rail(s, "MENU", {}, "HERE");
         std::vector<Row> rows;
         for (unsigned n = 0; n < count; ++n) rows.push_back({items[n].name, {}, false, false, false});

@@ -30,14 +30,12 @@ unsigned here_count(Context& c) {
     return menu_here(c.project, c.ui, items, pin_slot(c));
 }
 
-// K1's plug-in parameter onto PINNED, or off it: the rack lays its pages out again; the knobs pick up anew.
+// K1's plug-in parameter onto PINNED, or off it: the rack lays its pages out again and says how it went
+// (Context::companion_requests).
 void pin_k1(Context& c) {
     const int slot = pin_slot(c);
     if (slot < 0 || !c.plugins) return;
-    const auto& card = c.ui.plugin_panel.params[0];
-    c.plugins->pin(c.ui.plugin_panel.entry, unsigned(slot));
-    for (auto& pot : c.ui.pots) { pot.engaged = false; pot.bound = 0; }
-    c.notice(ui::Icon::Pin, std::string(card.pinned ? "Unpinned " : "Pinned ") + card.name);
+    if (!c.plugins->pin(c.ui.plugin_panel.entry, unsigned(slot))) c.notice(ui::Icon::Ban, "Pin failed");
 }
 
 // GO: a place opens as its own key opens it.

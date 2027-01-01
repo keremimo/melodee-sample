@@ -444,7 +444,7 @@ void Context::midi_program(uint16_t tracks, unsigned place) {
 
 // Companion screens (plugin/companion_screen.h) ask; the shell makes the change as a pot turn on the plug-in's card
 // makes it (apply(): a frozen track's question, one undo step per control) or as PRESETS picks a program. One asked of
-// a plug-in replaced since is dropped. And whose screen stopped, said once (why: in the log).
+// a plug-in replaced since is dropped. And whose screen stopped, said once (why: in the log), and how a pin went.
 void Context::companion_requests() {
     static std::vector<ScreenRequest> asked; // the MIDI thread's, its room kept
     asked.clear();
@@ -458,6 +458,9 @@ void Context::companion_requests() {
     }
     if (const auto name = plugins->screen_notice(); !name.empty()) notice(ui::Icon::Warn, notice_name(name) + " screen stopped");
     if (const auto name = plugins->reload_notice(); !name.empty()) notice(ui::Icon::Plug, notice_name(name) + " reloaded"); // its file changed on the card
+    for (PluginRack::PinDone pin; plugins->pin_done(pin);)
+        if (!pin.ok) notice(ui::Icon::Ban, "Pin failed");
+        else notice(ui::Icon::Pin, std::string(pin.pinned ? "Pinned " : "Unpinned ") + notice_name(pin.name));
 }
 
 ScreenView Context::plugin_screen_view() {
@@ -732,6 +735,10 @@ void Context::plugins_tick(uint32_t at) {
         for (unsigned k = 0; k < 3; ++k) // its screen puts another value on the knob (a MIDI FX's, another set of a module's)
             if (was.screen_params[k] != now_there.screen_params[k] || was.screen_set.set != now_there.screen_set.set
                 || was.screen_set.cells[k].kind != now_there.screen_set.cells[k].kind)
+                release(ui.pots[k]);
+    if (const auto& now_there = ui.plugin_panel; was.entry == entry && !was.screen && !now_there.screen)
+        for (unsigned k = 0; k < 3; ++k) // another parameter on the knob's slot (its pages laid out again: a pin)
+            if (was.params[k].used != now_there.params[k].used || was.params[k].index != now_there.params[k].index)
                 release(ui.pots[k]);
     ui.plugin_row[size_t(entry)] = ui.plugin_panel.row; // clamped to its rows
     plugin_screen_first(project, ui); // a plug-in just picked: its own screen once it is open (shell/screen_view.h)

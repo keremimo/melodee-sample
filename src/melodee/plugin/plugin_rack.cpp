@@ -314,9 +314,12 @@ void param_names(juce::AudioPluginInstance& instance, std::vector<std::string>& 
 bool read_pins_file(const std::string& card_top, std::vector<PinnedPlugin>& pins, std::map<std::string, std::vector<std::string>>& problems) {
     pins.clear();
     if (card_top.empty()) return true;
-    const std::string text = text_of(fs::path(card_top) / "Melodee" / "Plugin Pages" / pinned_file, 256 << 10);
+    const fs::path path = fs::path(card_top) / "Melodee" / "Plugin Pages" / pinned_file;
+    std::error_code e;
+    if (!fs::exists(path, e) && !e) { problems.erase(pinned_file); return true; }
+    const std::string text = text_of(path, 256 << 10);
     std::string why;
-    if (text.empty()) { problems.erase(pinned_file); return true; }
+    if (text.empty()) { problems[pinned_file] = {"not readable, or over 256 KB"}; return false; }
     if (!read_pins(text, pins, why)) { problems[pinned_file] = {why}; return false; }
     problems.erase(pinned_file);
     return true;
@@ -1808,7 +1811,13 @@ void PluginRack::run() {
         }
         case Job::Kind::Program: switch_program(job.entry, job.generation, job.id); break;
         case Job::Kind::Presets: find_presets(job.entry, job.generation); break;
-        case Job::Kind::Pin: toggle_pin(job.entry, job.generation, unsigned(job.id)); break;
+        case Job::Kind::Pin: {
+            PinDone done;
+            done.ok = toggle_pin(job.entry, job.generation, job.id, done);
+            std::lock_guard<std::mutex> held(lock);
+            pins_done.push_back(std::move(done));
+            break;
+        }
         }
         flush_opening(); // the looks are over, or stop for other work
         free_retired();
@@ -2381,15 +2390,26 @@ void PluginRack::load(const Job& job) {
 
 // Rack thread: a CLAP plug-in's presets, looked for once it plays (the first time, Surge XT's on the card take a
 // while: thousands of files), then PRESETS' programs.
-void PluginRack::pin(unsigned entry, unsigned slot) {
-    if (entry >= max_plugins) return;
+bool PluginRack::pin(unsigned entry, unsigned slot) {
+    if (entry >= max_plugins) return false;
     uint32_t generation = 0;
+    int index = -1;
     {
         std::lock_guard<std::mutex> held(lock);
-        if (!live_ready(entry)) return;
+        auto* h = live_ready(entry);
+        if (!h || (index = h->layout.at(slot)) < 0) return false;
         generation = entries[entry].generation;
     }
-    push({Job::Kind::Pin, entry, generation, {}, 0, int32_t(slot)});
+    push({Job::Kind::Pin, entry, generation, {}, 0, index});
+    return true;
+}
+
+bool PluginRack::pin_done(PinDone& out) {
+    std::lock_guard<std::mutex> held(lock);
+    if (pins_done.empty()) return false;
+    out = std::move(pins_done.front());
+    pins_done.erase(pins_done.begin());
+    return true;
 }
 
 std::vector<int> PluginRack::pinned_of(PluginHandle& handle, std::vector<PinnedPlugin>& pins) {
@@ -2403,29 +2423,30 @@ std::vector<int> PluginRack::pinned_of(PluginHandle& handle, std::vector<PinnedP
     return out;
 }
 
-// The parameter on `slot` of the entry's pages pinned last, or unpinned, in the card's pins file; then every open
+// Parameter `index` of the entry's plug-in pinned last, or unpinned, in the card's pins file; then every open
 // instance of that plug-in is laid out again (its pages, not the plug-in, reloaded). A pins file that is there and
-// does not read is left as it is (problems.txt says why).
-void PluginRack::toggle_pin(unsigned entry, uint32_t generation, unsigned slot) {
+// does not read, or is not written, is left as it is, and so are the layouts (problems.txt says why a file does not
+// read).
+bool PluginRack::toggle_pin(unsigned entry, uint32_t generation, int index, PinDone& done) {
     PluginHandle* h = nullptr;
     std::string top;
-    int index = -1;
     {
         std::lock_guard<std::mutex> held(lock);
         h = entries[entry].generation == generation ? live_ready(entry) : nullptr;
-        if (h) index = h->layout.at(slot);
         top = card_top;
     }
-    if (!h || index < 0 || top.empty()) return;
+    if (!h || index < 0 || index >= h->instance->getParameters().size() || top.empty()) return false;
     std::vector<PinnedPlugin> pins;
-    if (!read_pins_file(top, pins, page_problems)) { write_page_problems(top); return; }
+    if (!read_pins_file(top, pins, page_problems)) { write_page_problems(top); return false; }
     std::vector<std::string> names, ids;
     param_names(*h->instance, names, ids);
-    melodee::toggle_pin(pins, h->who, index, names, ids);
+    done.pinned = melodee::toggle_pin(pins, h->who, index, names, ids);
+    done.name = names[size_t(index)];
     std::error_code e;
     const fs::path folder = fs::path(top) / "Melodee" / "Plugin Pages";
     fs::create_directories(folder, e);
-    std::ofstream(folder / pinned_file, std::ios::binary | std::ios::trunc) << write_pins(pins);
+    const std::string text = write_pins(pins);
+    if (!write_whole((folder / pinned_file).string(), text.data(), text.size())) return false;
     std::vector<PluginHandle*> same; // handles are freed only on this thread
     {
         std::lock_guard<std::mutex> held(lock);
@@ -2444,6 +2465,7 @@ void PluginRack::toggle_pin(unsigned entry, uint32_t generation, unsigned slot) 
     }
     write_page_problems(top);
     changed();
+    return true;
 }
 
 void PluginRack::find_presets(unsigned entry, uint32_t generation) {
