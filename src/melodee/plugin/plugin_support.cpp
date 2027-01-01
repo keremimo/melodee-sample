@@ -98,6 +98,7 @@ bool ensure_plugin_support() {
         return true;
     }
     if (!melodee_plugin_support || !melodee_plugin_support_end) return true; // a build without the pack
+    if (+melodee_plugin_support == +melodee_plugin_support_end) return true; // an empty pack (build-host.sh's)
     fs::path into = support_root();
     std::error_code error;
     fs::remove_all(into, error);

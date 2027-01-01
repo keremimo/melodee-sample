@@ -780,6 +780,16 @@ void MelodeeApp::read_machine(Hardware& hardware) {
     // iPhone waits for, at once. The address shows with the PIN in force.
     const bool host = shell.context().usb_port().host(), new_pin = shell.context().take_new_network_pin();
     if (new_pin) page_access.renew();
+#ifdef HOST_BUILD
+    (void)host;
+    if (!network_at || new_pin || now - network_at >= 2000) { // no adapter: the page is at localhost, behind the PIN
+        network_at = now ? now : 1;
+        std::lock_guard<std::mutex> lock(machine.usb_lock);
+        machine.network = web_running ? "localhost:" + std::to_string(web.listening_port()) : std::string();
+        machine.network_pin = page_access.pin();
+        machine.network_online.store(web_running, std::memory_order_relaxed);
+    }
+#else
     const melodee::net::PhoneState phone = follow_iphone(hardware, host);
     const bool phone_changed = phone != iphone_seen;
     iphone_seen = phone;
@@ -793,15 +803,14 @@ void MelodeeApp::read_machine(Hardware& hardware) {
         }
         machine.network_online.store(adapter.state == melodee::net::AdapterState::Online, std::memory_order_relaxed);
     }
+#endif
     if (hardware.card.status().state != CardShareState::Home) { machine.card.store(false, std::memory_order_relaxed); card_at = 0; return; }
     if (card_at && now - card_at < 5000) return;
     card_at = now ? now : 1;
-    const StorageSpace* card = nullptr; // the first card among the mounts, as ProjectStore picks it
-    auto storage = hardware.platform.storage();
-    for (const auto& space : storage) if (melodee::card_mount(space.path)) { card = &space; break; }
-    machine.card.store(card != nullptr, std::memory_order_relaxed);
-    machine.card_free.store(card ? card->free_bytes : 0, std::memory_order_relaxed);
-    machine.card_total.store(card ? card->total_bytes : 0, std::memory_order_relaxed);
+    const StorageSpace card = melodee::card_space(hardware.platform.storage()); // as ProjectStore picks it
+    machine.card.store(!card.path.empty(), std::memory_order_relaxed);
+    machine.card_free.store(card.free_bytes, std::memory_order_relaxed);
+    machine.card_total.store(card.total_bytes, std::memory_order_relaxed);
 }
 
 // The iPhone's programs run while the port is a USB host. They are beside the app in RAM or on the card.
@@ -922,9 +931,7 @@ bool MelodeeApp::warm_card(Hardware& hardware) {
     if (!card_looked_at || now - card_looked_at >= 2000 || card_warmed.empty()) { // the mounts read every two seconds, at once after a return
         if (card_warmed.empty() && card_looked_at && now - card_looked_at < 250) return false; // no card: looked for four times a second
         card_looked_at = now ? now : 1;
-        std::string card;
-        for (const auto& space : hardware.platform.storage())
-            if (melodee::card_mount(space.path)) { card = space.path; break; }
+        const std::string card = melodee::card_top(hardware.platform.storage());
         if (card != card_warmed) { // a card found, another one, or the same one back
             card_warmed = card;
             card_warm_at = now;
@@ -1138,9 +1145,7 @@ void MelodeeApp::card_update(Hardware& hardware) {
     if (update_looked_at && now - update_looked_at < 2000 && !update_rescan) return;
     update_looked_at = now ? now : 1;
     std::string card = update_override;
-    if (card.empty())
-        for (const auto& space : hardware.platform.storage())
-            if (melodee::card_mount(space.path)) { card = space.path; break; }
+    if (card.empty()) card = melodee::card_top(hardware.platform.storage());
     const uint64_t returns = hardware.card.status().returns;
     if (card == update_card && returns == update_returns && !update_rescan) return;
     if (returns != update_returns) update_skip.clear(); // card returned from a computer: offer skipped zips again
@@ -1157,6 +1162,9 @@ void MelodeeApp::card_update(Hardware& hardware) {
 }
 
 bool MelodeeApp::update_ready() {
+#ifdef HOST_BUILD
+    return false; // the MPC's sd-update.sh and /run
+#endif
     if (!update_setup_tried) {
         update_setup_tried = true;
         std::error_code error;
@@ -1212,20 +1220,25 @@ void MelodeeApp::web_service(Hardware& hardware) {
     const uint32_t now = now_ms();
     if (!web_running && (!web_tried_at || now - web_tried_at >= 10000)) {
         usb_lease(); // who may ask, before the page opens
+#ifdef HOST_BUILD
+        // No cable: everyone, the host's own users too, gives the PIN that SYSTEM, NETWORK shows.
+        web.only_from([](uint32_t) { return melodee::web::Asker::Pin; });
+        web.use_access(&page_access);
+#endif
         if (!web_tried_at) stop_stock_web_server();
         web_tried_at = now ? now : 1;
         std::string error;
         web_running = web.start(error);
-        if (!web_running) std::fprintf(stderr, "melodee: web page not started on port %u or %u: %s\n", unsigned(melodee::web::port),
-                                       unsigned(melodee::web::spare_port), error.c_str());
+        if (!web_running && error != web_error) // once, not every try
+            std::fprintf(stderr, "melodee: web page not started on port %u or %u: %s\n", unsigned(melodee::web::port),
+                         unsigned(melodee::web::spare_port), error.c_str());
+        web_error = web_running ? std::string() : error;
     }
     if (!web_running) return;
     if (!web_card_at || now - web_card_at >= 1000) {
         web_card_at = now ? now : 1;
         web_card.clear();
-        if (hardware.card.status().state == CardShareState::Home)
-            for (const auto& space : hardware.platform.storage())
-                if (melodee::card_mount(space.path)) { web_card = space.path; break; }
+        if (hardware.card.status().state == CardShareState::Home) web_card = melodee::card_top(hardware.platform.storage());
     }
     auto& link = shell.updates();
     melodee::web::Facts facts;

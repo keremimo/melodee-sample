@@ -540,8 +540,10 @@ void network_draw(Paint& p, const Snapshot& s) {
     juce::String address(m.network), pin(m.network_pin);
     word(zone::picture_y + 10, "ADDRESS");
     p.text(address, vx, zone::picture_y + 10, w, 24, p.fit(address, plain(colour::text, type::title, Weight::SemiBold), w, type::floor));
+#ifndef HOST_BUILD // no multicast DNS on a host
     word(zone::picture_y + 38, "OR");
     p.text("melodee.local", vx, zone::picture_y + 38, w, 24, plain(colour::sec, type::list));
+#endif
     p.text("PIN", x, zone::picture_y + 84, vx - x, 36, caps_text(colour::mid));
     p.text(pin.substring(0, 3) + " " + pin.substring(3), vx, zone::picture_y + 84, w, 36, plain(colour::text, type::hero, Weight::SemiBold));
 }

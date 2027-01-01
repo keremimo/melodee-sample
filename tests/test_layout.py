@@ -3,6 +3,7 @@
 """Melodee sits on the base's layers and the core (ellic-core), nothing else (base/docs/APPS.md)."""
 from pathlib import Path
 import re
+import struct
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,14 @@ def sources():
 
 
 class LayoutTests(unittest.TestCase):
+    def test_host_icons_are_pngs_of_their_size(self):
+        arrays = re.findall(r"png(\d+)\[\] = \{([^}]*)\}", (SRC / "melodee/host_icon.cpp").read_text())
+        self.assertEqual([size for size, _ in arrays], ["128", "256"])
+        for size, body in arrays:
+            png = bytes(int(b, 16) for b in re.findall(r"0x([0-9a-f]{2})", body))
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack(">II", png[16:24]), (int(size), int(size)))
+
     def test_src_holds_main_and_melodee(self):
         self.assertEqual([p.name for p in SRC.iterdir() if p.is_file()], ["main.cpp"])
         self.assertEqual({p.name for p in SRC.iterdir() if p.is_dir()}, {"melodee"})

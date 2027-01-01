@@ -6,6 +6,8 @@
 #include "melodee/schwung/private_view.h"
 #include "melodee/schwung/data_guard.h"
 #include "melodee/plugin/plugin_support.h"
+#include <sys/stat.h>
+#include <unistd.h>
 #include <algorithm>
 #include <csignal>
 #include <cstdio>
@@ -16,6 +18,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <stdexcept>
 #include <set>
 #include <string>
 #include <vector>
@@ -37,7 +40,7 @@ std::string run() {
     return given && *given ? given : run_folder;
 }
 
-// user_data_alias(): MELODEE_SCHWUNG_ALIAS in the tests, if it is as long as user_data_at.
+// user_data_alias(): MELODEE_SCHWUNG_ALIAS in the tests and a host build, if it is as long as user_data_at.
 std::string alias_given() {
     const char* given = std::getenv("MELODEE_SCHWUNG_ALIAS");
     const std::string alias = given && *given ? given : user_data_alias_at;
@@ -366,7 +369,9 @@ Device mpc_device() {
     d.midi_fx = true; // a track's MIDI FX slots take its MIDI effects
     d.sounds_clocked = true; // Breakbeat plays from Melodee's clock
     d.on_card = true; // its modules on the card, fetched by Melodee's manager
+#ifndef HOST_BUILD // a host has no usb0
     d.shared_internet = "usb0"; // through the computer it is plugged in to, where that shares its internet
+#endif
     // Its pages by the MPC's own controls: the encoder turned and pushed, B1 up a level, K1-K3 three knobs at a time,
     // a name typed on Melodee's naming screen.
     static const PageKeys keys {"TURN", "PUSH", "B1", nullptr, nullptr, "POT", "REST"}; // REST: a pot still a second
@@ -401,6 +406,12 @@ bool use_mpc() {
     e.clear();
     fs::create_symlink(view_folder(), alias, e);
     if (e) std::fprintf(stderr, "schwung: no link %s: %s\n", alias.c_str(), e.message().c_str());
+#ifdef HOST_BUILD
+    // In /tmp (main.cpp), where another user may have made it first.
+    struct stat made {};
+    if (::lstat(alias.c_str(), &made) != 0 || made.st_uid != geteuid() || fs::read_symlink(alias, e) != view_folder())
+        throw std::runtime_error("No link of this user's to Schwung's view at " + alias.string());
+#endif
     // From here no path under /data/UserData is opened, made or removed by Melodee or a module in it (data_guard.h).
     guard_user_data(true);
     return true;

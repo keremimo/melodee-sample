@@ -693,7 +693,7 @@ void SampleLibrary::service(const Platform& platform) {
         if (pending && !heard.empty()) hear(heard);
     }
     hear_more(); // the preview's next piece, every pass, so the reading keeps ahead of what plays
-    // The card's Samples folder, Melodee/Samples (model/card_folders.h): $MELODEE_SAMPLES, else the first card's,
+    // The card's Samples folder, Melodee/Samples (model/card_folders.h): $MELODEE_SAMPLES, else the card's (card_top()),
     // looked for every few seconds. A card without one is still a card: what Melodee writes makes the folder, and
     // browsing starts at the card's top.
     bool browse_wanted;
@@ -701,9 +701,7 @@ void SampleLibrary::service(const Platform& platform) {
     if (++ticks % 600 == 1 || scan_wanted.load() || browse_wanted) {
         std::string root, top;
         if (const char* forced = std::getenv("MELODEE_SAMPLES")) root = top = forced;
-        else
-            for (const auto& space : platform.storage())
-                if (card_mount(space.path)) { top = space.path; root = samples_folder(space.path); break; }
+        else if (!(top = melodee::card_top(platform.storage())).empty()) root = samples_folder(top);
         bool changed = root != root_seen;
         if (changed) { root_seen = root; std::lock_guard<std::mutex> guard(lock); card_top = top; known.root = root; }
         if (changed) lists_read(); // STARRED and RECENT: the new card's

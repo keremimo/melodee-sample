@@ -35,6 +35,11 @@
 #include <mutex>
 #include <vector>
 
+#ifdef HOST_BUILD
+// The host window's icon (docs/images/host-icon.svg): the sixteen pads in Melodee's colours, a few lit.
+std::vector<std::string_view> melodee_host_icons();
+#endif
+
 // Melodee on sample-base (docs/MELODEE.md). This class only hands each
 // runtime hook to its owner: the engine host renders, the shell takes the
 // controls and lights, the pages draw a snapshot.
@@ -64,6 +69,14 @@ public:
     std::string command(const std::string& action, const std::string& argument, Hardware&) override;
     std::string command_names() const override { return "melodee-press, melodee-midi, melodee-update, melodee-print, melodee-freeze, melodee-unfreeze, melodee-autosample, melodee-usb-input, melodee-usb-host, melodee-console"; }
     std::string status() const override;
+#ifdef HOST_BUILD
+    std::vector<std::string_view> host_icons() const override { return melodee_host_icons(); }
+    // The window closed: the Exit sheet, as Power opens it; an open sheet stays.
+    bool window_closed() override {
+        if (!shell.exit_shown()) shell.power_pressed(); // any thread (atomics only)
+        return true;
+    }
+#endif
     bool claims_wheel_push() const override { return true; }
     bool finished() const override { return shell.leaving() || power_off_failed.load(); }
 
@@ -220,5 +233,6 @@ private:
     std::string web_card;                      // service thread: the card's top folder while home
     uint32_t web_card_at = 0, web_tried_at = 0; // ms: the card last looked up, the port last tried
     bool web_running = false;
+    std::string web_error; // the last try's, said once
     melodee::web::WebApp web;                  // last: its thread stops first
 };

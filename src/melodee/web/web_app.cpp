@@ -71,9 +71,20 @@ bool WebApp::start(std::string& error) {
         closing = false;
     }
     auto serve = [this](const Request& request, const Body& body) { return handle(request, body); };
-    if (!server.start(port, serve, error) && !server.start(spare_port, serve, error)) return false;
+#ifdef HOST_BUILD
+    const uint32_t address = INADDR_LOOPBACK; // the host alone, unnamed
+#else
+    const uint32_t address = INADDR_ANY;
+#endif
+    bool started = server.start(port, serve, error, address) || server.start(spare_port, serve, error, address);
+#ifdef HOST_BUILD
+    if (!started) started = server.start(0, serve, error, address); // any free port, shown on SYSTEM, NETWORK
+#endif
+    if (!started) return false;
+#ifndef HOST_BUILD
     std::string name_error; // without the name the page still opens at the address
     if (!mdns.start(name_error)) std::fprintf(stderr, "melodee: %s not answered: %s\n", mdns_name, name_error.c_str());
+#endif
     return true;
 }
 
@@ -120,7 +131,12 @@ Asker asker_for(uint32_t peer, bool network, const std::function<Asker(uint32_t)
 }
 
 namespace {
-const char* const pin_words = "Enter the PIN shown on the MPC";
+#ifdef HOST_BUILD
+#define PIN_SHOWN "Enter the PIN shown in Melodee's window"
+#else
+#define PIN_SHOWN "Enter the PIN shown on the MPC"
+#endif
+const char* const pin_words = PIN_SHOWN;
 const char* const wait_words = "Too many wrong PINs. Try again in a minute";
 
 // The PIN's page. It carries its style and script: the bundle is behind the PIN. Colours as app.css has them.
@@ -140,7 +156,7 @@ button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid #BFE3FF; outline-offset: 2px; }
 #say { min-height: 1.5em; color: #FFC145; }
 </style></head><body>
-<form id="form"><label for="pin">Enter the PIN shown on the MPC</label><p>Settings, SYSTEM, NETWORK</p>
+<form id="form"><label for="pin">)html" PIN_SHOWN R"html(</label><p>Settings, SYSTEM, NETWORK</p>
 <input id="pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required autofocus>
 <button id="go">Open</button><p id="say" role="alert"></p></form>
 <script>
