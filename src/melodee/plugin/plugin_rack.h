@@ -118,14 +118,14 @@ public:
     void restore(unsigned entry, std::vector<uint8_t> state);
 
     // For external controllers (docs/CONTROLLERS.md), each under one lock; parameters by their shown slot. Any
-    // thread but audio. The plug-in's name as mappings store it; every slot's name, stable id, index (-1 a spare
-    // slot) and step count (0: continuous); a slot's text for `value` 0..1; every slot's value 0..plugin_param_max
-    // (`out` keeps its room).
+    // thread but audio. The plug-in's name as mappings store it; its generation and every slot's name, stable id,
+    // index (-1 a spare slot), step count (0: continuous) and value 0..plugin_param_max; a slot's text for `value`
+    // 0..1; the values of `indices` again, false when the plug-in is not that generation's (`out` keeps its room).
     std::string plugin_name(unsigned entry);
-    void parameter_list(unsigned entry, std::vector<std::string>& names, std::vector<std::string>& ids, std::vector<int>& indices,
-                        std::vector<uint16_t>& steps);
+    void parameter_list(unsigned entry, uint32_t& generation, std::vector<std::string>& names, std::vector<std::string>& ids,
+                        std::vector<int>& indices, std::vector<uint16_t>& steps, std::vector<int>& values);
     std::string parameter_text(unsigned entry, unsigned shown, float value);
-    void parameter_values(unsigned entry, std::vector<int>& out);
+    bool parameter_values(unsigned entry, uint32_t generation, const std::vector<int>& indices, std::vector<int>& out);
     // A learned mapping's parameter in `entry` (controller/mapping_store.h): the plug-in there by its name, the
     // parameter by its stable id (an older mapping: by its name, refused when different parameters share it); false
     // when not there.

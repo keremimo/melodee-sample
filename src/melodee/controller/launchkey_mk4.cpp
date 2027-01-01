@@ -493,17 +493,17 @@ void LaunchkeyMk4::set_encoders() {
     }
 
     else if (encoder_mode == EncoderMode::Sends) {
-        encoder_pages = 4; // one page per send bus A-D
+        encoder_pages = uint16_t(4 * std::max(1, (int(tracks_used) + 7) / 8)); // a track bank's sends to A-D, then the next bank's
         if (encoder_page >= encoder_pages)
             encoder_page = uint16_t(std::max(0, int(encoder_pages) - 1)); // the last page, as set_faders clamps
 
-        char bus = char('A' + encoder_page);
+        const unsigned bus = encoder_page % 4;
         for (unsigned encoder = 0; encoder < 8; ++encoder) {
-            int8_t melodee_track = to_melodee_index(encoder);
-            set_display_text(encoder_first + encoder, 1, std::string("SEND ") + bus);
+            int8_t melodee_track = to_melodee_index(int(encoder_page / 4 * 8 + encoder));
+            set_display_text(encoder_first + encoder, 1, std::string("SEND ") + char('A' + bus));
             if (melodee_track >= 0 && unsigned(melodee_track) < track_count) {
                 set_display_text(encoder_first + encoder, 0, track_name_of(melodee_track));
-                set_display_text(encoder_first + encoder, 2, std::to_string(context.project.tracks[melodee_track].mix.sends[encoder_page]) + "%");
+                set_display_text(encoder_first + encoder, 2, std::to_string(context.project.tracks[melodee_track].mix.sends[bus]) + "%");
             }
             else {
                 set_display_text(encoder_first + encoder, 0, "NO TRACK");
@@ -535,7 +535,7 @@ void LaunchkeyMk4::set_transport_encoder(unsigned index) {
     const auto& t = context.project.tracks[track_index];
     const auto& p = context.patterns.at[track_index][t.pattern % pattern_count];
     const auto& ui = context.ui;
-    const unsigned q = std::max<uint32_t>(p.q(), 1);
+    const unsigned bar = std::max(context.project.bar_ticks(t.pattern), 1u), beat = std::max(context.project.beat_ticks(t.pattern), 1u);
     char track[32], title[64], value[32];
     track_name_of(int8_t(track_index), track, sizeof track);
     std::snprintf(title, sizeof title, "%s %s", track, pattern_name(t.pattern).c_str()); // "T2 A3": the display has no middle dot
@@ -547,13 +547,13 @@ void LaunchkeyMk4::set_transport_encoder(unsigned index) {
         if (!context.host.playing() && ui.page == PageId::Roll) {
             label = "Cursor";
             const uint32_t at = uint32_t(std::max<int32_t>(ui.roll_at, 0));
-            std::snprintf(value, sizeof value, "%u.%u", unsigned(at / q / bar_steps + 1), unsigned(at / q % bar_steps / 4 + 1));
+            std::snprintf(value, sizeof value, "%u.%u", unsigned(at / bar + 1), unsigned(at % bar / beat + 1));
         } else if (!context.host.playing() && ui.page == PageId::StepEdit) {
             label = "Step";
             std::snprintf(value, sizeof value, "%u", edit_caret(ui, p) + 1);
         } else {
             label = "Position";
-            std::snprintf(value, sizeof value, "%u.%u", unsigned(ui.locate / q / bar_steps + 1), unsigned(ui.locate / q % bar_steps / 4 + 1));
+            std::snprintf(value, sizeof value, "%u.%u", unsigned(ui.locate / bar + 1), unsigned(ui.locate % bar / beat + 1));
         }
         break;
     case 1: {
@@ -569,7 +569,7 @@ void LaunchkeyMk4::set_transport_encoder(unsigned index) {
     }
     case 2:
         label = "Loop Start";
-        std::snprintf(value, sizeof value, "bar %u", unsigned(ui.edit_loop_from / q / bar_steps + 1));
+        std::snprintf(value, sizeof value, "bar %u", unsigned(ui.edit_loop_from / bar + 1));
         break;
     case 3:
         label = "Loop Length";
@@ -618,7 +618,7 @@ void LaunchkeyMk4::set_fader_buttons() {
                 set_button_led(cc_fader_button_first + index, dim(colour, 0.4f));
         }
         else if (fader_button_mode == FaderButtonMode::Arm) {
-            if (context.ui.rec_track == melodee_track)
+            if ((context.ui.rec_armed || context.ui.recording) && context.ui.track % track_count == unsigned(melodee_track))
                 set_button_led(cc_fader_button_first + index, colour);
             else
                 set_button_led(cc_fader_button_first + index, dim(colour, 0.4f));
@@ -645,9 +645,14 @@ void LaunchkeyMk4::set_page_leds() {
     }
     const unsigned page = shift_held ? fader_page : pad_page;
     const unsigned pages = shift_held ? fader_pages : pad_pages;
-    if (mk4::page_available(page, pages, 1)) set_button_led(cc_page_up, white);
+    auto available = [&](int way) {
+        if (shift_held || daw_page != DawPage::Steps) return mk4::page_available(page, pages, way);
+        const auto& p = context.pattern(); // as the buttons step: from the caret, which may sit past the last bar
+        return mk4::step_page_target(edit_caret(context.ui, p) / bar_steps, std::max(1u, (p.steps() + bar_steps - 1) / bar_steps), way) >= 0;
+    };
+    if (available(1)) set_button_led(cc_page_up, white);
     else clear_button_led(cc_page_up);
-    if (mk4::page_available(page, pages, -1)) set_button_led(cc_page_down, white);
+    if (available(-1)) set_button_led(cc_page_down, white);
     else clear_button_led(cc_page_down);
 }
 
@@ -1143,7 +1148,13 @@ void LaunchkeyMk4::button(uint8_t cc, bool down, uint32_t now_ms) {
         switch (fader_button_mode) {
         case FaderButtonMode::Mute: context.set_mute(melodee_track, !context.project.tracks[melodee_track].mix.mute); break;
         case FaderButtonMode::Solo: context.set_solo(melodee_track, !context.project.tracks[melodee_track].mix.solo); break;
-        case FaderButtonMode::Arm: context.ui.rec_track = uint8_t(melodee_track); context.seq_record(); break;
+        case FaderButtonMode::Arm: // Seq Record's arm is the selected track's: another track takes it over, or arms
+            if (unsigned(melodee_track) != ui.track % track_count) {
+                context.select_track(unsigned(melodee_track));
+                if (ui.rec_armed || ui.recording) break;
+            }
+            context.seq_record();
+            break;
         case FaderButtonMode::Select: context.select_track(melodee_track); break;
         default: break;
         }
@@ -1215,8 +1226,10 @@ void LaunchkeyMk4::show_plugin_values() {
     if (encoder_mode == EncoderMode::Plugin && context.plugins)
         for (unsigned encoder = 0; encoder < 8; ++encoder) {
             const unsigned shown = encoder_page * 8 + encoder;
-            if (value_dirty >> encoder & 1 && shown < p.count())
+            if (value_dirty >> encoder & 1 && shown < p.count()) {
+                values_drawn[encoder] = p.values[shown];
                 set_display_text(encoder_first + encoder, 2, context.plugins->parameter_text(p.entry, shown, p.values[shown] / float(plugin_param_max)));
+            }
         }
     value_dirty = 0;
 }
@@ -1233,9 +1246,17 @@ void LaunchkeyMk4::poll_cache() {
         const uint32_t now = launch_state();
         if (now != launch_drawn) { launch_drawn = now; set_pads(); }
     }
-    if (plugin_params().serial != params_drawn) { // the shared plug-in list changed: the encoders redraw
-        params_drawn = plugin_params().serial;
+    const auto& p = plugin_params();
+    if (p.serial != params_drawn) { // the shared plug-in list changed: the encoders redraw
+        params_drawn = p.serial;
         pending_events |= ev_editor;
+    } else if (encoder_mode == EncoderMode::Plugin) { // a value moved elsewhere (the MPC, automation): its text
+        const int8_t melodee_track = to_melodee_index(track_active);
+        if (melodee_track >= 0 && unsigned(melodee_track) == p.track)
+            for (unsigned encoder = 0; encoder < 8; ++encoder) {
+                const unsigned shown = encoder_page * 8 + encoder;
+                if (shown < p.count() && !p.names[shown].empty() && p.values[shown] != values_drawn[encoder]) value_dirty |= uint8_t(1u << encoder);
+            }
     }
 }
 
@@ -1281,9 +1302,9 @@ void LaunchkeyMk4::encoder(unsigned index, int delta, uint32_t now_ms) {
         }
         break;
     }
-    case EncoderMode::Sends: { // page = the bus A-D, the encoders the tracks' send into it
+    case EncoderMode::Sends: { // page = the track bank and the bus A-D, the encoders the tracks' send into it
         unsigned bus = encoder_page % 4;
-        int8_t melodee_track = to_melodee_index(int8_t(index));
+        int8_t melodee_track = to_melodee_index(int8_t(encoder_page / 4 * 8 + index));
         if (melodee_track < 0) break;
         const auto& mix = context.project.tracks[melodee_track].mix;
         context.set_track_mix(unsigned(melodee_track), Binding::Kind::Send, bus, mix.sends[bus] + delta * 2);
@@ -1460,6 +1481,7 @@ void LaunchkeyMk4::replay_capture(uint32_t now_ms) {
             const unsigned t = context.ui.track % track_count;
             const int key = pad_key(context.project, context.project.tracks[t], e.pad);
             if (key >= 0) {
+                if (replay_key[e.pad] >= 0) context.midi_key(replay_track[e.pad], replay_key[e.pad], 0, false); // the pad's open note first
                 context.midi_key(t, key, e.velocity, true);
                 replay_key[e.pad] = key;          // its Note Off goes to the same track and key,
                 replay_track[e.pad] = uint8_t(t); // even after a track change or a re-resolved pad

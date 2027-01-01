@@ -12,6 +12,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // External MIDI controllers. Rack::midi takes matched packets before normal MIDI-in.
@@ -39,6 +40,7 @@ enum SurfaceEvent : uint32_t {
 // on its output pass, so a control's turn reads it without the plug-in rack's lock.
 struct PluginParams {
     uint8_t track = 0xff, entry = no_plugin; // no_plugin: the selected track has none
+    uint32_t generation = 0;                 // the plug-in's the list was read from
     unsigned rack_changes = 0;               // PluginRack::changes() when refreshed
     unsigned serial = 0;                     // counts the refreshes of the list (not of the values)
     uint32_t values_at = 0;                  // when the values were last read
@@ -70,6 +72,12 @@ public:
     }
     bool is_port(const MidiPortInfo& port) const {
         return std::find(port_addresses.begin(), port_addresses.end(), port.address) != port_addresses.end();
+    }
+    // Whether `port` is on the same device (ALSA card, "hw:N") as a claimed interface.
+    bool same_device(const MidiPortInfo& port) const {
+        const auto card = [](const std::string& address) { return std::string_view(address).substr(0, address.find(',')); };
+        for (const auto& address : port_addresses) if (card(address) == card(port.address)) return true;
+        return false;
     }
 
     // Rack's shared plug-in parameter list, set before attach().

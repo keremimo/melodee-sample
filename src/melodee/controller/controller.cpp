@@ -202,7 +202,7 @@ bool Controller::turn_plugin_param(unsigned shown, int detents) {
         next = int(std::lround(at * double(plugin_param_max) / (steps - 1)));
     } else next = std::clamp(now + int(std::lround(detents * double(plugin_param_max) / 128)), 0, plugin_param_max);
     PluginParamTarget target;
-    target.entry = p.entry; target.index = p.indices[shown]; target.id = p.ids[shown]; target.name = p.names[shown];
+    target.entry = p.entry; target.generation = p.generation; target.index = p.indices[shown]; target.id = p.ids[shown]; target.name = p.names[shown];
     if (target.index < 0 || !context.set_plugin_param(target, next, ParamSource::Controller)) return false;
     p.values[shown] = next;
     return true;
@@ -275,7 +275,7 @@ bool Rack::midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now
             if (match == -1) { taken = user_port_cc(port, packet, now_ms); return; }
             // Another interface of an attached device is claimed by it (scan_ports' identity rule).
             for (auto& c : controllers)
-                if (c->known_index == (match == -2 ? 0xfeu : unsigned(match))) { found = c.get(); found->claim(port); break; }
+                if (c->known_index == (match == -2 ? 0xfeu : unsigned(match)) && c->same_device(port)) { found = c.get(); found->claim(port); break; }
             if (!found && !(found = attach_new(match, port))) return;
         }
         found->expire_learn(now_ms);
@@ -288,7 +288,7 @@ bool Rack::user_port_cc(const MidiPortInfo& port, const MidiPacket& packet, uint
     uint8_t status, channel, cc, value;
     if (!Controller::parse_midi(packet, status, channel, cc, value) || status != 0xB0) return false;
     for (auto& c : controllers)
-        if (known_user_port(port.name, c->known_index)) { c->expire_learn(now_ms); return c->user_cc(channel, cc, value); }
+        if (known_user_port(port.name, c->known_index) && c->same_device(port)) { c->expire_learn(now_ms); return c->user_cc(channel, cc, value); }
     return false;
 }
 
@@ -352,7 +352,7 @@ void Rack::scan_ports(const std::vector<MidiPortInfo>& ports, uint32_t now_ms) {
             bool found = false;
             for (size_t k = 0; k < controllers.size() && !found; ++k) {
                 auto& c = controllers[k];
-                if (c->is_port(port) || c->known_index == (match == -2 ? 0xfeu : unsigned(match))) {
+                if (c->is_port(port) || (c->known_index == (match == -2 ? 0xfeu : unsigned(match)) && c->same_device(port))) {
                     found = keep[k] = true;
                     c->claim(port); // another interface of the same device (its DAW Out beside the DAW In)
                 }
@@ -419,12 +419,15 @@ void Rack::refresh_plugin_params(uint32_t now_ms) {
     }
     auto& rack = *context.plugins;
     const unsigned changes = rack.changes();
-    if (entry != p.entry || track != p.track || changes != p.rack_changes) {
+    const bool listed = entry == p.entry && track == p.track && changes == p.rack_changes;
+    if (listed && now_ms - p.values_at < 100) return;
+    // The values by the list's own indices (the MPC's pots and automation move them too); a new list reads both
+    // under one lock, as does a plug-in opened again since.
+    if (!listed || (p.generation && !rack.parameter_values(entry, p.generation, p.indices, p.values))) {
         p.entry = entry; p.track = track; p.rack_changes = changes;
-        rack.parameter_list(entry, p.names, p.ids, p.indices, p.steps);
+        rack.parameter_list(entry, p.generation, p.names, p.ids, p.indices, p.steps, p.values);
         ++p.serial;
-    } else if (now_ms - p.values_at < 100) return;
-    rack.parameter_values(entry, p.values); // the MPC's pots and automation move them too
+    }
     p.values_at = now_ms;
 }
 

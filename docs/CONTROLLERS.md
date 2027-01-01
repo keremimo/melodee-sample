@@ -103,8 +103,8 @@ on the MPC Sample with a Launchkey MK4.
   0x33/0x34). A Plugin page change shows a temporary three-line display: the
   page's first parameter, its last parameter, then the page number (for
   example `1/8`). **Mixer** track volumes then pans, bank by bank (encoder 1 on
-  the first Mixer page is the master); **Sends** the four send buses A–D per
-  track; **Transport** the playhead position, the row in view (Roll) and the
+  the first Mixer page is the master); **Sends** the four send buses A–D, bank
+  by bank; **Transport** the playhead position, the row in view (Roll) and the
   edit loop's start/length.
 - **Faders** (full-sized MK4, CCs 0x05–0x0D, nine): eight track faders, volume or
   pan, in pages of eight used tracks, plus the dedicated ninth **master**
@@ -140,8 +140,8 @@ on the MPC Sample with a Launchkey MK4.
 
 The output ring is bounded: when it is full, a redraw burst drops newer packets
 rather than growing the queue, so final packet delivery under sustained mashing
-is not guaranteed. A plug-in encoder's turn goes through `Context::apply` (as
-an MPC pot's: a frozen track's ask, MOD learn) and reads the Rack's shared
+is not guaranteed. A plug-in encoder's turn writes through
+`Context::set_plugin_param` (a frozen track's ask) and reads the Rack's shared
 parameter list; the list's refresh and the value texts still take the plug-in
 rack's lock on the MIDI thread's output pass, and learned mappings on it on
 their motion path. Shutdown has the same transport limit: `Rack::drained()`

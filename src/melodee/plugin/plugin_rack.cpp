@@ -1236,6 +1236,7 @@ bool PluginRack::find_in(unsigned entry, const char* plugin, const char* id, con
     }
     if (index < 0) return false;
     out.entry = uint8_t(entry);
+    out.generation = h->generation;
     out.index = index;
     out.id = param_id(params[index]);
     out.name = param;
@@ -1312,29 +1313,34 @@ std::string PluginRack::parameter_text(unsigned entry, unsigned shown, float val
     return tidy(params[index]->getText(std::clamp(value, 0.0f, 1.0f), 64).trim().toStdString());
 }
 
-void PluginRack::parameter_values(unsigned entry, std::vector<int>& out) {
-    out.clear();
+bool PluginRack::parameter_values(unsigned entry, uint32_t generation, const std::vector<int>& indices, std::vector<int>& out) {
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(entry);
-    if (!h) return;
+    if (!h || h->generation != generation) return false;
     const auto& params = h->instance->getParameters();
-    for (unsigned shown = 0; shown < h->layout.slots.size(); ++shown) {
-        const int index = h->layout.at(shown);
-        out.push_back(index < 0 || index >= params.size() ? 0 : int(std::lround(params[index]->getValue() * plugin_param_max)));
-    }
+    out.resize(indices.size());
+    for (size_t n = 0; n < indices.size(); ++n)
+        out[n] = indices[n] < 0 || indices[n] >= params.size() ? 0 : int(std::lround(params[indices[n]]->getValue() * plugin_param_max));
+    return true;
 }
 
-void PluginRack::parameter_list(unsigned entry, std::vector<std::string>& names, std::vector<std::string>& ids, std::vector<int>& indices,
-                                std::vector<uint16_t>& steps) {
-    names.clear(); ids.clear(); indices.clear(); steps.clear();
+void PluginRack::parameter_list(unsigned entry, uint32_t& generation, std::vector<std::string>& names, std::vector<std::string>& ids,
+                                std::vector<int>& indices, std::vector<uint16_t>& steps, std::vector<int>& values) {
+    generation = 0;
+    names.clear(); ids.clear(); indices.clear(); steps.clear(); values.clear();
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(entry);
     if (!h) return;
+    generation = h->generation;
     const auto& params = h->instance->getParameters();
     for (unsigned shown = 0; shown < h->layout.slots.size(); ++shown) {
         const int index = h->layout.at(shown);
-        if (index < 0 || index >= params.size()) { names.emplace_back(); ids.emplace_back(); indices.push_back(-1); steps.push_back(0); continue; } // a row's spare slot
+        if (index < 0 || index >= params.size()) { // a row's spare slot
+            names.emplace_back(); ids.emplace_back(); indices.push_back(-1); steps.push_back(0); values.push_back(0);
+            continue;
+        }
         auto* p = params[index];
+        values.push_back(int(std::lround(p->getValue() * plugin_param_max)));
         ids.push_back(param_id(p));
         indices.push_back(index);
         const bool labelled = shown < h->layout.labels.size() && !h->layout.labels[shown].empty(); // a page file's name

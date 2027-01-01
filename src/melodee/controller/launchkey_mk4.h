@@ -65,6 +65,7 @@ private:
     uint32_t launch_drawn = 0; // the playing Clip and waiting launches the pads last showed (poll_cache)
     unsigned params_drawn = 0; // plugin_params().serial the encoders last showed
     uint8_t value_dirty = 0;   // the plug-in encoders whose value text is stale (bit per encoder)
+    std::array<int, 8> values_drawn {}; // the values the plug-in encoders' texts show
     uint8_t custom = 0; // the surfaces in a Custom mode: 1 the pads, 2 the encoders, 4 the faders
     // The Plugin page's first and last names, for the temporary page display.
     char plugin_page_first[17] {};

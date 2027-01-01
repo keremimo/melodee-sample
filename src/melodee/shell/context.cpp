@@ -319,6 +319,8 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     send({Type::AllNotesOff, 255});
     if (printer) printer->leave_project();
     import_unsaved = false; // an MPC project's load sets it again once this is done (Shell::lights)
+    ui.ctrl_learn_until = 0; // a learn in hand names the last project's plug-in
+    if (controller_learn_cancel) controller_learn_cancel();
     mappings = {};          // its own, read from its file after this (Shell::lights)
     publish_mappings();
     prints = next_prints ? *next_prints : PrintTable {}; // a print still under way for the last project is dropped (print_tick)
@@ -3446,7 +3448,7 @@ void Context::set_recording(bool on) {
 // it records at once; recording, it stops recording and playback goes on.
 void Context::seq_record() {
     if (ui.recording) { set_recording(false); return; }
-    if (ui.rec_armed && frozen(ui.track)) { ui.rec_armed = false; return; } // armed on another track: let go
+    if (ui.rec_armed && frozen(ui.track)) { ui.rec_armed = false; surface(controller::ev_transport); return; } // armed on another track: let go
     if (frozen_edit(ui.track)) return; // freeze plan F2c: "Unfreeze track N?" first
     const bool song_audio = track().is_audio() && (host.playing() ? host.song_playing() : ui.page == PageId::Song); // a clip of its own
     if (track().used() && track().off && !host.song_playing() && !song_audio) { // off in its sequence: a new take in its first empty pattern, kept
@@ -3458,6 +3460,7 @@ void Context::seq_record() {
     }
     if (host.playing()) { set_recording(true); return; }
     ui.rec_armed = !ui.rec_armed;
+    surface(controller::ev_transport);
 }
 
 // Stop ends playback and recording together; Shift + Play carries on from here.
