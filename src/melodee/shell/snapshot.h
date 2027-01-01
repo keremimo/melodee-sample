@@ -45,6 +45,7 @@ struct Snapshot {
     std::shared_ptr<const TakePeaks> audio_peaks; // freeze plan F3: the takes' overviews (Context::audio_peaks)
     std::shared_ptr<const NotePicture> note_picture; // Record to notes: the take's clip, on Record after one
     std::shared_ptr<const JamList> jams;         // jam capture: the jams kept (Context::jam_view), for JAMS
+    std::shared_ptr<const controller::MappingStore> mappings; // the project's controller mappings (Context::mappings_view)
     UiState ui;
     std::vector<FindRow> find_rows; // FIND's rows in view (Context::find_rows), while it is open
     std::vector<std::string> name_choices; // the Name sheet: the open word's readings (NameTyper::choices), in its letters' case

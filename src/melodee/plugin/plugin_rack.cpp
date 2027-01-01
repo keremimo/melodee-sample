@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/controller/mappings.h" // mapping_name_cap: the stored-name compare (name_eq_stored)
 #include "melodee/plugin/plugin_kinds.h"
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_host.h"
@@ -1184,6 +1185,42 @@ void PluginRack::drum_voices(unsigned entry, DrumVoices& out) const {
     }
 }
 
+namespace {
+// A live name against a mapping's stored name: both cut to mapping_name_cap - 1 bytes (stored_name(), mappings.h).
+bool name_eq_stored(const char* live, const char* stored) {
+    const size_t ll = std::min(std::strlen(live), size_t(controller::mapping_name_cap - 1));
+    const size_t sl = std::min(std::strlen(stored), size_t(controller::mapping_name_cap - 1));
+    return ll == sl && std::memcmp(live, stored, ll) == 0;
+}
+} // namespace
+
+bool PluginRack::find_in(unsigned entry, const char* plugin, const char* id, const char* param, PluginParamTarget& out) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    if (!h || !name_eq_stored(h->instance->getName().toRawUTF8(), plugin)) return false;
+    const auto& params = h->instance->getParameters();
+    int index = -1;
+    if (id && id[0]) {
+        for (int n = 0; n < params.size() && index < 0; ++n) if (param_id(params[n]) == id) index = n;
+    } else { // an older mapping: the name as the cards show it (the page file's label where it has one)
+        for (unsigned shown = 0; shown < h->layout.slots.size(); ++shown) {
+            const int at = h->layout.at(shown);
+            if (at < 0 || at >= params.size()) continue; // a row's spare slot
+            juce::String name = params[at]->getName(64).trim();
+            if (shown < h->layout.labels.size() && !h->layout.labels[shown].empty()) name = h->layout.labels[shown];
+            if (!name_eq_stored(name.toRawUTF8(), param)) continue;
+            if (index >= 0 && index != at) return false; // different parameters share the name: no safe first match
+            index = at;
+        }
+    }
+    if (index < 0) return false;
+    out.entry = uint8_t(entry);
+    out.index = index;
+    out.id = param_id(params[index]);
+    out.name = param;
+    return true;
+}
+
 bool PluginRack::target(unsigned entry, unsigned slot, PluginParamTarget& out) {
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(entry);
@@ -1221,6 +1258,13 @@ bool PluginRack::write(const PluginParamTarget& target, int value) {
     return true;
 }
 
+std::string PluginRack::plugin_name(unsigned entry) {
+    if (entry >= max_plugins) return "";
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    return h ? h->instance->getName().toStdString() : std::string();
+}
+
 // The entry's live handle when its parameters can be read: ready, and not a dead 32-bit bridge. Caller holds lock.
 PluginHandle* PluginRack::live_ready(unsigned entry) {
     if (entry >= max_plugins) return nullptr;
@@ -1229,6 +1273,52 @@ PluginHandle* PluginRack::live_ready(unsigned entry) {
     if (!h || e.status != PluginStatus::Ready) return nullptr;
     if (auto* bridged = dynamic_cast<Vst2BridgeInstance*>(h->instance.get()); bridged && bridged->bridgeDied()) return nullptr;
     return h;
+}
+
+// The plug-in's shown parameters as plain data for an external controller (docs/CONTROLLERS.md): no JUCE type leaves
+// the rack. `shown` is a place in the panel's list of shown parameters: a slot of the panel's layout
+// (PluginHandle::layout, plugin_pages.h), so a reordered layout selects the same parameters here as on the
+// panel and in set_param. A row's spare slot (-1) has no parameter.
+std::string PluginRack::parameter_text(unsigned entry, unsigned shown, float value) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    if (!h || shown >= h->layout.slots.size()) return {};
+    const auto& params = h->instance->getParameters();
+    int index = h->layout.at(shown);
+    if (index < 0 || index >= params.size()) return {};
+    return tidy(params[index]->getText(std::clamp(value, 0.0f, 1.0f), 64).trim().toStdString());
+}
+
+void PluginRack::parameter_values(unsigned entry, std::vector<int>& out) {
+    out.clear();
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    if (!h) return;
+    const auto& params = h->instance->getParameters();
+    for (unsigned shown = 0; shown < h->layout.slots.size(); ++shown) {
+        const int index = h->layout.at(shown);
+        out.push_back(index < 0 || index >= params.size() ? 0 : int(std::lround(params[index]->getValue() * plugin_param_max)));
+    }
+}
+
+void PluginRack::parameter_list(unsigned entry, std::vector<std::string>& names, std::vector<std::string>& ids, std::vector<int>& indices,
+                                std::vector<uint16_t>& steps) {
+    names.clear(); ids.clear(); indices.clear(); steps.clear();
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    if (!h) return;
+    const auto& params = h->instance->getParameters();
+    for (unsigned shown = 0; shown < h->layout.slots.size(); ++shown) {
+        const int index = h->layout.at(shown);
+        if (index < 0 || index >= params.size()) { names.emplace_back(); ids.emplace_back(); indices.push_back(-1); steps.push_back(0); continue; } // a row's spare slot
+        auto* p = params[index];
+        ids.push_back(param_id(p));
+        indices.push_back(index);
+        const bool labelled = shown < h->layout.labels.size() && !h->layout.labels[shown].empty(); // a page file's name
+        names.push_back(labelled ? h->layout.labels[shown] : p->getName(64).trim().toStdString());
+        const int n = p->getNumSteps();
+        steps.push_back(uint16_t(n > 1 && n < plugin_param_max ? n : 0));
+    }
 }
 
 void PluginRack::panel(unsigned entry, unsigned row, PluginPanel& out) const {
@@ -1248,6 +1338,7 @@ void PluginRack::panel(unsigned entry, unsigned row, PluginPanel& out) const {
         out.status = PluginStatus::Crashed;
         return;
     }
+    put(out.mapping_name, sizeof(out.mapping_name), h->instance->getName().toStdString());
     out.instrument = h->instrument;
     out.qlinks = h->qlinks;
     const auto& layout = h->layout;

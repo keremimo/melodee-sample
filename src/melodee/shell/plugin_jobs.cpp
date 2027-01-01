@@ -648,6 +648,9 @@ void Context::plugin_screen_leave() {
 
 int Context::plugin_in_focus() const {
     const auto& t = project.tracks[ui.track % track_count];
+    // MIDI Config's Map param keeps the plug-in page's parameter in hand, with fresh cards.
+    if (ui.page == PageId::MidiConfig && t.engine == EngineKind::Plugin && t.plugin < max_plugins &&
+        ui.plugin_panel.entry == t.plugin) return t.plugin;
     if (ui.page == PageId::PluginPresets && ui.presets_entry < max_plugins) return ui.presets_entry;
     // A door to a chain (the mixer's FX block, a chain page, Stage's FX: shell/bindings.h fx_door_chain): its effect in
     // hand, when that is a plug-in.

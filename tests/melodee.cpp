@@ -7307,7 +7307,7 @@ void midi_tracks() {
         Track track;
         for (unsigned row = 0; row < MidiRows; ++row) {
             unsigned count = midi_row_choices(row);
-            CHECK((count == 0) == (row == PanicRow || row == ResetRow));
+            CHECK((count == 0) == (row == MapRow || row == MappingsRow || row == PanicRow || row == ResetRow));
             for (unsigned n = 0; n < count; ++n) {
                 midi_row_set(set, track, row, n);
                 CHECK(midi_row_choice(set, track, row) == n && !midi_row_value(set, track, row).empty());
@@ -7323,7 +7323,7 @@ void midi_tracks() {
         Settings set; Track track;
         CHECK(std::string(midi_row_name(PanicRow)) == "MIDI panic" && PanicRow + 1 == ResetRow);
         // Step 8: the page lists neither the takeover rows (Settings > KNOBS) nor Reset (Settings > SYSTEM); the rows stay.
-        CHECK(midi_rows_shown == 29 && midi_shown_row(midi_rows_shown - 1) == PanicRow && midi_shown_row(0) == MidiPortRow);
+        CHECK(midi_rows_shown == 32 && midi_shown_row(midi_rows_shown - 1) == PanicRow && midi_shown_row(0) == MidiPortRow);
         for (unsigned row : {unsigned(KnobTakeoverRow), unsigned(KnobFxTakeoverRow), unsigned(FaderTakeoverRow), unsigned(ResetRow)}) CHECK(!midi_row_shown(row));
         for (unsigned n = 0; n < midi_rows_shown; ++n) CHECK(midi_row_shown(midi_shown_row(n)) && midi_shown_index(midi_shown_row(n)) == n);
         CHECK(midi_shown_index(FaderTakeoverRow) == midi_shown_index(CvDivisionRow)); // a row not listed: the one before it
@@ -9871,6 +9871,65 @@ void xpl_presets() {
     CHECK(same_preset_name("VOX Angel Lead", " vox angel lead ") && same_preset_name("SYN Analog Brass Sectio", "SYN Analog Brass Section"));
     CHECK(!same_preset_name("Bass", "Bass 2") && !same_preset_name("VOX Angel Lead 2", "VOX Angel Lead") && !same_preset_name("", "Init"));
     CHECK(!same_preset_name("SYN Analog Brass Sectiq", "SYN Analog Brass Section"));
+}
+
+// A mapping's settings line (controller/mappings.h): round-trips with the parameter's id; an older line has none and
+// names it by name; an older DAW-control mapping (kind 0, 1) is dropped and said.
+void controller_mapping_lines() {
+    using controller::ParamMapping;
+    ParamMapping m, back;
+    m.set_device("Launchkey MK4"); m.set_plugin("Diva"); m.set_param("Cutoff;1"); m.set_id("cutoff"); m.cc = 21;
+    bool dropped = false;
+    CHECK(ParamMapping::decode(m.encode(), back, &dropped) && !dropped && back.cc == 21 && std::string(back.param) == "Cutoff;1");
+    CHECK(back.names("Diva", "cutoff", "Renamed") && !back.names("Diva", "res", "Cutoff;1"));
+    CHECK(ParamMapping::decode("Launchkey MK4;Diva;Cutoff;2;0;0;0;21", back) && !back.id[0] && back.names("Diva", "x", "Cutoff"));
+    CHECK(!ParamMapping::decode("Launchkey MK4;Diva;Cutoff;0;1;3;0;0", back, &dropped) && dropped);
+    dropped = false;
+    CHECK(!ParamMapping::decode("x;y", back, &dropped) && !dropped);
+}
+
+// The two levels (controller/mapping_store.h): a learn makes a project mapping of that instance, a later learn of
+// the parameter moves it; the project's mapping of a control wins over a global one; a global one acts on its
+// plug-in on the selected track, nothing where that track lacks it.
+void controller_mapping_levels() {
+    using namespace controller;
+    PluginParamTarget cutoff;
+    cutoff.entry = 5; cutoff.index = 3; cutoff.id = "cutoff"; cutoff.name = "Cutoff";
+    MappingStore store;
+    CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 22)));
+    CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)) && store.project[1].empty() && store.project[0].cc == 21);
+
+    Settings s;
+    s.maps[3] = learned_mapping("", "Diva", cutoff, 0, 21);
+    s.maps[3].entry = no_plugin;
+    bool project = false;
+    CHECK(mapping_for(store, s.maps, "Launchkey MK4", 0, 21, &project) == &store.project[0] && project);
+    CHECK(mapping_for(MappingStore {}, s.maps, "Launchkey MK4", 0, 21, &project) == &s.maps[3] && !project);
+    MappingRows rows {};
+    CHECK(midi_mapping_rows(&store, s, rows) == 3 && rows[0] == 0 && rows[1] == int(mappings_capacity) + 3 && rows[2] == -1);
+
+    Project song;
+    song.tracks[1].engine = song.tracks[2].engine = EngineKind::Plugin;
+    song.tracks[1].plugin = 4; song.tracks[2].plugin = 7;
+    auto diva = [](unsigned e) { return e == 4 || e == 7; }; // two instances of it
+    CHECK(mapping_entry(s.maps[3], false, song, 1, diva) == 4 && mapping_entry(s.maps[3], false, song, 2, diva) == 7);
+    CHECK(mapping_entry(s.maps[3], false, song, 0, diva) == -1);
+    CHECK(mapping_entry(store.project[0], true, song, 0, [](unsigned e) { return e == 5; }) == 5);
+}
+
+// A project's mappings in its file's MAPS section: read back; a file without it has none.
+void controller_mapping_file() {
+    using namespace controller;
+    PluginParamTarget cutoff;
+    cutoff.entry = 5; cutoff.id = "cutoff"; cutoff.name = "Cutoff";
+    MappingStore store, back;
+    CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)));
+    std::vector<uint8_t> file {'M', 'E', 'L', 'O', 'D', 'E', 'E', '1'};
+    write_mappings(file, store);
+    read_mappings(file, back);
+    CHECK(back.project[0].entry == 5 && std::string(back.project[0].id) == "cutoff" && back.project[0].cc == 21 && back.project[1].empty());
+    read_mappings({'M', 'E', 'L', 'O', 'D', 'E', 'E', '1'}, back);
+    CHECK(back.project[0].empty());
 }
 
 // A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
@@ -18156,6 +18215,9 @@ int main() {
     xpl_presets();
     plugin_page_layout();
     plugin_binding_keys();
+    controller_mapping_lines();
+    controller_mapping_levels();
+    controller_mapping_file();
     page_files();
     companion_packages();
     synths_as_plugins();

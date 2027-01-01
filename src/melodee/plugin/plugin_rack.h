@@ -116,6 +116,19 @@ public:
     // `state`, whichever plug-in the project names for it then.
     void restore(unsigned entry, std::vector<uint8_t> state);
 
+    // For external controllers (docs/CONTROLLERS.md), each under one lock; parameters by their shown slot. Any
+    // thread but audio. The plug-in's name as mappings store it; every slot's name, stable id, index (-1 a spare
+    // slot) and step count (0: continuous); a slot's text for `value` 0..1; every slot's value 0..plugin_param_max
+    // (`out` keeps its room).
+    std::string plugin_name(unsigned entry);
+    void parameter_list(unsigned entry, std::vector<std::string>& names, std::vector<std::string>& ids, std::vector<int>& indices,
+                        std::vector<uint16_t>& steps);
+    std::string parameter_text(unsigned entry, unsigned shown, float value);
+    void parameter_values(unsigned entry, std::vector<int>& out);
+    // A learned mapping's parameter in `entry` (controller/mapping_store.h): the plug-in there by its name, the
+    // parameter by its stable id (an older mapping: by its name, refused when different parameters share it); false
+    // when not there.
+    bool find_in(unsigned entry, const char* plugin, const char* id, const char* param, PluginParamTarget& out);
     // The parameter a card's binding slot names (plugin_binding_shown(): a shown slot, plugin_screen_slot + k or
     // plugin_index_slot + index); false when none.
     bool target(unsigned entry, unsigned slot, PluginParamTarget& out);

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/controller/mapping_store.h"
+#include "melodee/controller/registry.h"
 #include "melodee/model/midi_config.h"
 #include "melodee/model/project.h"
 #include "melodee/shell/settings.h"
+#include <array>
 #include <string>
 
 // MIDI Config's rows (Shift + Pad 8, parity phase 9) in the MPC's order, with
@@ -11,13 +14,17 @@
 // Receive and Send program change (the transport's play and record CCs, issue 7, after the sequence CC, the Looper's, issue 151; the preset CC and
 // how its knob sends after them; Push on a Remote CC row learns it) and the
 // three takeover rows the
-// MPC keeps here (Melodee lists them in Settings > KNOBS only: midi_row_shown), then Melodee's MIDI Panic
-// (docs/MIDI_TRACKS.md) and Reset Factory Settings (Melodee: Settings > SYSTEM).
+// MPC keeps here (Melodee lists them in Settings > KNOBS only: midi_row_shown), then Melodee's Controller row
+// (which external MIDI controller drives the shell: Auto, None, a registered one, or Generic, docs/CONTROLLERS.md)
+// and Map param (Push: MIDI-learn the plug-in parameter in hand to the next control motion; Push again: unmap), Mappings
+// (Push: the learned mappings' list, midi_mapping_rows()),
+// then Melodee's MIDI Panic (docs/MIDI_TRACKS.md) and Reset Factory Settings (Melodee: Settings > SYSTEM).
 namespace melodee {
 
 enum MidiRow : uint8_t {
     MidiPortRow, InChannelRow, OutChannelRow, TrackChannelRow, TrackInRow, PadInRow, ScaleKeysRow, PadOutRow, SyncInRow, SyncOutRow, ThruRow,
-    ProgramChangeRow, SendProgramRow, RemoteChannelRow, TrackCcRow, PatternCcRow, SceneCcRow, PlayCcRow, RecordCcRow, LoopRecordCcRow, LoopPlayCcRow, LoopUndoCcRow, LoopNextCcRow, PresetCcRow, PresetKnobRow, CvOutRow, CvBaseRow, CvDivisionRow, KnobTakeoverRow, KnobFxTakeoverRow, FaderTakeoverRow, PanicRow, ResetRow,
+    ProgramChangeRow, SendProgramRow, RemoteChannelRow, TrackCcRow, PatternCcRow, SceneCcRow, PlayCcRow, RecordCcRow, LoopRecordCcRow, LoopPlayCcRow, LoopUndoCcRow, LoopNextCcRow, PresetCcRow, PresetKnobRow, CvOutRow, CvBaseRow, CvDivisionRow, KnobTakeoverRow, KnobFxTakeoverRow, FaderTakeoverRow,
+    ControllerRow, MapRow, MappingsRow, PanicRow, ResetRow, // Controller, Map param and Mappings: external controllers (docs/CONTROLLERS.md)
     MidiRows
 };
 
@@ -43,8 +50,30 @@ inline const char* midi_row_name(unsigned row) {
                                       "Receive program change", "Send program change", "Remote channel", "Remote track CC", "Remote clip CC",
                                       "Remote scene CC", "Remote play CC", "Remote record CC", "Remote loop record CC", "Remote loop play CC",
                                       "Remote loop undo CC", "Remote next loop CC", "Remote preset CC", "Remote preset knob", "CV/sync out", "CV/sync base", "CV/sync division", "Parameter takeover",
-                                      "Knob FX takeover", "Fader takeover", "MIDI panic", "Reset factory settings"};
+                                      "Knob FX takeover", "Fader takeover", "Controller", "Map param", "Mappings", "MIDI panic", "Reset factory settings"};
     return names[row % MidiRows];
+}
+
+// The Mappings list's rows: the project's mappings, then the global ones (Context::mappings' slots), then Clear all
+// (-1).
+using MappingRows = std::array<int, 2 * controller::mappings_capacity + 1>;
+inline unsigned midi_mapping_rows(const controller::MappingStore* store, const Settings& s, MappingRows& out) {
+    unsigned n = 0;
+    if (store) for (unsigned k = 0; k < store->project.size(); ++k) if (!store->project[k].empty()) out[n++] = int(k);
+    for (unsigned k = 0; k < s.maps.size(); ++k) if (!s.maps[k].empty()) out[n++] = int(controller::mappings_capacity + k);
+    out[n++] = -1;
+    return n;
+}
+// A slot's mapping, null none.
+inline const controller::ParamMapping* midi_mapping_at(const controller::MappingStore* store, const Settings& s, int slot) {
+    if (slot < 0) return nullptr;
+    if (unsigned(slot) < controller::mappings_capacity) return store ? &store->project[unsigned(slot)] : nullptr;
+    return unsigned(slot) < 2 * controller::mappings_capacity ? &s.maps[unsigned(slot) - controller::mappings_capacity] : nullptr;
+}
+// "P" a project mapping, "G" a global one.
+inline std::string midi_mapping_text(const controller::ParamMapping& m, bool project) {
+    return std::string(project ? "P " : "G ") + m.label() + (m.device[0] ? std::string(" (") + m.device + ")" : std::string()) + " \xe2\x86\x92 " +
+           m.plugin + " / " + m.param;
 }
 
 inline std::string midi_row_value(const Settings& s, const Track& track, unsigned row) {
@@ -81,6 +110,7 @@ inline std::string midi_row_value(const Settings& s, const Track& track, unsigne
     case KnobTakeoverRow: return takeover_name(s.knob_takeover);
     case KnobFxTakeoverRow: return takeover_name(s.knob_fx_takeover);
     case FaderTakeoverRow: return takeover_name(s.fader_takeover);
+    case ControllerRow: return controller::mode_name(s.controller); // Auto, None, a registered controller, Generic
     default: return "";
     }
 }
@@ -124,6 +154,7 @@ inline void midi_row_step(Settings& s, Track& track, unsigned row, int way) {
     case KnobTakeoverRow: s.step(Settings::KnobTakeover, way); break;
     case KnobFxTakeoverRow: s.step(Settings::KnobFxTakeover, way); break;
     case FaderTakeoverRow: s.step(Settings::FaderTakeover, way); break;
+    case ControllerRow: s.controller = uint8_t(round(s.controller, 1 + int(controller::generic_mode()))); break; // Auto, None, the registered controllers, Generic
     default: break;
     }
 }
@@ -152,7 +183,8 @@ inline unsigned midi_row_choices(unsigned row) {
     case CvBaseRow: return 8;
     case CvDivisionRow: return 24;
     case KnobTakeoverRow: case KnobFxTakeoverRow: case FaderTakeoverRow: return unsigned(Takeover::Count);
-    case PanicRow: case ResetRow: return 0;
+    case ControllerRow: return 1 + controller::generic_mode(); // Auto, None, the registered controllers, then Generic
+    case MapRow: case MappingsRow: case PanicRow: case ResetRow: return 0;
     default: return row < MidiRows ? 2 : 0; // On / Off
     }
 }
@@ -191,6 +223,7 @@ inline unsigned midi_row_choice(const Settings& s, const Track& track, unsigned 
     case KnobTakeoverRow: return s.choice(Settings::KnobTakeover);
     case KnobFxTakeoverRow: return s.choice(Settings::KnobFxTakeover);
     case FaderTakeoverRow: return s.choice(Settings::FaderTakeover);
+    case ControllerRow: return s.controller;
     default: return 0;
     }
 }
@@ -231,6 +264,7 @@ inline void midi_row_set(Settings& s, unsigned row, unsigned n) {
     case KnobTakeoverRow: s.set_choice(Settings::KnobTakeover, n); break;
     case KnobFxTakeoverRow: s.set_choice(Settings::KnobFxTakeover, n); break;
     case FaderTakeoverRow: s.set_choice(Settings::FaderTakeover, n); break;
+    case ControllerRow: s.controller = uint8_t(n); break;
     default: break;
     }
 }

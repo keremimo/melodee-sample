@@ -297,6 +297,11 @@ void held_step_key(Context& c, int key, uint8_t velocity) {
 }
 } // namespace
 
+void step_caret_to(Context& c, int step) {
+    caret_to(c, step);
+    c.ui.entry_note = {}; // manual navigation ends the NOTE cards' binding to the last written note
+}
+
 void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
     auto& ui = c.ui;
     uint16_t bit = uint16_t(1u << (pad % 16));

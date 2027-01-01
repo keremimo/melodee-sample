@@ -16,6 +16,7 @@
 #include "melodee/shell/meter_lights.h"
 #include "melodee/shell/pad_lights.h"
 #include "melodee/shell/midi_io.h"
+#include "melodee/controller/controller.h"
 #include "melodee/shell/pad_context.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/sample_library.h"
@@ -88,6 +89,8 @@ public:
     void midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now_ms);
     void midi_lost();
     void midi_output(MidiOutput& out, MidiIo::Clock::time_point now, uint32_t now_ms);
+    void detach_controllers() { controllers_.detach(context_.now); } // DAW mode off, drained by midi_output
+    bool controllers_drained() const { return controllers_.drained(); } // service thread: safe to stop the MIDI thread
     void midi_panic(uint32_t now_ms); // `melodee-midi panic`, as MIDI Config's row
     void usb_host_answer(UsbHost::Answer answer, uint32_t now_ms); // the USB HOST switch done on the service thread
     void looper_ask(const LooperAsk& ask, uint32_t now_ms); // `melodee-looper` (shell/looper_jobs.h)
@@ -132,7 +135,7 @@ public:
     // Any thread: the Exit sheet is open (as the last lights() pass saw it).
     bool exit_shown() const { return exit_now.load(std::memory_order_relaxed); }
     // Any thread: LEAVE was chosen on the Exit sheet.
-    bool leaving() const { return leave.load(std::memory_order_relaxed); }
+    bool leaving() const { return leave.load(std::memory_order_acquire); }
     // Any thread: POWER OFF was chosen on the Exit sheet and the project is on the card: the MPC may turn off.
     bool powering_off() const { return power_off.load(std::memory_order_relaxed); }
     // Any thread: page, track, the last pad's sample slot and its frames, for `status`.
@@ -292,6 +295,7 @@ private:
     std::string update_offer; // MIDI thread: offered version, waiting until playback stops
     void update_tick();       // MIDI thread, from lights(): update question, install start, progress
     MidiIo midi_io;
+    controller::Rack controllers_ {context_}; // external MIDI controllers (docs/CONTROLLERS.md), matched by port name
     unsigned store_seen = ~0u, settings_seen = ~0u, sounds_seen = ~0u;
     bool settings_loaded = false;
     bool open_seq_ = false; // the project just loaded was saved in SEQ (issue 201)

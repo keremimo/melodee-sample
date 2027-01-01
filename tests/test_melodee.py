@@ -21,7 +21,8 @@ SOURCES = ["src/melodee/engine/engine_info.cpp", "src/melodee/engine/engine_host
            "src/melodee/shell/undo_scope.cpp", "src/melodee/shell/note_fx_jobs.cpp", "src/melodee/shell/project_kits.cpp", "src/melodee/shell/card_access.cpp", "src/melodee/shell/t9.cpp",
            "src/melodee/shell/pad_lights.cpp", "src/melodee/plugin/nam.cpp", "src/melodee/shell/xpm_write.cpp", "src/melodee/engine/loop_find.cpp",
            "src/melodee/engine/auto_probe.cpp", "src/melodee/engine/release_fit.cpp", "src/melodee/engine/external_notes.cpp",
-           "src/melodee/shell/stock_settings.cpp"]
+           "src/melodee/shell/stock_settings.cpp",
+           "src/melodee/controller/mappings.cpp"]
 
 
 # The stock app's code as ported (core/core.mk's CORE_STOCK_SOURCES), built with CORE_STOCK_FLAGS as the products build it.

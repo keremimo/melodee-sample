@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <cstring>
 
 namespace melodee {
 using namespace ui;
@@ -104,9 +105,32 @@ void draw_plugin_view(Paint& p, const Snapshot& s, unsigned entry, float top) {
         juce::String name = juce::String::fromUTF8(param.name), value = juce::String::fromUTF8(param.text);
         auto value_style = plain(colour::mid, type::body, Weight::SemiBold);
         float vw = held ? 0 : p.width(value, value_style) + 10;
+        // A controller mapping for this parameter (MIDI Config's Map param, docs/CONTROLLERS.md): the
+        // control's label, dim, left of the value. Looked up and measured first - the parameter
+        // name yields the label's width (and a gap), so the two never overlap.
+        juce::String map_label;
+        auto map_style = plain(colour::dim, type::small, Weight::Regular);
+        float mw = 0;
+        if (!held) {
+            const std::string plug = panel.entry == entry && panel.mapping_name[0]
+                ? std::string(panel.mapping_name) : plugin_name(s, entry).toStdString();
+            const controller::ParamMapping* found = nullptr; // the project's mapping of this instance first
+            if (s.mappings)
+                for (const auto& m : s.mappings->project) if (!m.empty() && m.entry == entry && std::strcmp(m.id, param.id) == 0) { found = &m; break; }
+            if (!found)
+                for (const auto& m : s.ui.settings.maps) if (m.names(plug, param.id, param.name)) { found = &m; break; }
+            if (found) {
+                map_label = juce::String(found->label());
+                mw = p.width(map_label, map_style) + 8;
+            }
+        }
         auto name_style = plain(held ? colour::text : colour::mid, type::body, held ? Weight::Medium : Weight::Regular);
-        p.text(name, x + 34, y, w - 42 - vw, row_h, p.fit(name, name_style, w - 42 - vw, type::floor));
-        if (!held) p.text(value, x + w - 8 - vw + 10, y, vw - 10, row_h, value_style, juce::Justification::centredRight);
+        p.text(name, x + 34, y, w - 42 - vw - mw, row_h, p.fit(name, name_style, w - 42 - vw - mw, type::floor));
+        if (!held) {
+            p.text(value, x + w - 8 - vw + 10, y, vw - 10, row_h, value_style, juce::Justification::centredRight);
+            if (map_label.isNotEmpty())
+                p.text(map_label, x + w - 8 - vw + 2 - p.width(map_label, map_style), y, p.width(map_label, map_style) + 6, row_h, map_style, juce::Justification::centredRight);
+        }
     }
 }
 

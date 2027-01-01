@@ -65,7 +65,9 @@ public:
     std::string command_names() const override { return "melodee-press, melodee-midi, melodee-update, melodee-print, melodee-freeze, melodee-unfreeze, melodee-autosample, melodee-usb-input, melodee-usb-host, melodee-console"; }
     std::string status() const override;
     bool claims_wheel_push() const override { return true; }
-    bool finished() const override { return shell.leaving() || power_off_failed.load(); }
+    bool finished() const override {
+        return (shell.leaving() || power_off_failed.load()) && shell.controllers_drained();
+    }
 
 private:
     uint32_t now_ms() const;

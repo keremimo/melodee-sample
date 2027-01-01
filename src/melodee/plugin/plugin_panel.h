@@ -55,7 +55,8 @@ struct PluginPanel {
     std::array<uint32_t, 8> page_knobs {};
     char said[96] {};
     uint32_t said_serial = 0;
-    char name[32] {};
+    char name[32] {};              // the display name (deliberately shorter than a mapping identity)
+    char mapping_name[48] {};      // PluginRack::plugin_name(): the canonical name controller mappings store
     char format[8] {};             // VST3, VST2, ARMV7
     char error[64] {};             // why it failed
     uint16_t row = 0, rows = 0;    // rows of three parameters, every page's in turn (plugin/plugin_pages.h)

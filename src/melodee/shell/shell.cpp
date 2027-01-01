@@ -93,6 +93,14 @@ Shell::Shell(EngineHost& host)
     starting_project(*project_, *patterns_);
     context_.card = &card_link;
     context_.updates = &update_link;
+    // The external controllers hear what changed on Melodee (docs/CONTROLLERS.md): Context::surface -> the Rack.
+    context_.surface_events = [this](uint32_t events, uint32_t) { controllers_.state_changed(events); };
+    context_.set_main_volume = [this](uint8_t value, uint32_t now) { main_volume_to(value, now); };
+    // MIDI Config's Map row arms MIDI learn on the attached controller (docs/CONTROLLERS.md).
+    context_.controller_learn = [this](const std::string& plugin, const PluginParamTarget& param) {
+        return controllers_.learn_plugin_param(plugin, param, context_.now);
+    };
+    context_.controller_learn_cancel = [this] { controllers_.cancel_learn(); };
 }
 
 void Shell::load_engine() {
@@ -138,6 +146,7 @@ void Shell::midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t no
     context_.now = now;
     if (packet.size && packet.bytes[0] < 0xF8) last_input_ = now; // notes and controllers, not the clock: the background save waits
     HitStamp stamp(context_, packet.timestamp_ns);
+    if (controllers_.midi(port, packet, now)) return; // a known controller took it (docs/CONTROLLERS.md)
     midi_io.receive(context_, port, packet);
 }
 
@@ -152,6 +161,7 @@ void Shell::midi_panic(uint32_t now) {
     std::lock_guard<std::mutex> guard(lock);
     ++context_.heavy_serial;
     context_.now = now;
+    controllers_.panic(now);
     context_.midi_panic();
 }
 
@@ -170,6 +180,7 @@ void Shell::usb_cards(const std::vector<std::string>& names, uint32_t now) {
 void Shell::midi_lost() {
     std::lock_guard<std::mutex> guard(lock);
     ++context_.heavy_serial;
+    controllers_.lost(context_.now);
     midi_io.lost(context_);
 }
 
@@ -181,6 +192,8 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
     context_.take_arp_notes(); // and Note Repeat's notes under Seq Record
     context_.live_tick(); // a note LIVE found, woken for
     midi_io.pump(context_, out, at);
+    controllers_.scan_ports(out.ports(), now); // claim every matching interface (DAW In and Out); sets the device up
+    controllers_.output(out, now); // a controller's queued messages (its display, its pad LEDs) go out
 }
 
 void Shell::surface(const SurfaceEvent& event, uint32_t now) {
@@ -639,7 +652,7 @@ void Shell::press(Button b, bool pressed) {
             }
             if (leave_after_save < 0) {
                 if (off_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off
-                else leave.store(true);
+                else { detach_controllers(); leave.store(true, std::memory_order_release); } // detach, then let finished() wait for the drain
             }
         }
         return;
@@ -1213,6 +1226,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     out.audio_peaks = context_.audio_peaks; // freeze plan F3
     out.note_picture = context_.note_picture;
     out.jams = context_.jam_view;           // jam capture: JAMS on Song
+    out.mappings = context_.mappings_view;
     out.pattern = context_.pattern();
     for (unsigned t = 0; t < track_count; ++t)
         out.has_notes[t] = !patterns_->at[t][project_->tracks[t].pattern].empty();

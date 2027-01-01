@@ -47,6 +47,7 @@
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/shell.h"
 #include "melodee/shell/sound_list.h"
+#include "melodee/controller/controller.h"
 #include "melodee/shell/stage_map.h"
 #include "melodee/shell/stock_chop.h"
 #include "melodee/shell/pad_gap.h"
@@ -126,6 +127,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
     write_selected_track(bytes, ui.track, in_seq_mode(ui)); // issues 187, 201: it opens on this track and mode again
+    controller::write_mappings(bytes, mappings);            // its controller mappings (a MAPS section)
     uint32_t number = 0;
     if (app_profile().stock_projects) number = store->save(path, bytes, from);
     else { // issue 90: the file names the project's own copies of its samples (shell/project_samples.h), made first
@@ -148,6 +150,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
         name_copies(project, plan, true); // the open project plays on from the files it has
         write_jams(collected, jams);
         write_selected_track(collected, ui.track, in_seq_mode(ui));
+        controller::write_mappings(collected, mappings);
         number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
     }
     if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
@@ -316,6 +319,8 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     send({Type::AllNotesOff, 255});
     if (printer) printer->leave_project();
     import_unsaved = false; // an MPC project's load sets it again once this is done (Shell::lights)
+    mappings = {};          // its own, read from its file after this (Shell::lights)
+    publish_mappings();
     prints = next_prints ? *next_prints : PrintTable {}; // a print still under way for the last project is dropped (print_tick)
     freeze_waiting = 0; // freeze plan F2b: its frozen tracks play live until their prints are checked and mapped again
     deep_hold = thawing = 0; // freeze plan F2d: its deep-frozen tracks' plug-ins are never loaded (plugins_asleep())
@@ -529,10 +534,10 @@ void Context::open(PageId page) {
     if (page != PageId::Roll) ui.roll_select = false; // SELECT lasts while Roll is open
     if (page != PageId::Scenes) ui.scene_capture = false; // CAPTURE waits for a pad on Scenes only
     ui.sounds_step = -1; // Step Edit's sounds on the pads close with any page opened (shell/step_sounds.h)
-    if (page != ui.page) ui.midi_editing = ui.usage_open = false; // the stock app's MIDI Config opens on its list, no row taken
+    if (page != ui.page) ui.midi_editing = ui.usage_open = ui.mappings_open = false; // the stock app's MIDI Config opens on its list, no row taken
     if (page == PageId::Samples) browse_for_track();
     // A PLUGIN track's sounds are the plug-ins on the card (Sample Select, or Sounds from anywhere).
-    if (page == PageId::Sounds && track().engine == EngineKind::Plugin && plugins) { open_plugin_picker(UiState::PluginTarget::Instrument); return; }
+    if (page == PageId::Sounds && track().engine == EngineKind::Plugin && plugins) { open_plugin_picker(UiState::PluginTarget::Instrument); surface(controller::ev_editor); return; }
     if (page == PageId::Edit && track().engine == EngineKind::Plugin) { // a plug-in's parameters live on Stage's B1 EDIT
         stage_go(ui, EngineKind::Plugin, StageKind::PluginEdit);
         page = PageId::Stage;
@@ -586,6 +591,7 @@ void Context::open(PageId page) {
         ui.sounds_filter = 0;
         ui.sounds_cursor = uint16_t(sound_lead_rows + track().preset);
     }
+    surface(controller::ev_editor);
 }
 
 void Context::back() {
@@ -607,6 +613,7 @@ void Context::select_track(unsigned t) {
     ui.held_step_button = false;
     if (ui.page == PageId::Sounds) ui.sounds_cursor = uint16_t(sound_lead(ui) + track().preset);
     if (ui.page == PageId::Edit && track().engine == EngineKind::Plugin) open(PageId::Edit); // to Stage's B1 EDIT
+    surface(controller::ev_track);
 }
 
 void Context::note(unsigned t, int key, int velocity) {
@@ -927,6 +934,33 @@ bool Context::show_drawn(Binding& b) {
     return m != nullptr;
 }
 
+namespace {
+Binding mix_binding(Binding::Kind kind, unsigned bus) {
+    using Kind = Binding::Kind;
+    return {kind, int32_t(bus % bus_count), kind == Kind::Pan ? -50 : 0, kind == Kind::Level ? 127 : kind == Kind::Pan ? 50 : 100, 0};
+}
+} // namespace
+
+int Context::mix_write(unsigned t, Binding::Kind kind, unsigned bus, int value) {
+    auto& mix = project.tracks[t % track_count].mix;
+    bus %= bus_count;
+    if (kind == Binding::Kind::Level) { mix.level = uint8_t(std::clamp(value, 0, 127)); value = mix.level; }
+    else if (kind == Binding::Kind::Pan) { mix.pan = int8_t(std::clamp(value, -50, 50)); value = mix.pan; }
+    else { mix.sends[bus] = uint8_t(std::clamp(value, 0, 100)); value = mix.sends[bus]; }
+    send({kind == Binding::Kind::Level ? Type::Level : kind == Binding::Kind::Pan ? Type::Pan : Type::Send, uint8_t(t % track_count), 0,
+          uint16_t(kind == Binding::Kind::Send ? bus : 0), int16_t(value)});
+    surface(controller::ev_mixer);
+    return value;
+}
+
+void Context::set_track_mix(unsigned t, Binding::Kind kind, unsigned bus, int value) {
+    t %= track_count;
+    const Binding b = mix_binding(kind, bus);
+    if (t == ui.track % track_count) { apply(b, value); return; }
+    touch_scope({UndoScope::Kind::Mix, uint8_t(t), 0}, b.key(t)); // the whole mix's undo step, as the selected track's
+    mix_write(t, kind, bus, std::clamp(value, b.min, b.max));
+}
+
 void Context::apply(const Binding& b, int value) {
     using Kind = Binding::Kind;
     value = std::clamp(value, b.min, b.max);
@@ -958,15 +992,9 @@ void Context::apply(const Binding& b, int value) {
         if (t.engine != EngineKind::Midi || midi_track::is_cc(b.id) || b.id == midi_track::Bend) record_motion(b.id, value); // of a MIDI track's own, its slots and bend are lanes
         if (t.engine == EngineKind::Sampler && b.id == sampler::Follow && value) follow_tempos();
         break;
-    case Kind::Level: t.mix.level = uint8_t(value); send({Type::Level, ui.track, 0, 0, int16_t(value)}); record_motion(int(motion_level), value); break;
-    case Kind::Pan: t.mix.pan = int8_t(value); send({Type::Pan, ui.track, 0, 0, int16_t(value)}); record_motion(int(motion_pan), value); break;
-    case Kind::Send: { // a track's send into bus b.id (round 2: one into each bus)
-        unsigned bus = unsigned(b.id) % bus_count;
-        t.mix.sends[bus] = uint8_t(std::clamp(value, 0, 100));
-        send({Type::Send, ui.track, 0, uint16_t(bus), int16_t(t.mix.sends[bus])});
-        record_motion(int(motion_send(bus)), t.mix.sends[bus]); // roadmap P4: the mix's lanes
+    case Kind::Level: case Kind::Pan: case Kind::Send: // its level, pan or send into bus b.id
+        record_motion(binding_lane(t, b), mix_write(ui.track, b.kind, unsigned(b.id), value)); // roadmap P4: the mix's lanes
         break;
-    }
     case Kind::Strip: { // the mixer (docs/MIXER_PLAN.md): one value of a strip; a track's on its Motion lane too
         const unsigned n = unsigned(b.id) >> 8;
         const auto part = StripPart(b.id & 0xff);
@@ -1640,6 +1668,7 @@ void Context::set_look(unsigned row, unsigned value) {
     else if (row == Settings::Font) ui.settings.font = uint8_t(value % ui::face_choices);
     else return;
     if (store) store->save_settings(ui.settings.text());
+    surface(controller::ev_colour);
 }
 
 const UserSound* Context::user_sound(EngineKind engine, unsigned k) const {
@@ -1993,6 +2022,7 @@ void Context::set_mute(unsigned t, bool on) {
     send(c);
     keep_mute(t, on); // kept in the sequence in hand (model/scene_links.h)
     record_mute(t % track_count, on, c.position ? patterns.at[t % track_count][host.pattern_of(t) % pattern_count].q() : 0);
+    surface(controller::ev_mixer);
 }
 
 // Issue 179: Seq Record on, a track's mute is a point of the clip that track plays, whichever track is selected. The
@@ -2016,6 +2046,7 @@ void Context::set_solo(unsigned t, bool on) {
     Command c {Type::Solo, uint8_t(t), 0, 0, int16_t(on)};
     c.position = mute_grid(t);
     send(c);
+    surface(controller::ev_mixer);
 }
 
 void Context::set_channel_mute(unsigned n, bool on) {
@@ -2240,6 +2271,7 @@ void Context::launch(unsigned t, unsigned p, LaunchAt at) {
     ui.lead_pattern = tr.pattern; // BPM per pattern: the one launched last leads
     send({Type::Pattern, uint8_t(t), uint8_t(at), 0, int16_t(tr.pattern)});
     if (ui.recording && host.song_playing()) record_launch(t % track_count, tr.pattern, at);
+    surface(controller::ev_pattern);
 }
 
 unsigned Context::song_sixteenth() const { return host.song_bar() * 16 + (host.ticks() % project.bar_ticks()) / sixteenth_ticks; }
@@ -2375,6 +2407,26 @@ void Context::notice(ui::Icon glyph, const std::string& words, const std::string
 void Context::undo_notice(ui::Icon glyph, const std::string& words, UiState::NoticeUndo kind) {
     notice(glyph, words);
     ui.notice_undo = kind;
+}
+
+// The external controllers' surfaces (docs/CONTROLLERS.md): fire `events` (controller::SurfaceEvent) at them, so they
+// redraw what changed - the Shell's Rack broadcasts to the attached controllers.
+void Context::surface(uint32_t events) {
+    if (surface_events) surface_events(events, now);
+}
+
+// The plug-in parameter in hand on the selected track's plug-in page: the first of the row's three cards (K1).
+bool Context::plugin_param_in_hand(std::string& plugin, PluginParamTarget& param) const {
+    const auto& t = project.tracks[ui.track % track_count];
+    if (!plugins || t.engine != EngineKind::Plugin || t.plugin == no_plugin) return false;
+    const auto& panel = ui.plugin_panel;
+    if (panel.entry != t.plugin || panel.screen) return false;
+    for (unsigned k = 0; k < 3; ++k)
+        if (panel.params[k].used) {
+            plugin = plugins->plugin_name(t.plugin);
+            return !plugin.empty() && plugins->target(t.plugin, panel.row * 3u + k, param) && !param.name.empty();
+        }
+    return false;
 }
 
 // Every write of a plug-in parameter: a frozen track's ask first, the write, the cards showing it.
@@ -2812,9 +2864,9 @@ void Context::set_seq_tempo(bool on) {
 // it sets where Shift + Play carries on from. ui.locate is a place in the
 // selected track's pattern as written; the transport's tick is that place as
 // the track plays it, at its speed.
-void Context::locate(int way) {
+void Context::locate(int way, unsigned step_ticks) {
     const auto& p = pattern();
-    unsigned step = ui.shift ? (stock_sequencer() ? 10u : p.q()) : project.beat_ticks(track().pattern); // the stock app's Shift: 10 ticks
+    unsigned step = step_ticks ? step_ticks : (ui.shift ? (stock_sequencer() ? 10u : p.q()) : project.beat_ticks(track().pattern)); // the stock app's Shift: 10 ticks
     uint32_t from = host.playing() ? uint32_t(written_ticks(host.ticks(), track().speed)) : ui.locate;
     int64_t at = int64_t(from / step * step) + int64_t(way) * step;
     ui.locate = uint32_t(std::max<int64_t>(at, 0)) % std::max<uint32_t>(p.length, 1);
@@ -3184,6 +3236,7 @@ void Context::set_click(unsigned mode) {
     ui.settings.click = uint8_t(mode % 3);
     send_click();
     if (store) store->save_settings(ui.settings.text());
+    surface(controller::ev_metronome);
 }
 
 // The audio thread only hears on or off: Rec is on while Seq Record is.
@@ -3217,6 +3270,7 @@ void Context::play(bool external) {
     if (stock_song() && ui.page == PageId::Song && !external && project.stock_song.count) { // the stock app's: from the first step
         played_song = true; song_started = 0; ui.span_count = 0;
         stock_song_play(*this, false, false);
+        surface(controller::ev_transport);
         return;
     }
     played_song = ui.page == PageId::Song && !stock_song();
@@ -3228,6 +3282,7 @@ void Context::play(bool external) {
     if (played_song) send({Type::Play, uint8_t(count), 0, ui.song_cursor, 1});
     else send({Type::Play, uint8_t(count)});
     if (external) send({Type::ExtSync, 0, 0, 3}); // the ticks wait for the clock's pulses
+    surface(controller::ev_transport);
 }
 
 // Play held while playing: Fill, until it is let go (trig conditions FILL and NOT FILL, model/trig.h).
@@ -3245,6 +3300,7 @@ void Context::play_continue(bool external) {
         played_song = true; ui.span_count = 0;
         stock_song_play(*this, true, false);
         song_started = host.song_bar();
+        surface(controller::ev_transport);
         return;
     }
     if (played_song) { // from the bar it stopped in; a song that played to its end from its first bar
@@ -3257,6 +3313,7 @@ void Context::play_continue(bool external) {
     if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(song_started), 1});
     else { Command c {Type::Play, uint8_t(count)}; c.position = uint32_t(played_ticks(ui.locate, track().speed)); send(c); } // as the track plays it
     if (external) send({Type::ExtSync, 0, 0, 3});
+    surface(controller::ev_transport);
 }
 
 // Shift + Loop: the last pad plays backwards, or forwards again. On Chop, the slice in hand alone.
@@ -3363,10 +3420,12 @@ void Context::set_recording(bool on) {
         }
         ui.recording = on;
         if (ui.settings.click == 2) send_click();
+        surface(controller::ev_transport);
         return;
     }
     ui.recording = on;
     send({Type::SongRecord, 0, 0, 0, int16_t(on)});
+    surface(controller::ev_transport);
     if (ui.settings.click == 2) send_click(); // the Rec metronome follows Seq Record
     if (on) {
         ui.rec_armed = false;
@@ -3408,6 +3467,7 @@ void Context::stop() {
     ui.rec_armed = false;
     if (ui.recording) set_recording(false);
     send({Type::Stop});
+    surface(controller::ev_transport);
 }
 
 // The tempo in play: the global one, or with BPM per pattern the lead pattern's own.
