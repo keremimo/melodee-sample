@@ -45,12 +45,22 @@ void draw(Paint& p, const Snapshot& s) {
     frame(p, s, {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}, h);
 
     constexpr float rh = list_row_h + list_row_gap;
-    if (s.ui.mappings_open) { // Mappings: one row each, then Clear all
+    if (s.ui.mappings_open) { // Mappings: one row each, then Clear all; the current one whole beneath
+        constexpr unsigned rows = shown_rows - 2;
         MappingRows slots {};
         const unsigned count = midi_mapping_rows(s.mappings.get(), s.ui.settings, slots), at = s.ui.mappings_row % count;
-        const unsigned first = at < shown_rows / 2 || count <= shown_rows ? 0 : std::min(at - shown_rows / 2 + 1, count - shown_rows);
+        const unsigned first = at < rows / 2 || count <= rows ? 0 : std::min(at - rows / 2 + 1, count - rows);
         float x = zone::pad, w = zone::width - 2 * zone::pad, y = zone::picture_y + 1;
-        for (unsigned n = first; n < first + shown_rows && n < count; ++n, y += rh) {
+        if (slots[at] >= 0) { // its control and device, plug-in and parameter, a line each
+            const auto& m = *midi_mapping_at(s.mappings.get(), s.ui.settings, slots[at]);
+            const std::string lines[3] {m.label() + " \xc2\xb7 " + (m.device[0] ? m.device : "any device"), m.plugin, m.param};
+            auto style = plain(colour::mid, type::small);
+            for (unsigned k = 0; k < 3; ++k) {
+                const auto text = juce::String::fromUTF8(lines[k].c_str());
+                p.text(text, x + 4, y + rows * rh + 2 + k * 15.0f, w - 8, 15, p.fit(text, style, w - 8, type::floor));
+            }
+        }
+        for (unsigned n = first; n < first + rows && n < count; ++n, y += rh) {
             ListRow r;
             r.current = n == at; r.accent = c;
             if (slots[n] < 0) { r.name = "Clear all"; r.icon = Icon::Trash; }
@@ -132,6 +142,7 @@ void push(Context& c) { // MIDI Panic, Map param, Mappings, and Learn on the Rem
         std::string plugin;
         PluginParamTarget param;
         if (!c.plugin_param_in_hand(plugin, param)) { c.notice(ui::Icon::Ban, "No parameter"); return; }
+        if (param.id.size() >= controller::mapping_id_cap) { c.notice(ui::Icon::Ban, "Id too long"); return; }
         // Push again when the parameter is mapped already: unmap it (its project mapping first, else a global one).
         if (c.unmap_param(plugin, param)) {
             c.ui.ctrl_learn_until = 0;

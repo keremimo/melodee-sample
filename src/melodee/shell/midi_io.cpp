@@ -177,7 +177,7 @@ bool Context::put_project_mapping(const controller::ParamMapping& m) {
 
 bool Context::unmap_param(const std::string& plugin, const PluginParamTarget& param) {
     for (auto& m : mappings.project)
-        if (!m.empty() && m.entry == param.entry && param.id == m.id) {
+        if (m.entry == param.entry && m.names(plugin, param.id, param.name)) {
             m = controller::ParamMapping {};
             dirty = true;
             publish_mappings();

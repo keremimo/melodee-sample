@@ -56,11 +56,11 @@ inline ParamMapping learned_mapping(const std::string& device, const std::string
     return m;
 }
 
-// Into `table`: the mapping, replacing any of the same control and of the same parameter (`same`); false, the table
-// unchanged, when it is full.
+// Into `table`: the mapping, replacing any of the same control (either device "" : any) and of the same parameter
+// (`same`); false, the table unchanged, when it is full.
 template <class Same> bool put_mapping(MappingTable& table, const ParamMapping& m, Same same) {
     auto matches = [&](const ParamMapping& e) {
-        const bool control = (!e.device[0] || std::strcmp(e.device, m.device) == 0) && e.channel == m.channel && e.cc == m.cc;
+        const bool control = (!e.device[0] || !m.device[0] || std::strcmp(e.device, m.device) == 0) && e.channel == m.channel && e.cc == m.cc;
         return !e.empty() && (control || same(e));
     };
     size_t at = table.size();

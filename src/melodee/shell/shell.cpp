@@ -790,6 +790,7 @@ void Shell::press(Button b, bool pressed) {
         else if (ui.shift && stock_controls() && ui.page == PageId::Stage) page.push(context_); // the stock app: the card before
         else if (ui.shift && note_fx_hand(*project_, ui) >= 0 && !ui.sheet_open) page.push(context_); // a MIDI FX's sheet (pages/note_fx_page.cpp)
         else if (ui.shift && plugin_screen_sets(*project_, ui)) page.push(context_); // a module's own page: its push, Shift and all
+        else if (ui.shift && ui.page == PageId::MidiConfig && ui.mappings_open) page.push(context_); // a mapping: project <-> global
         else if (ui.shift) context_.back();
         else encoder_press(enc, context_.now); // its job waits for the release: held, it opens the MENU (shell/menu.h)
         break;

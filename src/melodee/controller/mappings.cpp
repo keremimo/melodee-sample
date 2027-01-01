@@ -11,7 +11,7 @@ std::string ParamMapping::label() const { return "cc " + std::to_string(cc) + " 
 
 bool ParamMapping::names(const std::string& plugin_name, const std::string& param_id, const std::string& param_name) const {
     if (empty() || !name_matches(plugin, plugin_name)) return false;
-    return id[0] ? name_matches(id, param_id) : name_matches(param, param_name);
+    return id[0] ? param_id == id : name_matches(param, param_name);
 }
 
 std::string ParamMapping::encode() const {
@@ -46,7 +46,7 @@ bool ParamMapping::decode(const std::string& line, ParamMapping& out, bool* drop
     parts.push_back(cur);
     if (parts.size() != 8 && parts.size() != 9) return false;
     out = ParamMapping {};
-    if (parts.size() == 9) out.set_id(parts[8]);
+    if (parts.size() == 9 && !out.set_id(parts[8])) return false;
     out.set_device(parts[0]);
     out.set_plugin(parts[1]);
     out.set_param(parts[2]);

@@ -18,12 +18,13 @@ namespace controller {
 
 constexpr unsigned mappings_capacity = 32;
 constexpr unsigned mapping_name_cap = 48; // device, plug-in and parameter names, truncating
+constexpr unsigned mapping_id_cap = 128;  // a parameter's id, whole or not at all
 
 struct ParamMapping {
     char device[mapping_name_cap] {}; // the controller's registered needle, e.g. "Launchkey MK4" ("" : any)
     char plugin[mapping_name_cap] {}; // the plug-in's name, its id as the project knows it
     char param[mapping_name_cap] {};  // the parameter's name (shown; an older mapping's only key)
-    char id[mapping_name_cap] {};     // the parameter's stable id (getParameterID, as page files name it)
+    char id[mapping_id_cap] {};       // the parameter's stable id (getParameterID, as page files name it)
     uint8_t channel = 0; // the user control's CC (Controller::user_controls())
     uint8_t entry = 255; // a project mapping's plug-in instance (controller/mapping_store.h); 255 a global one
     uint8_t cc = 0;
@@ -37,7 +38,12 @@ struct ParamMapping {
     void set_device(const std::string& s) { std::snprintf(device, sizeof device, "%s", s.c_str()); }
     void set_plugin(const std::string& s) { std::snprintf(plugin, sizeof plugin, "%s", s.c_str()); }
     void set_param(const std::string& s) { std::snprintf(param, sizeof param, "%s", s.c_str()); }
-    void set_id(const std::string& s) { std::snprintf(id, sizeof id, "%s", s.c_str()); }
+    // The id is never cut: false, and none kept, when it does not fit.
+    bool set_id(const std::string& s) {
+        if (s.size() >= sizeof id) { id[0] = 0; return false; }
+        std::snprintf(id, sizeof id, "%s", s.c_str());
+        return true;
+    }
     // Whether it names this parameter of the plug-in: by id, an older mapping by name.
     bool names(const std::string& plugin_name, const std::string& param_id, const std::string& param_name) const;
     // A short label for the UIs: "cc 21 ch 1".

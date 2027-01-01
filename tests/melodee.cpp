@@ -9901,6 +9901,15 @@ void controller_mapping_levels() {
     MappingStore store;
     CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 22)));
     CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)) && store.project[1].empty() && store.project[0].cc == 21);
+    { // any device's mapping of the control replaces one device's; an id is kept whole or not at all
+        MappingStore any;
+        PluginParamTarget resonance = cutoff;
+        resonance.id = "resonance";
+        CHECK(put_project_mapping(any, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)));
+        CHECK(put_project_mapping(any, learned_mapping("", "Diva", resonance, 0, 21)) && any.project[1].empty() && std::string(any.project[0].id) == "resonance");
+        ParamMapping m;
+        CHECK(!m.set_id(std::string(mapping_id_cap, 'x')) && !m.id[0]);
+    }
 
     Settings s;
     s.maps[3] = learned_mapping("", "Diva", cutoff, 0, 21);
