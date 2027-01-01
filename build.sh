@@ -40,7 +40,24 @@ if [ "${MELODEE_RELEASE:-}" = 1 ] && [ "$(cat build/tests-passed 2>/dev/null)" =
 fi
 export MELODEE_TESTS
 # The tests (tools/run_tests.py) run as many modules at once as there are cores.
-docker run --rm --platform linux/arm64 -v "$PWD:/work" -e MELODEE_VERSION -e MELODEE_TESTS melodee-builder \
+# The files the build writes are the caller's: rootful Docker runs as their user (rootless Docker and Podman map root
+# to them already).
+if docker --version 2>/dev/null | grep -qi podman; then
+    AS_USER="--userns=keep-id"
+elif docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
+    AS_USER=""
+else
+    AS_USER="--user $(id -u):$(id -g) -e HOME=/tmp"
+    if [ -d build ]; then
+        foreign=$(find build ! -user "$(id -u)" -print -quit) # a failing find stops the script (set -e)
+        if [ -n "$foreign" ]; then
+            echo "build.sh: build/ has files an earlier build made as root: sudo chown -R $(id -u):$(id -g) build" >&2
+            exit 1
+        fi
+    fi
+fi
+# shellcheck disable=SC2086 # AS_USER is several arguments
+docker run --rm --platform linux/arm64 $AS_USER -v "$PWD:/work" -e MELODEE_VERSION -e MELODEE_TESTS melodee-builder \
     sh -c 'make -j$(nproc) && make stems && make notes && make iphone && build/melodee --self-test build/test.wav && { [ "$MELODEE_TESTS" = skip ] || { python3 tools/run_tests.py && build/melodee --melodee-monkey && build/melodee --melodee-move-jobs && build/melodee --melodee-record-notes && mkdir -p build/melodee-preview && build/melodee --melodee-preview build/melodee-preview && build/melodee --melodee-move-preview build/melodee-move-preview; }; }'
 # Passed on a tree that did not change while they ran.
 if [ "$MELODEE_TESTS" = run ] && [ "$(tree)" = "$TREE" ]; then
