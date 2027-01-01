@@ -8886,8 +8886,19 @@ unsigned plugin_motion_reload() {
     MotionRig r;
     r.play_row(900);
     r.check(r.moved(900), "playing: Motion moves the plug-in");
-    const uint32_t offer = r.with([](Context& c) { return c.lanes.sent.rows[0].offer; });
-    r.rack->reload(r.entry);
+    const auto reload = [&] { // until offered again, no lights tick: no map
+        const uint32_t offer = r.with([](Context& c) { return c.lanes.sent.rows[0].offer; });
+        r.rack->reload(r.entry);
+        for (int n = 0; n < 600 && r.host.plugin_generation(r.entry) == offer; ++n) {
+            r.now += 3;
+            r.with([](Context& c) { c.plugins_tick(c.now); return 0; });
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return offer;
+    };
+    const uint32_t offer = reload();
+    r.with([](Context& c) { c.set_plugin_lane(0, lane_of_card(123)); return 0; });
+    r.check(r.rack->read(r.target(2)) != 123, "offered again, before the next map: Motion's card writes nothing");
     r.check(r.wait([&](Context& c) { return c.lanes.sent.rows[0].resolved() && c.lanes.sent.rows[0].offer != offer; }) && r.base() == lane_of_card(900),
             "a Reload: the user's value kept");
 
@@ -8910,6 +8921,16 @@ unsigned plugin_motion_reload() {
     r.with([](Context& c) { c.close_gesture(); return 0; });
     r.tick(20);
     r.check(r.base() == lane_of_card(650), "a preset, then a turn: the turn's value");
+    const uint32_t reloaded = reload();
+    preset();
+    r.check(r.wait([&](Context& c) { return c.lanes.sent.rows[0].resolved() && c.lanes.sent.rows[0].offer != reloaded; }) && r.base() == lane_of_card(250),
+            "a Reload, then a preset before its map: the preset's value");
+    preset();
+    r.with([](Context& c) { c.set_recording(true); return 0; });
+    r.turn(4, 650); // its row made
+    r.stop();
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[1].resolved(); }) && r.with([](Context& c) { return int(c.lanes.sent.rows[1].base); }) == lane_of_card(650),
+            "a preset, then a turn making its row, no tick between: the turn's value");
     return r.failed;
 }
 

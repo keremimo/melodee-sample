@@ -69,10 +69,12 @@ int Context::plugin_card_lane(int32_t id, bool add) {
 
 // Motion's card for a plug-in lane: its parameter set as a card sets it.
 void Context::set_plugin_lane(unsigned row, int value, ParamSource source) {
-    if (row >= project.plugin_lanes.size() || row >= plugin_lanes || !lanes.sent.rows[row].resolved()) return;
+    if (!plugins || row >= project.plugin_lanes.size() || row >= plugin_lanes || !lanes.sent.rows[row].resolved()) return;
     const auto& lane = project.plugin_lanes[row];
     PluginParamTarget target;
     target.entry = lane.entry;
+    target.generation = plugins->lane_generation(lanes.sent.rows[row]);
+    if (!target.generation) return; // another plug-in's since the map
     target.index = lanes.sent.rows[row].index;
     target.id = lane.id;
     target.name = lane.name;

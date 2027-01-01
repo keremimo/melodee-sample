@@ -1377,6 +1377,12 @@ void PluginRack::lane_set(const PluginLaneTarget& target, int value) {
     h->set_by_hand(target.index, plugin_lane_level(value));
 }
 
+uint32_t PluginRack::lane_generation(const PluginLaneTarget& target) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = target.resolved() ? live_ready(target.entry) : nullptr;
+    return h && h->offered_as.load(std::memory_order_relaxed) == target.offer ? h->generation : 0;
+}
+
 unsigned PluginRack::lane_changes() const {
     std::lock_guard<std::mutex> held(lock);
     unsigned sum = 0;

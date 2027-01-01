@@ -144,6 +144,9 @@ public:
     void lane_values(const PluginLaneMap& map, const std::vector<bool>& want, const std::vector<bool>& shown,
                      std::vector<int>& values, std::vector<std::string>& texts);
     void lane_set(const PluginLaneTarget& target, int value);
+    // The generation of a resolved row's plug-in (PluginParamTarget::generation); 0 when its entry no longer plays
+    // the offer the row resolved against.
+    uint32_t lane_generation(const PluginLaneTarget& target);
     unsigned lane_changes() const;
 
     // MIDI thread: the panel for `entry` with row `row` of its parameters on
