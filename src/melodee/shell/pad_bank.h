@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/ui_state.h"
 
 // Pad Bank (MELODEE_PARITY.md, phase 1c). A tap steps the selected kit to
@@ -27,7 +28,7 @@ void step_bank(Context& c, int way);
 void step_slice_page(Context& c, int way);
 constexpr unsigned slice_page_pads = 32;
 // Whether the pads are the sixteen tracks now: Pad Bank held, or a track copy under way.
-inline bool tracks_on_pads(const UiState& ui) { return ui.pad_bank || ui.copying == UiState::Copying::Tracks; }
+inline bool tracks_on_pads(const UiState& ui) { return ui.pad_bank || ui.copying == UiState::Copying::Tracks || (phantom_picking(ui) && ui.phantom_pick == 1); }
 // Whether the screen shows the tracks over the page: a track move or copy picking its tracks, or a device's track
 // buttons showing them (UiState::tracks_shown). Pad Bank held alone keeps the page and redraws only its keys,
 // TRACKS / MOVE / COPY (pages/common.cpp frame).

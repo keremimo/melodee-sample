@@ -416,25 +416,32 @@ fades once let go. Nothing is written. Roll's **AUDITION** key agrees. During
 a **Seq Record** take, though, the pads and keys write as they play in live,
 and the key shows **WRITE** while the take runs.
 
-**Phantom notes**: another track's pattern, ghosted in its own colour on
-the grid, not editable. Phantom is a separate per-project opt-in, **Off** in a
-fresh project; loading a project never turns it on by itself. To set one up on
-Roll or Step Edit:
+**Phantom notes**: another clip, ghosted in its track's colour on the grid,
+not editable. Each track keeps its own phantom: the kick's clip under the
+bass, the melody under the chords. On Roll or Step Edit:
 
-- **SHIFT** + **PAD BANK** + a pad picks the phantom **track** and turns
-  phantom on. The header shows **PH T**_n_**/P**_m_. Press the same pad again
-  to turn phantom off.
-- **SHIFT** + **PAD BANK** + **B1** switches **B1** between **TRACK** and
-  **PATTERN**. In **PATTERN**, **SHIFT** + **PAD BANK** + a pad picks which
-  of that track's patterns is shown. The pattern already in view can't be
-  picked.
-- **SHIFT** + **B1** on Roll (without **PAD BANK**) turns phantom on or off.
-  Off clears the track and pattern. On shows the ghost grid, and the phantom
-  track's notes past the visible rows as edge dots in its own colour (the
-  edited pattern's are always grey dots). The Menu's **PHANTOM ON/OFF** does the
-  same. Both modes are saved in Melodee's own project files by manual SAVE or
-  autosave; stock MPC/XPJ projects cannot carry these extra fields. With
-  autosave Off, use manual SAVE to keep a changed mode.
+- **PHANTOM PICK** in the Menu (held encoder), there while this track shows
+  no phantom, turns Phantom on and opens the picker: turn the encoder to pick
+  the track and push (or press its pad), then turn to pick **FOLLOW** (that
+  track's current clip) or one of its clips and push. **B1** goes back; on
+  the track step it clears this track's phantom. A pad on the clip step, or
+  another key, leaves the picker with what it shows.
+- **SHIFT** + **B1** on Roll turns Phantom on or off; on a track without a
+  phantom it opens the picker.
+- **SHIFT** + **PAD BANK** + a pad opens the picker on that track's clips
+  (an empty track is refused); with Phantom on, its pad again: none.
+- **PHANTOM OFF** in the Menu turns it off on every track; the picks are
+  kept.
+
+The header shows **PH T2·A3** (**PICK** while picking), with a loop sign when
+it follows, or **PH —** when this track has none. The edited clip's own notes
+past the visible rows show as grey edge dots, the phantom's in its colour.
+
+Phantom is saved in Melodee's project files, not in stock MPC projects.
+
+The Menu on Roll and Step Edit also has **AUDITION ON/OFF** and **CLIP
+OPTIONS** (STEP EDIT, ROLL, MOTION, MOD, half and double speed, transpose,
+length, scenes).
 
 **Step Edit**
 

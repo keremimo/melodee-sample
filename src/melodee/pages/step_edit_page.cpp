@@ -35,6 +35,7 @@
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_lane.h"
 #include "melodee/shell/step_sounds.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/ui/app_look.h"
 #include "melodee/ui/widgets.h"
 #include "melodee/ui/waveform.h"
@@ -227,7 +228,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
         if (step.flags & step_slide) icon(p, Icon::Slide, x + colw - 9, top + 2, 8, colour::sec, 1.6f); // a slide: its sign
     }
     if (s.phantom_on) { // the phantom track's pattern as phantom notes in its track's colour, dimmed; not editable
-        auto phantom = track_colour(s.ui.phantom_track).withAlpha(0.4f);
+        auto phantom = track_colour(s.ui.phantom_ref().track).withAlpha(0.4f);
         const uint32_t plength = std::min<uint32_t>(pattern.length, s.phantom.length); // the shorter of the two patterns' ends bounds the notes
         for (const auto& e : s.phantom.events) {
             if (e.tick >= plength) break;
@@ -451,10 +452,9 @@ void draw(Paint& p, const Snapshot& s) {
     }
     if (s.ui.held_step >= 0) where += juce::String::fromUTF8(set == cards_sound ? " \xc2\xb7 SOUND" : " \xc2\xb7 LOCK"); // held: the pots lock it (SOUND: set its sound)
     h.left.push_back(edit_pattern_chip(s));
-    if (s.phantom_on) h.left.push_back(pill("PH T" + juce::String(s.ui.phantom_track + 1) + "/P" + juce::String(s.ui.phantom_pattern + 1))); // phantom notes of that track and pattern
+    if (phantom_picking(s.ui) || s.phantom_on) h.left.push_back(phantom_pill(s, track_colour(s.ui.track)));
     h.left.push_back(chip(where, colour::amber));
-    if (s.ui.phantom_notes && !s.phantom_on && !stock_controls()) // phantom on, no used track yet: how to pick one
-        h.left.push_back(pill(s.ui.phantom_patterns ? "PH: track first" : "PH: S+Bank+pad", colour::dim));
+    if (s.ui.phantom_notes && !s.phantom_on && !phantom_picking(s.ui)) h.left.push_back(phantom_pill(s, track_colour(s.ui.track))); // none for this track
     if (set == cards_euclid && lane >= 0) // the EUCLID row: the lane's rhythm, E(hits, steps)
         if (const EuclidLane* e = euclid_of(pattern, unsigned(lane)))
             h.left.push_back(pill("E(" + juce::String(e->hits) + "," + juce::String(e->steps) + ")"));
@@ -467,7 +467,8 @@ void draw(Paint& p, const Snapshot& s) {
     keys.glyphs[2] = Icon::Trash;
     keys.tints[0] = c; keys.tints[2] = colour::rec;
     keys.dots[0] = uint8_t(sets); keys.dot_at[0] = uint8_t(step_set_place(s.track(), s.ui.step_cards));
-    frame(p, s, key_rows(s, std::move(keys), shift_keys(s, c)), h);
+    if (phantom_picking(s.ui)) frame(p, s, SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}, h); // the picker: wheel and Push
+    else frame(p, s, key_rows(s, std::move(keys), shift_keys(s, c)), h);
     draw_bar(p, s, caret, c);
 
     // The panel: the pads held (bright), else what the caret's step holds (quiet); and where the caret goes next.

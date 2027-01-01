@@ -123,8 +123,8 @@ constexpr uint32_t audition_fade_ms = 1500;
 // Each UI tick: the held audition notes grow with the time, the let-go ones fade out, the cursor follows a held
 // audition's end while stopped (shell/lights.cpp, beside seq_follow).
 void audition_tick(Context& c);
-// Phantom on or off (project-local); off clears its track and pattern.
-void phantom_toggle(Context& c);
+// Audition on or off (UiState::audition_on).
+void audition_toggle(Context& c);
 // Roll's Shift + K1 NUDGE: the note in focus `offset` ticks off its nearest grid line of Q (bindings.h nudge_card()),
 // the cursor following it so it stays in focus.
 void set_event_nudge(Context& c, int offset);

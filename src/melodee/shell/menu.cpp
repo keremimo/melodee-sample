@@ -11,6 +11,7 @@
 #include "melodee/shell/lesson_jobs.h"
 #include "melodee/shell/levels_keys.h"
 #include "melodee/shell/mod_jobs.h"
+#include "melodee/shell/options_sheet.h"
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/roll.h"
@@ -121,7 +122,10 @@ void run(Context& c, MenuJob job) {
         levels_chords_on_now(c);
         if (levels_chords_on(c.track())) levels_key(c, 1);
         break;
-    case J::PhantomToggle: phantom_toggle(c); break; // as Shift + B1 on Roll
+    case J::PhantomOff: phantom_off(c); break;
+    case J::PhantomPick: phantom_pick_open(c); break;
+    case J::AuditionToggle: audition_toggle(c); break;
+    case J::ClipOptions: options_open(c, UiState::Options::Clip); break;
     default: break;
     }
 }

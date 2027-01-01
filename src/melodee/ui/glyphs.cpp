@@ -141,6 +141,11 @@ Shape make(Icon icon) {
     case Icon::Tape: s = box(3, 6, 18, 12, 2) + circle(8.5f, 12, 2) + circle(15.5f, 12, 2); break;
     case Icon::Clock: s = circle(12, 12, 8.5f) + "M12 7 V12 L15.5 14"; break;
     case Icon::Endless: s = "M12 12 C9 6.8 3 6.8 3 12 C3 17.2 9 17.2 12 12 C15 6.8 21 6.8 21 12 C21 17.2 15 17.2 12 12 Z"; break;
+    case Icon::Clef: // the G clef: the tail's curl, the stem up through the top loop, the body round the G line
+        s = "M10.5 20.5 C12 21.6 14.1 20.6 13.7 18.5 L11.2 3.6 C11 2 12.7 1.8 13.6 3.6 C15 6.2 13 8.6 10.6 10.6 "
+            "C7.6 13 7.2 16.1 9.6 17.5 C12.1 19 16 17.6 16 14.6 C16 12 13.5 11 11.8 12 C10.5 12.8 10.6 14.6 12 15.2";
+        f = circle(10.3f, 20.2f, 1.3f);
+        break;
     case Icon::Swap: s = "M4 8 H18 M14 4 L18 8 L14 12 M20 16 H6 M10 12 L6 16 L10 20"; break;
     case Icon::Route: s = "M3 12 H9 C14 12 12 6 21 6 M9 12 C14 12 12 18 21 18"; break;
     case Icon::Bars: s = "M6 20 V10 M12 20 V4 M18 20 V13"; break;

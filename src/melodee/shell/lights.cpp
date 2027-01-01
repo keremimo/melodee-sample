@@ -320,12 +320,9 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     opened = true;
                     context_.switch_to(*project, *bank, loaded->path, &plugin_states, &prints);
                     const auto selected = read_selected_state(loaded->bytes);
-                    if (!loaded->stock) { // issue 187: the track and editor modes it was explicitly saved with
-                        context_.select_track(selected.track);
-                        context_.ui.phantom_notes = selected.phantom;
-                        context_.ui.phantom_track = selected.phantom_track;
-                        context_.ui.phantom_pattern = selected.phantom_pattern;
-                    }
+                    context_.ui.phantom_notes = selected.phantom; // a stock file: off, none
+                    context_.ui.phantom_refs = selected.phantom_refs;
+                    if (!loaded->stock) context_.select_track(selected.track); // issue 187: the track it was saved on
                     open_seq_ = !loaded->stock && selected.seq; // issue 201: and the mode, once the settings are read, below
                     context_.temp_serial = loaded->serial; // its background saves go to its temp project only
                     context_.stock_empty = loaded->empty_pads; // what a sample loaded onto an empty pad starts from

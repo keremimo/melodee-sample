@@ -10,7 +10,6 @@
 #include "melodee/shell/step_sounds.h"
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/pattern_name.h"
-#include "melodee/shell/app_profile.h"
 #include <string>
 #include <algorithm>
 
@@ -492,19 +491,13 @@ void audition_note(Context& c, int key, int pitch, uint8_t velocity, bool down, 
     audition_grow(c);
 }
 
-void phantom_toggle(Context& c) {
+void audition_toggle(Context& c) {
     auto& ui = c.ui;
-    ui.phantom_notes = !ui.phantom_notes;
-    c.dirty = true; // saved by the next manual save or autosave
-    if (!ui.phantom_notes) {
-        ui.phantom_track = 0xff;
-        ui.phantom_pattern = 0;
-        ui.phantom_patterns = false;
-        c.notice(ui::Icon::Ban, "Phantom off");
-    } else {
-        const bool picked = ui.phantom_track < track_count && c.project.tracks[ui.phantom_track].used();
-        c.notice(ui::Icon::Check, picked || stock_controls() ? "Phantom on" : "Phantom on: S+Bank+pad");
-    }
+    ui.audition_on = !ui.audition_on;
+    if (ui.audition_on) {
+        ui.set_step_pads(false); // as the PADS cycle: AUDITION and STEPS exclude each other
+        c.notice(ui::Icon::Clef, "Audition on");
+    } else c.notice(ui::Icon::Ban, "Audition off");
 }
 
 void audition_tick(Context& c) {

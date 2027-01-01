@@ -2,13 +2,14 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/limits.h"
+#include "melodee/shell/phantom_ref.h"
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 // The track and editor modes a Melodee project was saved with, in a section after the project's (model/jam_log.h):
-// older builds skip it; stock MPC/XPJ files cannot carry this section. The first two payload bytes are the selected track and whether SEQ was open; the rest
-// are the Phantom opt-in and its track/pattern (Audition is not saved: off at start and on opening). Missing bytes mean Off/none.
+// older builds skip it; stock MPC/XPJ files cannot carry this section. Payload: the track, SEQ open, Phantom on, then
+// each track's phantom (track, clip); a missing byte reads off / none.
 // Pure, for the shell and the tests.
 namespace melodee {
 
@@ -16,20 +17,23 @@ struct SelectedState {
     unsigned track = 0;
     bool seq = false;
     bool phantom = false;
-    uint8_t phantom_track = 0xff;
-    uint8_t phantom_pattern = 0;
+    PhantomRefs phantom_refs {};
 };
 
+// The section before Phantom (the track and SEQ alone), for the tests.
 inline void write_selected_track(std::vector<uint8_t>& file, unsigned track, bool seq) {
     const uint8_t section[] {'S', 'E', 'L', 'T', 2, 0, 0, 0, uint8_t(track % track_count), uint8_t(seq)};
     file.insert(file.end(), section, section + sizeof(section));
 }
 
 inline void write_selected_state(std::vector<uint8_t>& file, const SelectedState& state) {
-    const uint8_t phantom_track = state.phantom && state.phantom_track < track_count ? state.phantom_track : 0xff;
-    const uint8_t phantom_pattern = state.phantom ? uint8_t(state.phantom_pattern % pattern_count) : 0;
-    const uint8_t section[] {'S', 'E', 'L', 'T', 5, 0, 0, 0, uint8_t(state.track % track_count), uint8_t(state.seq),
-                             uint8_t(state.phantom), phantom_track, phantom_pattern};
+    uint8_t section[8 + 3 + 2 * track_count] {'S', 'E', 'L', 'T', 3 + 2 * track_count, 0, 0, 0,
+                                              uint8_t(state.track % track_count), uint8_t(state.seq), uint8_t(state.phantom)};
+    for (unsigned t = 0; t < track_count; ++t) {
+        const auto& ref = state.phantom_refs[t];
+        section[11 + 2 * t] = ref.track < track_count ? ref.track : 0xff;
+        section[12 + 2 * t] = ref.pattern == phantom_follow ? phantom_follow : uint8_t(ref.pattern % pattern_count);
+    }
     file.insert(file.end(), section, section + sizeof(section));
 }
 
@@ -52,16 +56,18 @@ inline SelectedState read_selected_state(const std::vector<uint8_t>& file) {
     state.track = selected_byte(file, 0) % track_count;
     state.seq = selected_byte(file, 1) != 0;
     state.phantom = selected_byte(file, 2) != 0;
-    state.phantom_track = selected_byte_or(file, 3, 0xff);
-    if (state.phantom_track >= track_count) state.phantom_track = 0xff;
-    state.phantom_pattern = selected_byte(file, 4) % pattern_count;
-    if (!state.phantom) { state.phantom_track = 0xff; state.phantom_pattern = 0; } // Off clears the selection too
+    for (unsigned t = 0; t < track_count; ++t) {
+        auto& ref = state.phantom_refs[t];
+        ref.track = selected_byte_or(file, 3 + 2 * t, 0xff);
+        if (ref.track >= track_count) ref.track = 0xff;
+        ref.pattern = selected_byte_or(file, 4 + 2 * t, phantom_follow);
+        if (ref.pattern != phantom_follow) ref.pattern %= pattern_count;
+    }
     return state;
 }
 
-// The track a project file was saved on; track 1 for a file without it.
+// For the tests: the track a project file was saved on (track 1 without it), and whether SEQ was open.
 inline unsigned read_selected_track(const std::vector<uint8_t>& file) { return read_selected_state(file).track; }
-// Whether it was saved in SEQ; SAMPLE for a file without it.
 inline bool read_seq_mode(const std::vector<uint8_t>& file) { return read_selected_state(file).seq; }
 
 } // namespace melodee

@@ -24,6 +24,7 @@
 #include "melodee/shell/mute_mode.h"
 #include "melodee/model/pad_params.h"
 #include "melodee/shell/input_choices.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_lane.h"
 #include "melodee/shell/step_sounds.h"
@@ -122,7 +123,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     if (plugins) states = plugins->states(&late); // each plug-in's state as it is now, beside the project
     // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3)
     const std::string from = project_path.empty() ? audio_staging_from : project_path;
-    const SelectedState selected {ui.track, in_seq_mode(ui), ui.phantom_notes, ui.phantom_track, ui.phantom_pattern};
+    const SelectedState selected {ui.track, in_seq_mode(ui), ui.phantom_notes, ui.phantom_refs};
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
     write_selected_state(bytes, selected); // issues 187, 201: its track, SEQ and Phantom
@@ -574,16 +575,16 @@ void Context::open(PageId page) {
         ui.drop_held_note();
         ui.entry_held = 0; ui.entry_wrote = false;
         ui.roll_pad_wrote = -1;
-        // Roll or Step Edit entered: say what preview mode is on, so it does not come as a surprise; a phantom
-        // without a track says how to pick one (Shift + Pad Bank + pad, shell/pad_bank.cpp).
+        ui.phantom_pick = 0;
+        // Roll or Step Edit entered: say what preview mode is on, so it does not come as a surprise.
         if (page == PageId::Roll || page == PageId::StepEdit) {
             const bool au = auditioning(*this), ph = ui.phantom_notes;
-            if (ph && (ui.phantom_track >= track_count || !project.tracks[ui.phantom_track].used()) && !stock_controls()) // no used phantom track: the pick gesture names Pad Bank
-                notice(ui::Icon::Check, au ? "Audition \xc2\xb7 Phantom: S+Bank+pad" : "Phantom: S+Bank+pad");
+            if (ph && phantom_clip(project, ui) < 0)
+                notice(au ? ui::Icon::Clef : ui::Icon::Note, au ? "Audition \xc2\xb7 Phantom: Menu" : "Pick phantom: Menu");
             else if (ph)
-                notice(ui::Icon::Check, au ? "Audition \xc2\xb7 Phantom on" : "Phantom on");
+                notice(au ? ui::Icon::Clef : ui::Icon::Note, au ? "Audition \xc2\xb7 Phantom on" : "Phantom on");
             else if (au)
-                notice(ui::Icon::Check, "Audition on");
+                notice(ui::Icon::Clef, "Audition on");
         }
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)

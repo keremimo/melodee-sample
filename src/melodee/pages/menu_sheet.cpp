@@ -42,6 +42,9 @@ Icon job_icon(MenuJob job) {
     case J::Flatten: return Icon::Wav;
     case J::SequenceToSong: return Icon::Flag; // as SONG on GO
     case J::SongCopyPart: return Icon::Copy;
+    case J::PhantomOff: case J::PhantomPick: return Icon::Note;
+    case J::AuditionToggle: return Icon::Clef;
+    case J::ClipOptions: return Icon::Sliders;
     default: return Icon::None;
     }
 }
