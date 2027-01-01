@@ -11,6 +11,9 @@ set -eu
 cd "$(dirname "$0")"
 [ -f base/base.mk ] && [ -f core/core.mk ] || git submodule update --init
 python3 tools/dependencies.py
+for m in guitar piano; do # make notes needs both: stop before the long build, not after it
+    [ -f "build/deps/notes-model/$m.onnx" ] || { echo "build.sh: no build/deps/notes-model/$m.onnx: tools/notes/convert_model.py makes it" >&2; exit 1; }
+done
 # The version the Credits page shows: ./release.sh names it, else git describe.
 MELODEE_VERSION=$(printf %s "${MELODEE_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}" | tr -cd 'A-Za-z0-9._+-')
 export MELODEE_VERSION
