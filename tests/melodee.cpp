@@ -103,6 +103,7 @@
 #include "melodee/shell/capture_ring.h"
 #include "melodee/shell/place_bar.h"
 #include "melodee/shell/playheads.h"
+#include "melodee/shell/step_rows.h"
 #include "melodee/shell/record_place.h"
 #include "melodee/shell/launch_place.h"
 #include "melodee/shell/seq_layer.h"
@@ -18128,8 +18129,23 @@ void sequence_chain_bar_line() {
     CHECK(!sequence_chain_due(3 * bar, 4 * bar, bar) && sequence_chain_due(3 * bar + 1, 4 * bar, bar));
 }
 
+// Step Edit's pitch rows (shell/step_rows.h): a pad let go leaves them where its hold put them; a changed span re-centres them.
+void step_rows_release() {
+    StepRows rows;
+    CHECK(step_rows_base(rows, 1, 0, 3, 1000, -1, 5) == -1);  // notes on rows 0..3, centred
+    CHECK(step_rows_base(rows, 1, 0, 6, 6, 6, 5) == 2);       // a pad held on row 6, its note recorded: pulled up the least
+    CHECK(step_rows_base(rows, 1, 0, 6, 1000, -1, 5) == 2);   // let go: the same rows
+    CHECK(step_rows_base(rows, 1, 0, 12, 1000, -1, 5) == 4);  // the notes' span changed: centred again
+    StepRows played;
+    step_rows_base(played, 1, 0, 3, 1000, -1, 5);
+    step_rows_base(played, 1, 0, 3, 6, 6, 5);
+    CHECK(step_rows_base(played, 1, 0, 3, 1000, -1, 5) == 2); // let go unrecorded: the same rows
+    CHECK(step_rows_base(played, 2, 0, 3, 1000, -1, 5) == -1); // another page: centred again
+}
+
 int main() {
     take_before_launch();
+    step_rows_release();
     notice_form();
     sequence_chain_bar_line();
     pad_tuner_maths();
