@@ -58,6 +58,19 @@ juce::String plugin_trouble(const PluginPanel& panel, bool page) {
     return "WON'T OPEN";
 }
 
+namespace {
+// A controller mapping of the parameter (MIDI Config's Map param, docs/CONTROLLERS.md): the project's of this
+// instance first, else a global one; null none.
+const controller::ParamMapping* param_mapping(const Snapshot& s, unsigned entry, const PluginPanelParam& param) {
+    const auto& panel = s.ui.plugin_panel;
+    const std::string plug = panel.entry == entry && panel.mapping_name[0] ? std::string(panel.mapping_name) : plugin_name(s, entry).toStdString();
+    if (s.mappings)
+        for (const auto& m : s.mappings->project) if (m.entry == entry && m.names(plug, param.id, param.name)) return &m;
+    for (const auto& m : s.ui.settings.maps) if (m.names(plug, param.id, param.name)) return &m;
+    return nullptr;
+}
+} // namespace
+
 void draw_plugin_view(Paint& p, const Snapshot& s, unsigned entry, float top) {
     const auto& panel = s.ui.plugin_panel;
     const float x = zone::pad, w = zone::width - 2 * zone::pad;
@@ -104,9 +117,23 @@ void draw_plugin_view(Paint& p, const Snapshot& s, unsigned entry, float top) {
         juce::String name = juce::String::fromUTF8(param.name), value = juce::String::fromUTF8(param.text);
         auto value_style = plain(colour::mid, type::body, Weight::SemiBold);
         float vw = held ? 0 : p.width(value, value_style) + 10;
+        // A controller mapping for this parameter (MIDI Config's Map param, docs/CONTROLLERS.md): the
+        // control's label, dim, left of the value. Looked up and measured first - the parameter
+        // name yields the label's width (and a gap), so the two never overlap.
+        juce::String map_label;
+        auto map_style = plain(colour::dim, type::small, Weight::Regular);
+        float mw = 0;
+        if (const auto* found = held ? nullptr : param_mapping(s, entry, param)) {
+            map_label = juce::String(found->label());
+            mw = p.width(map_label, map_style) + 8;
+        }
         auto name_style = plain(held ? colour::text : colour::mid, type::body, held ? Weight::Medium : Weight::Regular);
-        p.text(name, x + 34, y, w - 42 - vw, row_h, p.fit(name, name_style, w - 42 - vw, type::floor));
-        if (!held) p.text(value, x + w - 8 - vw + 10, y, vw - 10, row_h, value_style, juce::Justification::centredRight);
+        p.text(name, x + 34, y, w - 42 - vw - mw, row_h, p.fit(name, name_style, w - 42 - vw - mw, type::floor));
+        if (!held) {
+            p.text(value, x + w - 8 - vw + 10, y, vw - 10, row_h, value_style, juce::Justification::centredRight);
+            if (map_label.isNotEmpty())
+                p.text(map_label, x + w - 8 - vw + 2 - p.width(map_label, map_style), y, p.width(map_label, map_style) + 6, row_h, map_style, juce::Justification::centredRight);
+        }
     }
 }
 
@@ -135,12 +162,13 @@ juce::Path arc_between(float cx, float cy, float from, float to) {
     return path;
 }
 
-// One parameter over its pot: the arc (a choice of a few values: its values as dots), its value, its name. In hand,
-// the knob's colour and what its card showed: faint with a white dot where the pot sits until the pot meets the value
-// (takeover), the fader glyph, the Shift mark, the snowflake of a frozen track. `value_shown` false: a picture over it
-// draws the value big (a Value page), so the cell does not say it again.
+// One parameter over its pot: the arc (a choice of a few values: its values as dots), its value, its name, and a
+// controller mapping's control under it (`mapped`). In hand, the knob's colour and what its card showed: faint with a
+// white dot where the pot sits until the pot meets the value (takeover), the fader glyph, the Shift mark, the
+// snowflake of a frozen track. `value_shown` false: a picture over it draws the value big (a Value page), so the cell
+// does not say it again.
 void arc_cell(Paint& p, float cx, float top, const PluginPanelParam& param, bool hand, const ui::KnobCard* card, juce::Colour shade,
-              bool value_shown = true) {
+              bool value_shown = true, const juce::String& mapped = {}) {
     if (!param.used) return;
     const float cy = top + 28;
     const bool pickup = hand && card && card->state == ui::KnobCard::State::Pickup;
@@ -180,6 +208,11 @@ void arc_cell(Paint& p, float cx, float top, const PluginPanelParam& param, bool
     juce::String name = juce::String::fromUTF8(param.name);
     auto name_style = plain(hand ? c : colour::dim, type::small, Weight::SemiBold);
     if (pickup) name_style = plain(shade, type::small, Weight::SemiBold);
+    if (mapped.isNotEmpty()) { // the name on one line, the control beneath
+        p.text(name, cx - 50, top + 66, 100, 13, p.fit(name, name_style, 100, type::floor), juce::Justification::centred);
+        p.text(mapped, cx - 50, top + 79, 100, 12, plain(colour::dim, type::small), juce::Justification::centred);
+        return;
+    }
     auto lines = p.wrap(name, name_style, 100, 2);
     if (lines.size() <= 1) p.text(name, cx - 50, top + 69, 100, 13, name_style, juce::Justification::centred);
     else for (int n = 0; n < 2; ++n) p.text(lines[n], cx - 50, top + 64 + 12 * n, 100, 12, name_style, juce::Justification::centred);
@@ -196,7 +229,9 @@ void arc_row(Paint& p, const Snapshot& s, unsigned row, float top, const std::ar
         if (at < panel.window_first || at >= panel.window_first + panel.window_rows * 3u) continue;
         const auto& param = panel.window[at - panel.window_first];
         const bool drawn_big = big && std::find(panel.picture_slots.begin(), panel.picture_slots.end(), int16_t(at)) != panel.picture_slots.end();
-        arc_cell(p, cols[k], top, param, hand, hand ? &cards[k] : nullptr, knob_shade(s.ui.track, k), !drawn_big);
+        const auto* mapped = param.used ? param_mapping(s, panel.entry, param) : nullptr;
+        arc_cell(p, cols[k], top, param, hand, hand ? &cards[k] : nullptr, knob_shade(s.ui.track, k), !drawn_big,
+                 mapped ? juce::String(mapped->label()) : juce::String());
     }
 }
 

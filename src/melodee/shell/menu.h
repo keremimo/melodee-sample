@@ -96,7 +96,7 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
     PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
-    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig,
+    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig, PluginPin,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -121,11 +121,13 @@ inline const char* menu_page_name(PageId page) {
     default: return "";
     }
 }
-inline unsigned menu_here(const Project& project, const UiState& ui, std::array<MenuItem, menu_here_max>& out) {
+// `pin_slot`: K1's plug-in parameter by its slot (plugin_pin_slot()), -1 none: PIN / UNPIN it (plugin/pinned_params.h).
+inline unsigned menu_here(const Project& project, const UiState& ui, std::array<MenuItem, menu_here_max>& out, int pin_slot = -1) {
     using J = MenuJob;
     const auto& track = project.tracks[ui.track % track_count];
     unsigned n = 0;
     auto add = [&](J job, const char* name, const char* key, bool danger = false) { if (n < menu_here_max) out[n++] = {job, name, key, danger}; };
+    if (pin_slot >= 0) add(J::PluginPin, ui.plugin_panel.params[0].pinned ? "UNPIN K1" : "PIN K1", ui.plugin_panel.params[0].name);
     auto freeze = [&] { // a used track that is not an audio track: its PRINT sheet (Full's)
         if (freeze_shown(ui) && track.used() && !track.is_audio()) add(J::Freeze, "FREEZE", track.engine == EngineKind::Sampler ? "SAMPLE RECORD, B3" : "SAMPLE RECORD");
     };

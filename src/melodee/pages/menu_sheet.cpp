@@ -36,6 +36,7 @@ Icon job_icon(MenuJob job) {
     case J::TrackCopy: return Icon::Copy;
     case J::TrackColour: case J::SequenceColour: return Icon::Pads;
     case J::RollTrig: return Icon::Knob; // the cards K1-K3 turn
+    case J::PluginPin: return Icon::Pin;
     case J::Looper: return Icon::Loop;
     case J::Freeze: return Icon::Snow;
     case J::Stems: return Icon::Layers;
@@ -57,7 +58,7 @@ void draw_menu(Paint& p, const Snapshot& s) {
     const auto& ui = s.ui;
     if (!ui.menu) return;
     std::array<MenuItem, menu_here_max> items {};
-    unsigned n = menu_here(s.project, ui, items);
+    unsigned n = menu_here(s.project, ui, items, plugin_pin_slot(s.project, ui, s.pattern));
     bool here = ui.menu == menu_here_view && n;
     p.fill(0, zone::soft_y, zone::width, zone::soft_h, colour::bg);
     if (ui.menu == menu_learn_view) { // LEARN: the lessons as cards, a check on those done

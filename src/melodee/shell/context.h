@@ -15,6 +15,7 @@
 #include "melodee/model/generators.h"
 #include "melodee/model/jam_log.h"
 #include "melodee/plugin/plugin_screen.h"
+#include "melodee/controller/mapping_store.h"
 #include "melodee/shell/auto_sample.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/capture_ring.h"
@@ -159,6 +160,10 @@ public:
     void load_sound(unsigned track, EngineKind kind, unsigned sound);
     void audition(int sound);                                 // -1: back to the loaded sound
     void apply(const Binding& binding, int value);            // a pot's new value
+    // Track t's level, pan or send into bus `bus` (Kind::Level, Pan, Send) from an external controller's strip: the
+    // selected track's as apply() has it; another's the same but for Motion, which records the selected track only.
+    void set_track_mix(unsigned t, Binding::Kind kind, unsigned bus, int value);
+    int mix_write(unsigned t, Binding::Kind kind, unsigned bus, int value); // set, sent, the surfaces told; the value kept
     bool show_drawn(Binding& binding);                        // drawing on Motion, a point under the cursor: its value in
                                                               // `binding`, and true (a turn sets that point, apply())
     void set_route(unsigned route, const ModRoute& value);   // the selected track's mod matrix
@@ -419,6 +424,36 @@ public:
     // The header's job pill (shell/job_pill.cpp), each tick after the jobs' own ticks: the job that runs, from the
     // state that is set while it runs, so it is on from its start to its end, whichever way it ends.
     void job_tick();
+    // The external controllers' surfaces (docs/CONTROLLERS.md): fire `events`
+    // (controller::SurfaceEvent) at them, so they redraw what changed - the track, pattern,
+    // mixer, colours, transport, metronome, editor.
+    void surface(uint32_t events);
+    std::function<void(uint32_t, uint32_t)> surface_events;   // set by the Shell: Rack::state_changed
+    // The main volume is a shell setting/gain, not an engine track strip. Set by the Shell;
+    // controllers call this for a dedicated master control (value 0..127, time in ms).
+    std::function<void(uint8_t, uint32_t)> set_main_volume;
+    // MIDI learn for a controller (docs/CONTROLLERS.md): arm mapping the plug-in parameter to the
+    // next control motion on the attached controller; false when none is attached.
+    std::function<bool(const std::string&, const PluginParamTarget&)> controller_learn;
+    // Disarm a pending controller learn (MIDI Config's unmap).
+    std::function<void()> controller_learn_cancel;
+    // The project's controller mappings (controller/mapping_store.h; the global ones in Settings::maps), saved in its
+    // file. A Mappings list slot: a project one's index, a global one's mappings_capacity + index.
+    controller::MappingStore mappings;
+    std::shared_ptr<const controller::MappingStore> mappings_view; // the screen's copy, new on each change
+    void publish_mappings();
+    // The parameter a mapping acts on now (project: its instance; global: the selected track's); false none.
+    bool mapped_target(const controller::ParamMapping& m, bool project, PluginParamTarget& out) const;
+    bool put_project_mapping(const controller::ParamMapping& m); // a learn's; false: the table is full
+    bool unmap_param(const std::string& plugin, const PluginParamTarget& param); // Map param again: true when one went
+    void remove_mapping(int slot);
+    void switch_mapping_level(int slot); // global to this project (the selected track's instance) or back
+    // The plug-in parameter on K1 of the selected track's plug-in page, and its plug-in's name; false when there is
+    // none.
+    bool plugin_param_in_hand(std::string& plugin, PluginParamTarget& param) const;
+    // Every write of a plug-in parameter (0..plugin_param_max): the frozen track hosting it asks first; then the write
+    // and the cards. False when it did not write.
+    bool set_plugin_param(const PluginParamTarget& target, int value, ParamSource source);
     void delete_pad(unsigned kit);                           // Erase + pad on a kit, stopped: the pad empty
     void close_pad_gap(unsigned kit);                        // Erase + an empty pad, stopped: the pads after it down one, through its bank and the next
     void erase_pad_notes(unsigned kit);                      // recording, stopped: its notes out of the pattern, one edit
@@ -523,7 +558,7 @@ public:
     void set_division(Division division);
     void set_signature(unsigned index);                      // the project's; patterns of whole bars keep their bar count
     void set_seq_tempo(bool on);                             // Push on Tempo: BPM per pattern (SEQ) or global (GBL)
-    void locate(int way);                                    // the wheel on Patterns: by a beat (Shift: by Q)
+    void locate(int way, unsigned step_ticks = 0);           // the wheel on Patterns: by a beat (Shift: by Q); step_ticks overrides the step
     unsigned tempo_now() const; // the project's (BPM per pattern: the lead's); roadmap P5: the song's lane where it plays
     // Plug-ins (shell/plugin_jobs.cpp, docs/MELODEE.md): the rack (set by the app); the picker opened for the selected
     // PLUGIN track's instrument or for a chain's slot; Push on a plug-in there; a card's value; the rack kept in step
@@ -536,7 +571,7 @@ public:
     void see_plugin_rows(const std::vector<PluginFile>& files, bool note_fx);      // keeps the MIDI FX list's rows as seen
     void plugin_list_asked();                 // another list in PLUG-INS: the cursor on its first row, none of the old ones left
     int plugin_row_seen(const std::vector<PluginFile>& files, bool note_fx) const; // the row under the cursor (seen_row()), -1 none
-    void set_plugin_param(int32_t id, int value);
+    void set_plugin_param(int32_t id, int value); // a card's binding (plugin/plugin_panel.h): set_plugin_param(target)
     void open_plugin_presets(unsigned entry); // PRESETS for that plug-in; B1 there comes back here
     void toggle_plugin_transport(unsigned entry); // TRANSPORT on or off for that plug-in (PluginRef::transport)
     void choose_plugin_program(int index);    // that program, by its place in the plug-in's list (Stage's wheel)
@@ -1338,6 +1373,7 @@ public:
     void change_midi(unsigned row, int way);                // one step along a MIDI Config row (shell/midi_config_rows.h)
     void set_midi(unsigned row, unsigned value);            // K1 on a MIDI Config row: its value as a list
     void reset_settings();                                  // MIDI Config's Reset Factory Settings, after B3
+    void clear_mappings();                                  // MIDI Config's Mappings > Clear all, after B3
     // MIDI Panic (MIDI Config's row, `melodee-midi panic`): every note here ends, and MIDI out sends All Sound Off,
     // All Notes Off and pitch bend centre on every channel of every port (shell/midi_io.cpp, counting these).
     void midi_panic();

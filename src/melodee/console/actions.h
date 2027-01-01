@@ -35,8 +35,8 @@ struct ActionList {
     std::array<ActionItem, max> items {};
     uint8_t count = 0;
 };
-// `soft`: the soft keys' labels as the page drew them ("" none).
-ActionList actions_for(const Project& project, const UiState& ui, const std::array<std::array<char, 24>, 3>& soft);
+// `soft`: the soft keys' labels as the page drew them ("" none); `pin_slot`: menu_here()'s.
+ActionList actions_for(const Project& project, const UiState& ui, const std::array<std::array<char, 24>, 3>& soft, int pin_slot = -1);
 
 } // namespace console
 } // namespace melodee

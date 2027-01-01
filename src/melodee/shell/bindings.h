@@ -176,7 +176,9 @@ struct Binding {
         bool clip = kind == Kind::SongPattern || kind == Kind::SongLength;
         // The kind's low eight bits at the top, its next four over the track's: never kept in a file, so free to change.
         static_assert(unsigned(Kind::NoteFxValue) < 4096 && track_count <= 16, "a kind and a track have their own bits in a key");
-        return uint32_t(uint8_t(kind)) << 24 | uint32_t(clip ? 0 : uint16_t(id)) << 8 | (uint32_t(kind) >> 8) << 4 | track;
+        // An id past 16 bits (a plug-in card's entry over its slot) folds its high half in.
+        const uint16_t folded = uint16_t(uint32_t(id) ^ (uint32_t(id) >> 16) * 0x9E3Bu);
+        return uint32_t(uint8_t(kind)) << 24 | uint32_t(clip ? 0 : folded) << 8 | (uint32_t(kind) >> 8) << 4 | track;
     }
     bool bound() const { return kind != Kind::None && max > min; }
     float fraction() const { return max > min ? float(value - min) / float(max - min) : 0; }
@@ -199,6 +201,8 @@ Binding stock_card(const Track& track, const Binding& b);
 // While Shift is held a card with a second parameter (shift_bindings())
 // turns that one instead, as on the MPC; the card shows a Shift mark.
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
+// K1's plug-in parameter by its slot in the plug-in's pages (PluginLayout::slots), -1 when K1 is not one.
+int plugin_pin_slot(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern, bool shift);
 // Stage's PLAY page of a kit pad on a device with eight knobs (melodee/move/): all it has, a knob each: Mono, mute group,
 // offset, Pad Link, Note On, Reverse, the loop (Off, On, Ping-pong, Quantum) and its crossfade. `on` false on any other

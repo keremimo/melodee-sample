@@ -15,6 +15,20 @@ inline int free_plugin_entry(const Project& project) {
     return -1;
 }
 
+// Each plug-in entry track `t`'s sound holds: its instrument, MIDI FX, FX chain, its pads' chains. `f(entry)` true stops.
+template <class F> bool each_track_plugin(const Project& project, unsigned t, F f) {
+    const auto& track = project.tracks[t % track_count];
+    auto chain = [&](const Chain& c) {
+        for (const auto& s : c.slots) if (s.kind == plugin_effect_kind && s.params[0] >= 0 && f(unsigned(s.params[0]))) return true;
+        return false;
+    };
+    if (track.engine == EngineKind::Plugin && track.plugin != no_plugin && f(track.plugin)) return true;
+    for (const auto& s : track.note_fx.slots) if (s.kind == NoteFxKind::Plugin && s.params[0] >= 0 && f(unsigned(s.params[0]))) return true;
+    if (chain(project.chain(t % track_count))) return true;
+    for (const auto& pad : track.pad_fx.at) if (chain(pad)) return true;
+    return false;
+}
+
 // Where a plug-in is used: a PLUGIN track's instrument (`at` the track), an effect (`at` the chain's number, `slot`),
 // or a MIDI FX (`at` the track, `slot`).
 struct PluginUse {

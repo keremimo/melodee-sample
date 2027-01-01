@@ -6,6 +6,8 @@
 #include <bitset>
 #include "drivers/screen_mirror.h"
 #include "melodee/engine/click_sounds.h"
+#include "melodee/controller/mappings.h"
+#include "melodee/controller/registry.h"
 #include "melodee/model/input_config.h"
 #include "melodee/model/midi_config.h"
 #include "melodee/ui/faces.h"
@@ -130,6 +132,14 @@ struct Settings {
     // Seq + pad (issue 50): Patterns, Seq held's pads launch the selected track's patterns and Shift + pad a sequence;
     // Sequences, the other way round, for live play (shell/sequences.h). Patterns' own pads stay patterns.
     bool seq_pads_sequences = false;
+    // MIDI Config's Controller row (docs/CONTROLLERS.md): 0 Auto (any registered controller
+    // takes its port), 1 None (external controllers are ignored), 2+n the registered
+    // controller n (controller::registry.h), then Generic: the ports no needle claims.
+    uint8_t controller = 0;
+    // The global controller mappings (controller/mapping_store.h): every project's, the plug-in by its name on the
+    // selected track.
+    std::array<controller::ParamMapping, controller::mappings_capacity> maps {}; // fixed: UiState must stay trivially copyable
+    bool maps_dropped = false; // read() dropped older DAW-control mappings (ParamMapping::decode): said once, not written
     // Launch (shell/launch_at.cpp): Pattern end, while playing a pattern launched by hand takes over as the pattern
     // playing on its track ends and a sequence as the longest playing ends, on the first bar line at or after that
     // pass's end (the stock app's); Next bar, on the next bar. A file without the row: Pattern end.
@@ -627,7 +637,10 @@ struct Settings {
             << "\naudio_rate=" << audio_rate << "\naudio_periods=" << int(audio_periods) << "\nusb_volume=" << int(usb_full) << "\nusb_direct=" << int(usb_direct) << "\nusb_out=" << int(usb_submixes) << "\ndirect_level=" << int(direct_level)
             << "\nscreen_mirror=" << int(mirror) << "\nmirror_size=" << int(mirror_size) << "\nmirror_fps=" << int(mirror_fps)
             << "\nfile_sharing_on=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nshelf_order=" << int(shelf_order)
-            << "\nscale_keys=" << int(scale_keys) << '\n';
+            << "\nscale_keys=" << int(scale_keys) << "\ncontroller=" << int(controller) << '\n';
+        unsigned map_n = 0; // sequential over the used slots: the file has no gaps
+        for (const auto& m : maps)
+            if (!m.empty()) out << "map" << map_n++ << '=' << m.encode() << '\n';
         if (stock_levels_scale) out << "stock_levels_scale=" << int(stock_levels_scale) << '\n';
         if (stock_levels_origin != 3) out << "stock_levels_origin=" << int(stock_levels_origin) << '\n';
         if (!stock_fader_on) out << "stock_fader_on=0\n";
@@ -650,6 +663,7 @@ struct Settings {
     void read(const std::string& text) {
         std::istringstream in(text);
         std::string line;
+        for (auto& m : maps) m = controller::ParamMapping{}; // the file's mapN= lines are all of them
         int pickup = -1;          // the old row, read only when the file has none of the new ones
         bool takeovers = false;
         bool features = false; // FEATURES: no row, Full
@@ -659,7 +673,15 @@ struct Settings {
             auto eq = line.find('=');
             if (eq == std::string::npos) continue;
             std::string key = line.substr(0, eq);
-            int value = std::atoi(line.c_str() + eq + 1);
+            std::string raw = line.substr(eq + 1);
+            if (key.size() > 3 && key.compare(0, 3, "map") == 0) { // mapN=<encoded ParamMapping>
+                controller::ParamMapping m;
+                if (controller::ParamMapping::decode(raw, m, &maps_dropped))
+                    for (auto& slot : maps)
+                        if (slot.empty()) { slot = m; break; } // a full table drops the extra lines
+                continue;
+            }
+            int value = std::atoi(raw.c_str());
             if (key == "features") { full_features = value != 0; features = true; }
             else if (key == "lessons") lessons_done = uint8_t(std::clamp(value, 0, 255));
             else if (key == "usage_log") usage_log = value != 0;
@@ -687,6 +709,7 @@ struct Settings {
             else if (key == "key_repeat") key_repeat = uint8_t(std::clamp(value, 0, 2));
             else if (key == "hint_bar") hint_bar = value != 0;
             else if (key == "seq_pads") seq_pads_sequences = value != 0;
+            else if (key == "controller") controller = uint8_t(std::clamp(value, 0, int(controller::generic_mode()))); // 0 Auto, 1 None, 2+n a registered controller, then Generic
             else if (key == "plugin_skins") plugin_skins = value != 0;
             else if (key == "screen") screen = uint8_t(std::clamp(value, 20, 100));
             else if (key == "palette") palette = uint8_t(std::clamp(value, 0, int(ui::palettes.size()) - 1));

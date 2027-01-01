@@ -5,6 +5,7 @@
 #include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/plugin_panel.h"
+#include "melodee/plugin/pinned_params.h"
 #include "melodee/plugin/plugin_screen.h"
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/plugin/plugin_watch.h"
@@ -116,15 +117,34 @@ public:
     // `state`, whichever plug-in the project names for it then.
     void restore(unsigned entry, std::vector<uint8_t> state);
 
+    // For external controllers (docs/CONTROLLERS.md), each under one lock; parameters by their shown slot. Any
+    // thread but audio. The plug-in's name as mappings store it; its generation and every slot's name, stable id,
+    // index (-1 a spare slot), step count (0: continuous) and value 0..plugin_param_max; a slot's text for `value`
+    // 0..1; the values of `indices` again, false when the plug-in is not that generation's (`out` keeps its room).
+    std::string plugin_name(unsigned entry);
+    void parameter_list(unsigned entry, uint32_t& generation, std::vector<std::string>& names, std::vector<std::string>& ids,
+                        std::vector<int>& indices, std::vector<uint16_t>& steps, std::vector<int>& values);
+    std::string parameter_text(unsigned entry, unsigned shown, float value);
+    bool parameter_values(unsigned entry, uint32_t generation, const std::vector<int>& indices, std::vector<int>& out);
+    // A learned mapping's parameter in `entry` (controller/mapping_store.h): the plug-in there by its name, the
+    // parameter by its stable id (an older mapping: by its name, refused when different parameters share it); false
+    // when not there.
+    bool find_in(unsigned entry, const char* plugin, const char* id, const char* param, PluginParamTarget& out);
+    // The parameter a card's binding slot names (plugin_binding_shown(): a shown slot, plugin_screen_slot + k or
+    // plugin_index_slot + index); false when none.
+    bool target(unsigned entry, unsigned slot, PluginParamTarget& out);
+    // Context::set_plugin_param's write, 0..plugin_param_max: found again by its id where the index no longer holds
+    // it; `written` the index it found. False when gone or the plug-in is another generation's.
+    bool write(const PluginParamTarget& target, int value, int* written = nullptr);
+
     // MIDI thread: the panel for `entry` with row `row` of its parameters on
     // K1-K3; a parameter by its place among the shown ones, 0..plugin_param_max.
     void panel(unsigned entry, unsigned row, PluginPanel& out) const;
-    void set_param(unsigned entry, unsigned shown, int value);
     // A plug-in's own screen (plugin/plugin_screen.h). MIDI thread: screen_view() each tick, the page in view (entry
     // no_plugin: none); screen_input() an input on that page (told first with screen_view()), handed to the plug-in by
     // the screen thread once that page's first whole frame is drawn, in order, and dropped if another page comes into
     // view first; false when not taken (not the page in view, or a flood), so the shell may use it.
-    // set_screen_param() a value for the parameter its screen puts on K`k`. screen_picture(): the newest picture of
+    // screen_picture(): the newest picture of
     // the screen in view, null none (any thread). panel() gives `screen` once the plug-in has drawn and named K1-K3.
     // screen_settled(): every input and name handed on (or dropped) and a frame drawn after them; screen_frames():
     // the frames drawn so far, changed or not (any thread; for tests, to know a page has gone on).
@@ -153,7 +173,12 @@ public:
     // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
     // Melodee, or it is not open. Any thread.
     bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
-    void set_screen_param(unsigned entry, unsigned k, int value);
+    // The parameter on `slot` of the entry's pages (PluginLayout::slots) pinned onto PINNED, or off it
+    // (plugin/pinned_params.h): written to the card and laid out again on the rack's thread; false when there is
+    // none. MIDI thread. pin_done(): each pin's outcome once, for the shell's notice.
+    struct PinDone { bool ok = false, pinned = false; std::string name; };
+    bool pin(unsigned entry, unsigned slot);
+    bool pin_done(PinDone& out);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
@@ -266,7 +291,7 @@ private:
         bool readable() const { return live && (status == PluginStatus::Ready || sleeping); } // its state from the plug-in
     };
     struct Job {
-        enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, NoteFxList, NoteFxMark } kind = Kind::Browse;
+        enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, NoteFxList, NoteFxMark, Pin } kind = Kind::Browse;
         unsigned entry = 0;
         uint32_t generation = 0; // Browse, NoteFxList: the listing it is (`listing`)
         std::string path;
@@ -284,6 +309,8 @@ private:
     void sleep(unsigned entry, uint32_t generation, std::chrono::steady_clock::time_point until, bool wait);
     void switch_program(unsigned entry, uint32_t generation, int program);
     void find_presets(unsigned entry, uint32_t generation); // a CLAP plug-in's, once it plays
+    bool toggle_pin(unsigned entry, uint32_t generation, int index, PinDone& done); // pin(), on the rack's thread
+    std::vector<int> pinned_of(PluginHandle& handle, std::vector<PinnedPlugin>& pins); // its pins' indices; problems said
     std::string use_plugin_home();                  // before a plug-in opens: $HOME on the card; it ("" no card)
     void list(const std::string& folder, const std::string& row, int32_t row_id); // `row` as in browse()
     void list_note_fx(const std::string& row, int32_t row_id); // browse_note_fx()
@@ -299,6 +326,8 @@ private:
     bool keep_state(Entry& entry, std::chrono::steady_clock::time_point until, bool wait = true);
     void retry_put_off();                           // sleeps and openings again put off, when their time comes
     void idle_plugins();                            // CLAP plug-ins' main-thread requests
+    // entries[entry].live when its parameters can be read (ready, not a dead 32-bit bridge); caller holds lock.
+    PluginHandle* live_ready(unsigned entry);
     void write_page_problems(const std::string& top); // the page files' problems on the card (plugin/page_file.h)
     void write_screen_problems(const std::string& top); // the companion screens' (plugin/companion_package.h)
     void find_companion(PluginHandle& handle, const PluginFile& file, const std::string& top, const std::string& stage);
@@ -381,6 +410,7 @@ private:
     std::set<std::string> companion_stopped;
     std::vector<std::string> screen_notices;
     std::vector<std::string> reload_notices;        // plug-ins opened again as their file changed (under `lock`)
+    std::vector<PinDone> pins_done;                 // pin()'s outcomes (under `lock`)
     uint32_t watch_last = 0;                        // when watch_files() last looked (rack's thread)
     std::map<std::string, std::vector<std::string>> screen_problems;
     std::string screen_problems_written;

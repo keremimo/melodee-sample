@@ -324,6 +324,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     context_.temp_serial = loaded->serial; // its background saves go to its temp project only
                     context_.stock_empty = loaded->empty_pads; // what a sample loaded onto an empty pad starts from
                     read_jams(loaded->bytes, context_.jams); // jam capture: its jams (a JAMS section)
+                    controller::read_mappings(loaded->bytes, context_.mappings); // its controller mappings (MAPS)
+                    context_.publish_mappings();
                     context_.publish_jams();
                     if (loaded->stock && !loaded->note.empty()) context_.notice(glyph, loaded->note); // an MPC project's missing samples
                     if (!loaded->stock) // issue 90: samples moved before it kept copies, looked for on the card
@@ -356,8 +358,12 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             ui_.exit_unsaved = true; // POWER OFF or MPC APP again leaves without it
         }
         if (leave_after_save >= 0 && exit_save == Context::SaveState::Written && !(library_ && library_->loops_busy())) { // loop files too
-            if (!off_after_save) leave.store(true);
-            else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off
+            if (!off_after_save) { // detach before publishing leave: finished() waits for the release drain
+                if (!leave.load(std::memory_order_relaxed)) {
+                    detach_controllers();
+                    leave.store(true, std::memory_order_release);
+                }
+            } else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off
         }
     }
     context_.now = now;
@@ -400,6 +406,11 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (v.settings_read) {
             ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
             main_volume_from_settings();
+            if (ui_.settings.maps_dropped) { // written again without them
+                ui_.settings.maps_dropped = false;
+                context_.notice(ui::Icon::Warn, "Old mappings dropped");
+                context_.settings_save_at = std::max<uint32_t>(now, 1) + 1000;
+            }
             if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), melodee_version(), ui_.settings.full_features);
         }
     }

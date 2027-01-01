@@ -36,6 +36,7 @@ struct PluginPage {
     std::vector<std::string> labels; // a page file's names for their cards, by `params` ("" or missing: the plug-in's)
     PagePicture picture = PagePicture::None; // a page file's picture; None: found from the names
     std::vector<int> picture_params; // its parts' parameters, in the kind's order (-1 none)
+    bool pinned = false;   // PINNED, pin_first()'s
 };
 
 // Pages as the cards take them: each page's parameters in rows of three, its last row filled with -1 (no
@@ -47,6 +48,7 @@ struct PluginLayout {
     std::vector<std::string> labels;  // by slot: a page file's name for its card ("" the plug-in's)
     std::vector<std::vector<PagePictureSlots>> pictures; // each page's pictures (a page file's, else find_pictures())
     std::vector<bool> named;          // by page: its picture is a page file's, not looked for
+    unsigned pinned = 0;              // the first slots' parameters are pinned (PINNED, pin_first())
     unsigned rows() const { return unsigned(slots.size() / 3); }
     unsigned pages() const { return unsigned(names.size()); }
     int at(size_t slot) const { return slot < slots.size() ? slots[slot] : -1; }
@@ -79,6 +81,7 @@ inline PluginLayout lay_out(const std::vector<PluginPage>& pages) {
         }
         if (own.empty()) continue;
         size_t first = out.slots.size();
+        if (page.pinned && first == 0) out.pinned = unsigned(own.size());
         out.names.push_back(page.name);
         out.first_rows.push_back(uint16_t(out.rows()));
         out.slots.insert(out.slots.end(), own.begin(), own.end());
@@ -98,6 +101,29 @@ inline PluginLayout lay_out(const std::vector<PluginPage>& pages) {
         out.pictures.back().push_back(picture);
     }
     return out;
+}
+
+// Moves the `pinned` parameters (in pin order) off their pages onto a first page PINNED, with their labels; the rest
+// shift back, and a page left empty is dropped by lay_out(). A pinned parameter no page has is left out.
+inline void pin_first(std::vector<PluginPage>& pages, const std::vector<int>& pinned) {
+    PluginPage first;
+    first.name = "PINNED";
+    first.pinned = true;
+    for (int p : pinned) {
+        if (std::find(first.params.begin(), first.params.end(), p) != first.params.end()) continue;
+        bool found = false;
+        std::string label;
+        for (auto& page : pages)
+            for (size_t n = page.params.size(); n-- > 0;)
+                if (page.params[n] == p) {
+                    if (!found && n < page.labels.size()) label = page.labels[n];
+                    found = true;
+                    page.params.erase(page.params.begin() + long(n));
+                    if (n < page.labels.size()) page.labels.erase(page.labels.begin() + long(n));
+                }
+        if (found) { first.params.push_back(p); first.labels.push_back(label); }
+    }
+    if (!first.params.empty()) pages.insert(pages.begin(), std::move(first));
 }
 
 // Each page keeps only the parameters in `allowed` (the ones shown at all: not hidden, not the bypass).

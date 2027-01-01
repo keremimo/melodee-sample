@@ -51,3 +51,29 @@ reopen the project) after changing a file.
   value, the fader mark while the fader drives one, and the Shift mark while
   Shift reaches its second parameter.
 - Settings > SCREEN > **Plug-in screens** turns every skin off.
+
+## Pinned parameters
+
+On a plug-in's page, MENU > **PIN K1** moves the parameter on K1 onto a first
+page, **PINNED**, after those pinned before; **UNPIN K1** there puts it back.
+Pinned cards carry a pin. A pinned parameter leaves its own page, the rest
+move up, and a page left empty goes. This works over whatever made the pages
+(a page file, the plug-in's own pages, Q-Links or its list), on the MPC and on
+an external controller's encoder pages alike. The pages change at once; the
+plug-in is not reloaded.
+
+Pins are kept for each plug-in, not each track, in
+`Melodee/Plugin Pages/pinned.json` on the card. Plug-ins and parameters are
+named as in a page file:
+
+```json
+{
+  "melodee-pins": 1,
+  "plugins": [
+    {"plugin": {"clap": "com.u-he.diva"}, "params": ["VCF1: Cutoff", {"id": "12"}]}
+  ]
+}
+```
+
+A parameter the plug-in lacks, or a file that does not read, is said in
+`problems.txt`; a file that does not read is left as it is.

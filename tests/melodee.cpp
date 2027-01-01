@@ -200,6 +200,9 @@
 #include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/xpl_preset.h"
 #include "melodee/plugin/page_file.h"
+#include "melodee/controller/launchkey_mk4_rules.h"
+#include "melodee/controller/registry.h"
+#include "melodee/plugin/pinned_params.h"
 #include "melodee/plugin/companion_package.h"
 #include "melodee/plugin/page_library.h"
 #include "melodee/plugin/nam.h"
@@ -7307,7 +7310,7 @@ void midi_tracks() {
         Track track;
         for (unsigned row = 0; row < MidiRows; ++row) {
             unsigned count = midi_row_choices(row);
-            CHECK((count == 0) == (row == PanicRow || row == ResetRow));
+            CHECK((count == 0) == (row == MapRow || row == MappingsRow || row == PanicRow || row == ResetRow));
             for (unsigned n = 0; n < count; ++n) {
                 midi_row_set(set, track, row, n);
                 CHECK(midi_row_choice(set, track, row) == n && !midi_row_value(set, track, row).empty());
@@ -7323,7 +7326,7 @@ void midi_tracks() {
         Settings set; Track track;
         CHECK(std::string(midi_row_name(PanicRow)) == "MIDI panic" && PanicRow + 1 == ResetRow);
         // Step 8: the page lists neither the takeover rows (Settings > KNOBS) nor Reset (Settings > SYSTEM); the rows stay.
-        CHECK(midi_rows_shown == 29 && midi_shown_row(midi_rows_shown - 1) == PanicRow && midi_shown_row(0) == MidiPortRow);
+        CHECK(midi_rows_shown == 32 && midi_shown_row(midi_rows_shown - 1) == PanicRow && midi_shown_row(0) == MidiPortRow);
         for (unsigned row : {unsigned(KnobTakeoverRow), unsigned(KnobFxTakeoverRow), unsigned(FaderTakeoverRow), unsigned(ResetRow)}) CHECK(!midi_row_shown(row));
         for (unsigned n = 0; n < midi_rows_shown; ++n) CHECK(midi_row_shown(midi_shown_row(n)) && midi_shown_index(midi_shown_row(n)) == n);
         CHECK(midi_shown_index(FaderTakeoverRow) == midi_shown_index(CvDivisionRow)); // a row not listed: the one before it
@@ -9871,6 +9874,144 @@ void xpl_presets() {
     CHECK(same_preset_name("VOX Angel Lead", " vox angel lead ") && same_preset_name("SYN Analog Brass Sectio", "SYN Analog Brass Section"));
     CHECK(!same_preset_name("Bass", "Bass 2") && !same_preset_name("VOX Angel Lead 2", "VOX Angel Lead") && !same_preset_name("", "Init"));
     CHECK(!same_preset_name("SYN Analog Brass Sectiq", "SYN Analog Brass Section"));
+}
+
+// A mapping's settings line (controller/mappings.h): round-trips with the parameter's id; an older line has none and
+// names it by name; an older DAW-control mapping (kind 0, 1) is dropped and said.
+void controller_mapping_lines() {
+    using controller::ParamMapping;
+    ParamMapping m, back;
+    m.set_device("Launchkey MK4"); m.set_plugin("Diva"); m.set_param("Cutoff;1"); m.set_id("cutoff"); m.cc = 21;
+    bool dropped = false;
+    CHECK(ParamMapping::decode(m.encode(), back, &dropped) && !dropped && back.cc == 21 && std::string(back.param) == "Cutoff;1");
+    CHECK(back.names("Diva", "cutoff", "Renamed") && !back.names("Diva", "res", "Cutoff;1"));
+    CHECK(ParamMapping::decode("Launchkey MK4;Diva;Cutoff;2;0;0;0;21", back) && !back.id[0] && back.names("Diva", "x", "Cutoff"));
+    CHECK(!ParamMapping::decode("Launchkey MK4;Diva;Cutoff;0;1;3;0;0", back, &dropped) && dropped);
+    dropped = false;
+    CHECK(!ParamMapping::decode("x;y", back, &dropped) && !dropped);
+}
+
+// The two levels (controller/mapping_store.h): a learn makes a project mapping of that instance, a later learn of
+// the parameter moves it; the project's mapping of a control wins over a global one; a global one acts on its
+// plug-in on the selected track, nothing where that track lacks it.
+void controller_mapping_levels() {
+    using namespace controller;
+    PluginParamTarget cutoff;
+    cutoff.entry = 5; cutoff.index = 3; cutoff.id = "cutoff"; cutoff.name = "Cutoff";
+    MappingStore store;
+    CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 22)));
+    CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)) && store.project[1].empty() && store.project[0].cc == 21);
+    { // any device's mapping of the control replaces one device's; an id is kept whole or not at all
+        MappingStore any;
+        PluginParamTarget resonance = cutoff;
+        resonance.id = "resonance";
+        CHECK(put_project_mapping(any, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)));
+        CHECK(put_project_mapping(any, learned_mapping("", "Diva", resonance, 0, 21)) && any.project[1].empty() && std::string(any.project[0].id) == "resonance");
+        ParamMapping m;
+        CHECK(!m.set_id(std::string(mapping_id_cap, 'x')) && !m.id[0]);
+    }
+
+    Settings s;
+    s.maps[3] = learned_mapping("", "Diva", cutoff, 0, 21);
+    s.maps[3].entry = no_plugin;
+    bool project = false;
+    CHECK(mapping_for(store, s.maps, "Launchkey MK4", 0, 21, &project) == &store.project[0] && project);
+    CHECK(mapping_for(MappingStore {}, s.maps, "Launchkey MK4", 0, 21, &project) == &s.maps[3] && !project);
+    MappingRows rows {};
+    CHECK(midi_mapping_rows(&store, s, rows) == 3 && rows[0] == 0 && rows[1] == int(mappings_capacity) + 3 && rows[2] == -1);
+
+    Project song;
+    song.tracks[1].engine = song.tracks[2].engine = EngineKind::Plugin;
+    song.tracks[1].plugin = 4; song.tracks[2].plugin = 7;
+    auto diva = [](unsigned e) { return e == 4 || e == 7; }; // two instances of it
+    CHECK(mapping_entry(s.maps[3], false, song, 1, diva) == 4 && mapping_entry(s.maps[3], false, song, 2, diva) == 7);
+    CHECK(mapping_entry(s.maps[3], false, song, 0, diva) == -1);
+    CHECK(mapping_entry(store.project[0], true, song, 0, [](unsigned e) { return e == 5; }) == 5);
+}
+
+// A project's mappings in its file's MAPS section: read back; a file without it has none.
+void controller_mapping_file() {
+    using namespace controller;
+    PluginParamTarget cutoff;
+    cutoff.entry = 5; cutoff.id = "cutoff"; cutoff.name = "Cutoff";
+    MappingStore store, back;
+    CHECK(put_project_mapping(store, learned_mapping("Launchkey MK4", "Diva", cutoff, 0, 21)));
+    std::vector<uint8_t> file {'M', 'E', 'L', 'O', 'D', 'E', 'E', '1'};
+    write_mappings(file, store);
+    read_mappings(file, back);
+    CHECK(back.project[0].entry == 5 && std::string(back.project[0].id) == "cutoff" && back.project[0].cc == 21 && back.project[1].empty());
+    read_mappings({'M', 'E', 'L', 'O', 'D', 'E', 'E', '1'}, back);
+    CHECK(back.project[0].empty());
+}
+
+// The Launchkey MK4 (controller/launchkey_mk4_rules.h). The DAW port's messages: DAW Drum pads shown and passed on,
+// DAW pads, mode reports, encoders, faders (0x0D the master) and buttons taken, the rest kept from MIDI-in. Its
+// Custom modes make a surface the user's (USER mode: learned mappings act), and their CCs come on its MIDI port.
+void launchkey_mk4() {
+    using namespace controller;
+    using mk4::DawInput;
+    CHECK(mk4::daw_input(0x90, 9, 36) == DawInput::Drum && mk4::daw_input(0x90, 9, 60) == DawInput::MidiIn);
+    CHECK(mk4::daw_input(0x90, 0, 96) == DawInput::Pad && mk4::daw_input(0x90, 3, 96) == DawInput::Swallowed);
+    CHECK(mk4::daw_input(0xB0, 15, 0x55) == DawInput::Encoder && mk4::daw_input(0xB0, 15, 0x0D) == DawInput::Fader);
+    CHECK(mk4::daw_input(0xB0, 15, 0x73) == DawInput::Button && mk4::daw_input(0xB0, 0, 0x73) == DawInput::Channel1Cc);
+    CHECK(mk4::daw_input(0xB0, 6, 0x1E) == DawInput::ModeReport && mk4::daw_input(0xB0, 6, 0x45) == DawInput::Swallowed);
+    CHECK(mk4::daw_input(0xB0, 14, 0x55) == DawInput::Swallowed); // encoder touch
+
+    CHECK(mk4::custom_surfaces(0, 0x1E, 6) == 2 && mk4::custom_surfaces(2, 0x1E, 2) == 0); // encoders Custom 1, then Plugin
+    CHECK(mk4::custom_surfaces(2, 0x1D, 5) == 3 && mk4::custom_surfaces(3, 0x1D, 2) == 2); // pads Custom 1, then DAW
+    CHECK(mk4::custom_surfaces(0, 0x1F, 9) == 4 && mk4::custom_surfaces(1, 0x45, 7) == 1); // faders Custom 4; not a report
+    const unsigned lk = 0;
+    CHECK(known_port("Launchkey MK4 37 DAW Out", lk) && !known_user_port("Launchkey MK4 37 DAW Out", lk));
+    CHECK(known_user_port("Launchkey MK4 37 MIDI Out", lk) && known_user_port("Launchkey Mini MK4 25 MIDI Out", lk) && !known_user_port("Keystep", lk));
+
+    CHECK(mk4::step_page_target(4, 4, -1) == 3 && mk4::step_page_target(4, 4, 1) == -1); // a spare caret: back to the last bar
+    CHECK(mk4::step_page_target(0, 1, 1) == -1 && mk4::step_page_target(1, 2, 1) == -1 && mk4::step_page_target(1, 2, -1) == 0);
+    CHECK(mk4::scene_pad_light(true, true, true, false, true) == mk4::ScenePadLight::GreenPulse);
+    CHECK(mk4::scene_pad_light(true, false, false, true, false) == mk4::ScenePadLight::Off); // an empty Scene in hand
+    CHECK(mk4::scene_pad_light(false, false, true, false, false) == mk4::ScenePadLight::DimWhite);
+}
+
+// Pinned parameters (plugin/pinned_params.h): moved onto a first page PINNED in pin order, a page left empty dropped;
+// the card's pinned.json read, matched, resolved and toggled.
+void plugin_pinned_params() {
+    std::vector<PluginPage> pages {{"OSC", {0, 1, 2}}, {"AMP", {3}}, {"FX", {4, 5}}};
+    pages[0].labels = {"", "WAVE", ""};
+    pin_first(pages, {3, 1, 9});
+    auto layout = lay_out(pages);
+    CHECK((layout.names == std::vector<std::string> {"PINNED", "OSC", "FX"}) && layout.pinned == 2);
+    CHECK((layout.slots == std::vector<int> {3, 1, -1, 0, 2, -1, 4, 5, -1}) && layout.labels[1] == "WAVE");
+    std::vector<PluginPage> none {{"OSC", {0, 1}}};
+    pin_first(none, {});
+    CHECK(none.size() == 1 && lay_out(none).pinned == 0);
+
+    std::vector<PinnedPlugin> pins;
+    std::string why;
+    CHECK(!read_pins("{\"plugins\": []}", pins, why) && !read_pins("nope", pins, why));
+    CHECK(read_pins(R"({"melodee-pins": 1, "plugins": [{"plugin": {"clap": "com.u-he.diva"}, "params": ["Cutoff", {"id": "7"}]},
+                        {"plugin": {"name": "Empty"}, "params": []}]})", pins, why));
+    CHECK(pins.size() == 1 && pins[0].params.size() == 2 && pins[0].params[1].id == "7");
+    PluginIdentity diva;
+    diva.clap = "com.u-he.diva";
+    diva.name = "Diva";
+    const std::vector<std::string> names {"Volume", "Cutoff", "Res", "Env"}, ids {"4", "5", "6", "7"};
+    std::vector<std::string> problems;
+    CHECK(pins_for(pins, diva) && (resolve_pins(pins[0], {0, 1, 2}, names, ids, problems) == std::vector<int> {1}) && problems.size() == 1);
+
+    CHECK(!toggle_pin(pins, diva, 1, names, ids) && pins[0].params.size() == 1); // Cutoff off
+    CHECK(toggle_pin(pins, diva, 2, names, ids) && pins[0].params.back().name == "Res");
+    std::vector<PinnedPlugin> again;
+    CHECK(read_pins(write_pins(pins), again, why) && again.size() == 1 && again[0].plugin.clap == "com.u-he.diva" && again[0].params.size() == 2);
+    PluginIdentity other;
+    other.name = "Other \"X\"";
+    CHECK(toggle_pin(again, other, 0, names, ids) && read_pins(write_pins(again), pins, why) && pins.size() == 2 && pins_for(pins, other));
+    CHECK(!toggle_pin(pins, other, 0, names, ids) && pins.size() == 1); // its last pin off: the plug-in gone from the file
+}
+
+// A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
+void plugin_binding_keys() {
+    const Binding a {Binding::Kind::PluginParam, plugin_binding(0, 0), 0, plugin_param_max, 0};
+    const Binding b {Binding::Kind::PluginParam, plugin_binding(1, 0), 0, plugin_param_max, 0};
+    CHECK(a.key(0) != b.key(0));
 }
 
 // A plug-in's pages (plugin/plugin_pages.h): each page's parameters in rows of three on K1-K3, a page's last row
@@ -18148,6 +18289,12 @@ int main() {
     plugin_json();
     xpl_presets();
     plugin_page_layout();
+    plugin_binding_keys();
+    plugin_pinned_params();
+    controller_mapping_lines();
+    controller_mapping_levels();
+    controller_mapping_file();
+    launchkey_mk4();
     page_files();
     companion_packages();
     synths_as_plugins();

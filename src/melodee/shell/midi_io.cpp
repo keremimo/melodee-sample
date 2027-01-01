@@ -9,12 +9,14 @@
 #include "melodee/shell/context.h"
 #include "melodee/shell/input_route.h"
 #include "melodee/shell/midi_config_rows.h"
+#include "melodee/plugin/plugin_rack.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/scale_keys.h"
 #include "melodee/shell/step_edit.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace melodee {
 using Type = Command::Type;
@@ -98,14 +100,14 @@ void Context::midi_release_all() {
 }
 
 void Context::change_midi(unsigned row, int way) {
-    if (row >= PanicRow) return;
+    if (row >= MapRow) return; // Map param, MIDI Panic and Reset are Push's, not the wheel's
     midi_row_step(ui.settings, track(), row, way);
     if (row == TrackChannelRow || row == TrackInRow) dirty = true; // the project keeps them
     if (store) store->save_settings(ui.settings.text());
 }
 
 void Context::set_midi(unsigned row, unsigned value) {
-    if (row >= PanicRow || midi_row_choice(ui.settings, track(), row) == value) return;
+    if (row >= MapRow || midi_row_choice(ui.settings, track(), row) == value) return;
     midi_row_set(ui.settings, track(), row, value);
     if (row == TrackChannelRow || row == TrackInRow) dirty = true; // the project keeps them
     settings_save_at = std::max<uint32_t>(now, 1) + 1000; // pots move in many steps: the card gets the last
@@ -142,6 +144,91 @@ void Context::reset_settings() {
     send_repeat_velocity();
     send_mute_kind();
     notice(ui::Icon::Gear, "Factory settings");
+}
+
+void Context::clear_mappings() {
+    for (auto& m : ui.settings.maps) m = controller::ParamMapping {};
+    if (store) store->save_settings(ui.settings.text());
+    for (const auto& m : mappings.project) dirty = dirty || !m.empty();
+    mappings = {};
+    publish_mappings();
+    ui.ctrl_learn_until = 0;
+    if (controller_learn_cancel) controller_learn_cancel();
+    ui.mappings_row = 0;
+    notice(ui::Icon::Trash, "Mappings cleared");
+}
+
+// --- Controller mappings (controller/mapping_store.h) ---
+
+void Context::publish_mappings() { mappings_view = std::make_shared<const controller::MappingStore>(mappings); }
+
+bool Context::mapped_target(const controller::ParamMapping& m, bool project_map, PluginParamTarget& out) const {
+    if (!plugins) return false;
+    auto has = [&](unsigned entry) { return plugins->find_in(entry, m.plugin, m.id, m.param, out); };
+    return controller::mapping_entry(m, project_map, project, ui.track, has) >= 0;
+}
+
+bool Context::put_project_mapping(const controller::ParamMapping& m) {
+    if (!controller::put_project_mapping(mappings, m)) return false;
+    dirty = true;
+    publish_mappings();
+    return true;
+}
+
+bool Context::unmap_param(const std::string& plugin, const PluginParamTarget& param) {
+    for (auto& m : mappings.project)
+        if (m.entry == param.entry && m.names(plugin, param.id, param.name)) {
+            m = controller::ParamMapping {};
+            dirty = true;
+            publish_mappings();
+            return true;
+        }
+    for (auto& m : ui.settings.maps)
+        if (m.names(plugin, param.id, param.name)) {
+            m = controller::ParamMapping {};
+            if (store) store->save_settings(ui.settings.text());
+            return true;
+        }
+    return false;
+}
+
+void Context::remove_mapping(int slot) {
+    const unsigned cap = controller::mappings_capacity;
+    if (slot < 0 || unsigned(slot) >= 2 * cap) return;
+    if (unsigned(slot) < cap) {
+        mappings.project[unsigned(slot)] = controller::ParamMapping {};
+        dirty = true;
+        publish_mappings();
+    } else {
+        ui.settings.maps[unsigned(slot) - cap] = controller::ParamMapping {};
+        if (store) store->save_settings(ui.settings.text());
+    }
+}
+
+void Context::switch_mapping_level(int slot) {
+    const unsigned cap = controller::mappings_capacity;
+    if (slot < 0 || unsigned(slot) >= 2 * cap) return;
+    if (unsigned(slot) < cap) { // to every project: the plug-in by its name
+        auto m = mappings.project[unsigned(slot)];
+        m.entry = no_plugin;
+        auto same = [&](const controller::ParamMapping& e) { return e.names(m.plugin, m.id, m.param); };
+        if (!controller::put_mapping(ui.settings.maps, m, same)) { notice(ui::Icon::Ban, "Mappings full"); return; }
+        mappings.project[unsigned(slot)] = controller::ParamMapping {};
+        dirty = true;
+        publish_mappings();
+        if (store) store->save_settings(ui.settings.text());
+        notice(ui::Icon::Check, "Global: " + std::string(m.param));
+        return;
+    }
+    auto m = ui.settings.maps[unsigned(slot) - cap]; // to this project: its plug-in on the selected track
+    PluginParamTarget target;
+    if (!mapped_target(m, false, target)) { notice(ui::Icon::Ban, "Not this track"); return; }
+    m.entry = target.entry;
+    if (!m.set_id(target.id)) { notice(ui::Icon::Ban, "Id too long"); return; }
+    if (!put_project_mapping(m)) { notice(ui::Icon::Ban, "Mappings full"); return; }
+    ui.settings.maps[unsigned(slot) - cap] = controller::ParamMapping {};
+    if (store) store->save_settings(ui.settings.text());
+    notice(ui::Icon::Check, "Project: " + std::string(m.param));
 }
 
 // --- In ---

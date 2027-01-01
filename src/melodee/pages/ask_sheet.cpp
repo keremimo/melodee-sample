@@ -107,6 +107,12 @@ bool ask_words(const Snapshot& s, AskWords& words) {
         verb = "CLEAR";
         break;
     }
+    case Ask::ClearMappings:
+        sheet.icon = Icon::Trash;
+        sheet.title = "Clear every mapping?";
+        sheet.lines = {"Every controller mapping goes.", "Map param learns them again."};
+        verb = "CLEAR";
+        break;
     case Ask::ResetSettings:
         sheet.icon = Icon::Undo;
         sheet.title = "Reset the settings?";

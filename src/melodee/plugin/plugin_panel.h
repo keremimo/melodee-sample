@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/controller/mappings.h"
 #include "melodee/model/limits.h"
 #include "melodee/plugin/plugin_screen.h"
 #include <algorithm>
@@ -30,6 +31,9 @@ struct PluginPanelParam {
     int16_t value = 0;  // 0..1000 of its range
     int16_t initial = 0; // its default, 0..1000 (Erase + pot)
     uint16_t steps = 0;  // the values it takes when fewer than plugin_param_max (Shift + wheel steps by one), else 0
+    bool pinned = false; // on PINNED (plugin/pinned_params.h)
+    int32_t index = -1;  // its index in the plug-in
+    char id[controller::mapping_id_cap] {}; // its stable id (PluginParamTarget::id), as long as a mapping's
 };
 
 struct PluginPanel {
@@ -53,7 +57,8 @@ struct PluginPanel {
     std::array<uint32_t, 8> page_knobs {};
     char said[96] {};
     uint32_t said_serial = 0;
-    char name[32] {};
+    char name[32] {};              // the display name (deliberately shorter than a mapping identity)
+    char mapping_name[48] {};      // PluginRack::plugin_name(): the canonical name controller mappings store
     char format[8] {};             // VST3, VST2, ARMV7
     char error[64] {};             // why it failed
     uint16_t row = 0, rows = 0;    // rows of three parameters, every page's in turn (plugin/plugin_pages.h)
@@ -150,6 +155,19 @@ struct DrumVoices {
 };
 
 constexpr int plugin_param_max = 1000; // a card's range for a plug-in parameter
+
+// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, the generation of the plug-in it was
+// found in, its index in the plug-in and its stable id (getParameterID, as page files name it), which finds it again
+// where the index no longer holds it.
+struct PluginParamTarget {
+    uint8_t entry = 0xff;
+    uint32_t generation = 0;
+    int32_t index = -1;
+    std::string id, name;
+};
+// Who writes it: a card's pot (K1-K3, the fader), the plug-in's own screen, a companion screen, a controller's
+// plug-in encoders, a learned mapping.
+enum class ParamSource : uint8_t { Card, Screen, Companion, Controller, Mapping };
 // A plug-in card's binding id: the entry and the parameter's place in the plug-in's list of shown ones.
 constexpr int32_t plugin_binding(unsigned entry, unsigned shown) { return int32_t(entry << 16 | shown); }
 constexpr unsigned plugin_binding_entry(int32_t id) { return unsigned(id) >> 16; }

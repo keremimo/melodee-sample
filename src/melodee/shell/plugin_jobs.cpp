@@ -310,26 +310,10 @@ void Context::restore_let_go(Edit& e, bool after) {
 }
 
 void Context::set_plugin_param(int32_t id, int value) {
-    if (!plugins) return;
-    unsigned entry = plugin_binding_entry(id), shown = plugin_binding_shown(id);
-    auto& panel = ui.plugin_panel;
-    if (plugin_binding_indexed(id)) { // a companion screen's own edit (plugin/companion_screen.h), by its index
-        plugins->set_param_index(entry, plugins->live_generation(entry), int(shown - plugin_index_slot), value);
-        dirty = true; // K1-K3's cards read it back at the panel's next tick
-        return;
-    }
-    if (shown >= plugin_screen_slot) { // one of the three its own screen names
-        unsigned k = shown - plugin_screen_slot;
-        plugins->set_screen_param(entry, k, value);
-        if (panel.entry == entry && panel.screen && k < 3) panel.params[k].value = int16_t(std::clamp(value, 0, plugin_param_max));
-        dirty = true;
-        return;
-    }
-    plugins->set_param(entry, shown, value);
-    if (panel.entry == entry && !panel.screen)
-        for (unsigned k = 0; k < 3; ++k)
-            if (panel.row * 3u + k == shown) panel.params[k].value = int16_t(std::clamp(value, 0, plugin_param_max));
-    dirty = true;
+    const unsigned entry = plugin_binding_entry(id), slot = plugin_binding_shown(id);
+    PluginParamTarget target;
+    if (!plugins || !plugins->target(entry, slot, target)) return;
+    set_plugin_param(target, value, plugin_binding_indexed(id) ? ParamSource::Companion : slot >= plugin_screen_slot ? ParamSource::Screen : ParamSource::Card);
 }
 
 namespace {
@@ -460,7 +444,7 @@ void Context::midi_program(uint16_t tracks, unsigned place) {
 
 // Companion screens (plugin/companion_screen.h) ask; the shell makes the change as a pot turn on the plug-in's card
 // makes it (apply(): a frozen track's question, one undo step per control) or as PRESETS picks a program. One asked of
-// a plug-in replaced since is dropped. And whose screen stopped, said once (why: in the log).
+// a plug-in replaced since is dropped. And whose screen stopped, said once (why: in the log), and how a pin went.
 void Context::companion_requests() {
     static std::vector<ScreenRequest> asked; // the MIDI thread's, its room kept
     asked.clear();
@@ -474,6 +458,9 @@ void Context::companion_requests() {
     }
     if (const auto name = plugins->screen_notice(); !name.empty()) notice(ui::Icon::Warn, notice_name(name) + " screen stopped");
     if (const auto name = plugins->reload_notice(); !name.empty()) notice(ui::Icon::Plug, notice_name(name) + " reloaded"); // its file changed on the card
+    for (PluginRack::PinDone pin; plugins->pin_done(pin);)
+        if (!pin.ok) notice(ui::Icon::Ban, "Pin failed");
+        else notice(ui::Icon::Pin, std::string(pin.pinned ? "Pinned " : "Unpinned ") + notice_name(pin.name));
 }
 
 ScreenView Context::plugin_screen_view() {
@@ -664,6 +651,9 @@ void Context::plugin_screen_leave() {
 
 int Context::plugin_in_focus() const {
     const auto& t = project.tracks[ui.track % track_count];
+    // MIDI Config's Map param keeps the plug-in page's parameter in hand, with fresh cards.
+    if (ui.page == PageId::MidiConfig && t.engine == EngineKind::Plugin && t.plugin < max_plugins &&
+        ui.plugin_panel.entry == t.plugin) return t.plugin;
     if (ui.page == PageId::PluginPresets && ui.presets_entry < max_plugins) return ui.presets_entry;
     // A door to a chain (the mixer's FX block, a chain page, Stage's FX: shell/bindings.h fx_door_chain): its effect in
     // hand, when that is a plug-in.
@@ -745,6 +735,10 @@ void Context::plugins_tick(uint32_t at) {
         for (unsigned k = 0; k < 3; ++k) // its screen puts another value on the knob (a MIDI FX's, another set of a module's)
             if (was.screen_params[k] != now_there.screen_params[k] || was.screen_set.set != now_there.screen_set.set
                 || was.screen_set.cells[k].kind != now_there.screen_set.cells[k].kind)
+                release(ui.pots[k]);
+    if (const auto& now_there = ui.plugin_panel; was.entry == entry && !was.screen && !now_there.screen)
+        for (unsigned k = 0; k < 3; ++k) // another parameter on the knob's slot (its pages laid out again: a pin)
+            if (was.params[k].used != now_there.params[k].used || was.params[k].index != now_there.params[k].index)
                 release(ui.pots[k]);
     ui.plugin_row[size_t(entry)] = ui.plugin_panel.row; // clamped to its rows
     plugin_screen_first(project, ui); // a plug-in just picked: its own screen once it is open (shell/screen_view.h)
