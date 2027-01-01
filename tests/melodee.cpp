@@ -15676,10 +15676,10 @@ void free_length() {
         fixed.free = false; fixed.length = 4 * bar;
         ui.column_ticks = 0;
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed, 0));
+        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed));
         fixed.add(note(0, 60));
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed, 0));
+        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed));
     }
     {   // The file: an empty Free pattern of a bar is not written and loads Free; an empty fixed one, a Free one
         // with its own Q, and one with notes keep what they were.

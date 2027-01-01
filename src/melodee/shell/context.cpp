@@ -2663,7 +2663,7 @@ void Context::set_length(uint32_t ticks) {
 void Context::set_free() {
     auto& p = pattern();
     unsigned bar = std::max(project.bar_ticks(track().pattern), 1u);
-    if (!free_offered(p, column_fit(project, patterns, ui.track).length)) return;
+    if (!free_offered(p) || column_fit(project, patterns, ui.track).length) return;
     if (p.free && p.length == bar) return;
     p.free = true;
     p.length = bar;
