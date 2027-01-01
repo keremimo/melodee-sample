@@ -160,10 +160,12 @@ constexpr int lane_of_card(int value) {
     return (std::clamp(value, 0, plugin_param_max) * int(plugin_lane_max) + plugin_param_max / 2) / plugin_param_max;
 }
 
-// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, its index in the plug-in and its
-// stable id (getParameterID, as page files name it), which finds it again where the index no longer holds it.
+// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, the generation of the plug-in it was
+// found in (0: any, as an undo step's, checked by path and id), its index in the plug-in and its stable id
+// (getParameterID, as page files name it), which finds it again where the index no longer holds it.
 struct PluginParamTarget {
     uint8_t entry = 0xff;
+    uint32_t generation = 0;
     int32_t index = -1;
     std::string id, name;
 };

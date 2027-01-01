@@ -2430,12 +2430,13 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
             if (it != steps.end()) step = &*it;
         }
     }
-    if (!plugins->write(target, value)) return false;
+    int index = -1;
+    if (!plugins->write(target, value, &index)) return false;
     if (step) step->after = int16_t(value);
     auto& panel = ui.plugin_panel;
     if (panel.entry == target.entry) {
-        for (auto& card : panel.params) if (card.used && card.index == target.index) card.value = int16_t(value);
-        for (auto& card : panel.window) if (card.used && card.index == target.index) card.value = int16_t(value);
+        for (auto& card : panel.params) if (card.used && card.index == index) card.value = int16_t(value);
+        for (auto& card : panel.window) if (card.used && card.index == index) card.value = int16_t(value);
     }
     dirty = true; // the cards read it back at the panel's next tick
     const int lane_value = lane_of_card(value);

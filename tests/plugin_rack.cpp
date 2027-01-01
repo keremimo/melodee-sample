@@ -1116,7 +1116,10 @@ void schwung_sleep_put_off(const std::string& builds) {
         std::this_thread::sleep_for(std::chrono::milliseconds(60)); // no block lately: asked of the module itself
         const auto before = parsed(t.rack->state(0));
         PluginParamTarget level;
-        CHECK(t.rack->target(0, 0, level) && t.rack->write(level, plugin_param_max)); // its level all the way up
+        CHECK(t.rack->target(0, 0, level));
+        PluginParamTarget stale = level;
+        ++stale.generation; // another plug-in's target: not written
+        CHECK(!t.rack->write(stale, 0) && t.rack->write(level, plugin_param_max)); // its level all the way up
         t.render(30);
         t.host->send({Command::Type::NoteOn, 0, 0, 60, 1});
         std::atomic<bool> done {false};

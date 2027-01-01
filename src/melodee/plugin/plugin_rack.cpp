@@ -1271,6 +1271,7 @@ bool PluginRack::target(unsigned entry, unsigned slot, PluginParamTarget& out) {
     const auto& params = h->instance->getParameters();
     if (index < 0 || index >= params.size()) return false;
     out.entry = uint8_t(entry);
+    out.generation = h->generation;
     out.index = index;
     out.id = param_id(params[index]);
     out.name = label.empty() ? params[index]->getName(64).trim().toStdString() : label;
@@ -1288,13 +1289,14 @@ static int param_of(PluginHandle& h, const PluginParamTarget& target) {
     return index >= 0 && index < params.size() ? index : -1;
 }
 
-bool PluginRack::write(const PluginParamTarget& target, int value) {
+bool PluginRack::write(const PluginParamTarget& target, int value, int* written) {
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(target.entry);
-    if (!h) return false;
+    if (!h || (target.generation && h->generation != target.generation)) return false;
     const int index = param_of(*h, target);
     if (index < 0) return false;
     h->set_by_hand(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
+    if (written) *written = index;
     return true;
 }
 
