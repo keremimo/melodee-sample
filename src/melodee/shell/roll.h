@@ -192,16 +192,51 @@ void roll_play(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff 
 // The write itself: `key` at the cursor's tick, NEW NOTE long, or the note there focused if it is already written. With 16 Levels on a
 // kit (roll_lane), the levels pad's key at `pitch` semitones, with the level's cutoff (-1 the pad's own).
 void roll_write(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff = -1);
-// The note the held pad wrote or focused, by its tick, row, key and pitch (UiState::held_tick, held_row, held_key,
-// held_pitch): its index in pattern.events, or -1. The wheel reshapes this note, not whatever the moved cursor now
-// sits on. The retained track and pattern must still be the selection (`pattern_no`), or -1: a change mid-hold
-// invalidates the identity.
-int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no);
-// While a pad is held on its note (UiState::held_note, held_tick), the wheel reshapes that note: one step of Q a
-// detent, the cursor moving with its end; turned below one step, the note's start moves a step earlier. False when
-// no pad is held, so the wheel keeps its own job.
+// The held note of pad `pad` (UiState::roll_held): its place there, or -1.
+inline int roll_held_index(const UiState& ui, int pad) {
+    for (unsigned k = 0; k < ui.roll_held_count; ++k) if (ui.roll_held[k].pad == pad) return int(k);
+    return -1;
+}
+// No pad held on a note: the held notes forgotten.
+inline void roll_drop_held(UiState& ui) { ui.held_note = -1; ui.roll_held_count = 0; }
+// Pad `pad` held on note `e` of track `track`'s pattern `pattern_no`, written by its press (`wrote`) or not: the note's
+// identity kept (UiState::roll_held), after the others held; it is UiState::held_note. Another track's or pattern's
+// held notes are dropped first.
+inline void roll_hold(UiState& ui, unsigned pad, const Event& e, int lane, unsigned track, unsigned pattern_no, bool wrote = false) {
+    if (ui.held_track != track || ui.held_pattern != pattern_no) ui.roll_held_count = 0;
+    if (int k = roll_held_index(ui, int(pad)); k >= 0) { // pressed again: to the end
+        std::copy(ui.roll_held.begin() + k + 1, ui.roll_held.begin() + ui.roll_held_count, ui.roll_held.begin() + k);
+        --ui.roll_held_count;
+    }
+    if (ui.roll_held_count >= ui.roll_held.size()) return;
+    ui.roll_held[ui.roll_held_count++] = {int8_t(pad), true, wrote, int32_t(e.tick), int16_t(roll_row(e, lane)), e.key, e.pitch, e.slice};
+    ui.held_track = uint8_t(track); ui.held_pattern = uint8_t(pattern_no);
+    ui.held_note = int8_t(pad);
+}
+// Pad `pad` let go: its note stays, out of the wheel's and the cards' hands; held_note the last still held. With none
+// held, the held notes are forgotten.
+inline void roll_let_go(UiState& ui, unsigned pad) {
+    if (roll_held_index(ui, int(pad)) < 0) return;
+    ui.held_note = -1;
+    for (unsigned k = 0; k < ui.roll_held_count; ++k) {
+        auto& h = ui.roll_held[k];
+        if (h.pad == int(pad)) h.down = h.wrote = false;
+        if (h.down) ui.held_note = h.pad;
+    }
+    if (ui.held_note < 0) ui.roll_held_count = 0;
+}
+// Held note `k` (-1: held_note's) by its identity (roll_hold): its index in pattern.events, or -1. The retained track
+// and pattern must still be the selection (`pattern_no`), or -1: a change mid-hold invalidates the identity.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no, int k = -1);
+// The view onto the far end of the notes held down (roll_follow onto that step, the cursor left where it is); none
+// held: onto the cursor.
+void roll_follow_held(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no);
+// The view's first column roll_follow_held would set, the view left as it is.
+unsigned roll_first_held(const Pattern& pattern, const UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no);
+// While pads are held on their notes, the wheel reshapes them all: one step of Q a detent; turned below one step, a
+// note's start moves a step earlier. The cursor stays. False when no pad is held, so the wheel keeps its own job.
 bool roll_entry_wheel(Context& c, int delta);
-// The pad let go: the cursor to the step after the note's end (past the added note, the "track head").
+// The last held pad let go: the cursor just past the longest held note's end (the "track head").
 void roll_after_note(Context& c);
 // The wheel with the caret in the spare steps (UiState::roll_spare >= 0): whole steps of Q within the room the
 // pattern can grow to, so the wheel does not teleport the caret back into the pattern (roll_edit.cpp).

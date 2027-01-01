@@ -574,9 +574,9 @@ void Context::open(PageId page) {
         if (page == PageId::Roll) ui.roll_arm_told = false;
         // A fresh page: no note in hand, wherever it was jumped from (the Song arranger into Roll, say), so a held
         // pad and the wheel reshape the note being added as ever. held_step stays: its own button lets it go.
-        ui.held_note = -1; ui.held_tick = -1; ui.held_row = -1;
+        roll_drop_held(ui);
         ui.entry_held = 0; ui.entry_wrote = false; entry_forget(ui);
-        ui.roll_pad_wrote = -1; ui.roll_wrote_length = 0; ui.roll_wrote_grew = false;
+        ui.roll_wrote_length = 0; ui.roll_wrote_grew = false;
         ui.roll_spare = ui.spare_step = -1; // the caret back inside the pattern
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)

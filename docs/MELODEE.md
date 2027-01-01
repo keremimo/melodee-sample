@@ -943,7 +943,9 @@ hold to steer, Shift + Seq to zoom in**.
   writes its note at the cursor's place (one step of Q long) only with Seq Record
   armed (stopped, its light flashing; `roll_play()`); with it off, stopped or
   playing, it sounds and the cursor goes to its row, and the first on an empty
-  place since Roll opened says "Arm to write". A note already there is focused either way; Pad Bank
+  place since Roll opened says "Arm to write". A note already there is focused either way. Pads held
+  write a chord at the cursor; the wheel shapes all their notes (a step of Q a detent, the cursor staying
+  until the last is let go, then past the longest), K1-K3 and the locks the last pressed; Pad Bank
   is the pads' octave (Shift: down). Erase tapped alone deletes the note in
   focus; Erase + pad asks, then erases that key's notes. Push opens its
   sheet: accent, slide, tie, delete as cards (`ui::card_sheet`), accent

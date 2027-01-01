@@ -1015,7 +1015,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
     if (card_owns_controls(ui_)) { // the pads only play the selected track's sound
         if (down) ui_.held_pads |= 1u << pad; else ui_.held_pads &= ~(1u << pad);
         context_.play_pad(pad, down ? ui_.settings.velocity(velocity) : 0, down);
-        if (!down) end_entry(); // card mode skips the release net below
+        if (!down) { end_entry(); roll_let_go(ui_, pad % 16); } // card mode skips the release net below
         return;
     }
     if (!down) {
@@ -1026,7 +1026,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
         context_.release_pad(pad);
         context_.live_erase_release(pad); // Erase + pad while playing: the erasing stops
         if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) { ui_.held_step = -1; ui_.held_trig = false; ui_.held_step_button = false; }
-        if (ui_.held_note == int(pad % 16)) { ui_.held_note = -1; ui_.held_tick = -1; ui_.held_row = -1; } // Roll's note held for its locks and the wheel
+        roll_let_go(ui_, pad % 16); // Roll's note held for its locks and the wheel
         if (ui_.pattern_held >= 0 && unsigned(ui_.pattern_held) % pattern_pads == pad % 16) ui_.pattern_held = -1; // a pattern of any bank
         context_.close_hold(pad);
         return;

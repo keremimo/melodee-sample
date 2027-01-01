@@ -86,7 +86,7 @@ void draw(Paint& p, const Snapshot& s) {
     // while the pattern can grow, the view may scroll into the spare steps past its end (shell/spare_bar.h), so a
     // note lengthened past the end keeps its end in view
     const unsigned end_steps = spare_end(s.project, pattern, track.pattern);
-    roll_follow(pattern, ui, lane, end_steps); // the view onto the cursor, even when it came from another page
+    roll_follow_held(pattern, ui, lane, end_steps, uint8_t(track.pattern)); // the view onto the cursor (pads held: their notes' ends), even when it came from another page
     auto c = colour_of(s);
     unsigned q = pattern.q(), cursor = roll_caret(pattern, ui), first = roll_first(pattern, ui, end_steps);
     unsigned bar = s.project.bar_ticks(s.track().pattern), beat = s.project.beat_ticks(s.track().pattern);
@@ -243,6 +243,9 @@ void draw(Paint& p, const Snapshot& s) {
     constexpr float dot_room = 4; // a dot to a column, or zoomed out to each 4 px
     const float dot_w = std::max(column, dot_room);
     std::array<uint8_t, size_t(view_width / dot_room) + 1> above {}, below {};
+    std::array<int, std::tuple_size_v<decltype(UiState::roll_held)>> held_at {}; // the notes the pads held wrote or focused: their ends bright
+    for (unsigned k = 0; k < held_at.size(); ++k)
+        held_at[k] = k < ui.roll_held_count && ui.roll_held[k].down ? roll_held_event(pattern, ui, lane, uint8_t(track.pattern), int(k)) : -1;
     auto dot_at = [&](uint32_t tick) { return std::min(size_t((x_of(tick) - gut) / dot_w), above.size() - 1); };
     for (size_t n = 0; n < pattern.events.size(); ++n) {
         const auto& e = pattern.events[n];
@@ -284,6 +287,8 @@ void draw(Paint& p, const Snapshot& s) {
         }
         if (on) p.ring(x - 1, y - 1, w + 2, hgt + 2, c, 3, 1.2f);
         else if (marked) p.ring(x - 1, y - 1, w + 2, hgt + 2, colour::text, 3, 1.2f);
+        if (e.tick + e.length <= to && std::find(held_at.begin(), held_at.end(), int(n)) != held_at.end()) // what the wheel shapes
+            p.fill(x + w - 2.5f, y - 1, 2.5f, hgt + 2, on ? c : colour::text, 1);
         bool kit_lane = track.engine == EngineKind::Sampler;
         if (thin) { // the marks: in the header for the note in focus; an off-scale note still shows its hatch
             if (off_scale) hatch45(p, x, y, w, hgt, colour::line.withAlpha(0.7f));
@@ -352,52 +357,46 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         return;
     }
     c.play_pad(pad, velocity, down);
-    if (!down && c.ui.held_note == int(pad)) { // the pad let go: the cursor past the note it added
-        roll_after_note(c);
-        c.ui.held_note = -1; // its cards back from the locks
-        c.ui.held_tick = -1; c.ui.held_row = -1;
+    if (!down) {
+        if (int k = roll_held_index(c.ui, int(pad)); k >= 0 && c.ui.roll_held[size_t(k)].down) {
+            unsigned held = 0;
+            for (unsigned n = 0; n < c.ui.roll_held_count; ++n) held += c.ui.roll_held[n].down;
+            if (held == 1) roll_after_note(c); // the last let go: the cursor past the notes they added
+            if (c.ui.roll_held[size_t(k)].wrote) c.ui.roll_wrote_grew = false; // its note stays, and the growth with it
+            roll_let_go(c.ui, pad); // its cards back from the locks
+        }
+        if (c.ui.held_note < 0) { c.ui.roll_wrote_length = 0; c.ui.roll_wrote_grew = false; }
+        return;
     }
-    if (c.ui.roll_pad_wrote == int(pad)) { c.ui.roll_pad_wrote = -1; c.ui.roll_wrote_length = 0; c.ui.roll_wrote_grew = false; } // a new press, or let go: its note stays
-    if (!down || !c.track().used()) return;
+    if (!c.track().used()) return;
     if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
     if (c.ui.recording && c.host.playing()) return; // played in live by Seq Record
     const auto& t = c.track();
     const int lane = roll_lane(t);
+    const size_t before = c.pattern().events.size();
+    const uint32_t length_before = c.pattern().length;
+    const bool free_before = c.pattern().free;
     if (lane >= 0) { // 16 Levels on a kit: its pad at this pad's pitch, velocity and cutoff, as Seq Record keeps it
         auto level = levels_of(c.project, t, pad);
         if (level.none) return; // Zones: a pad past the instrument's last key
         roll_play(c, lane, uint8_t(level.velocity ? level.velocity : velocity), level.semitones, level.cutoff);
     } else {
         int v = t.layout == PadLayout::Levels ? level_velocity(pad) : velocity;
-        const size_t before = c.pattern().events.size();
-        const uint32_t length_before = c.pattern().length;
-        const bool free_before = c.pattern().free;
         roll_play(c, pad_key(c.project, t, pad), uint8_t(v));
-        if (c.pattern().events.size() > before) { // written: Shift while it is held takes it back (issue 110)
-            int at = roll_focus(c.pattern(), c.ui, lane);
-            if (at >= 0) {
-                const auto& e = c.pattern().events[size_t(at)];
-                c.ui.roll_pad_wrote = int8_t(pad);
-                c.ui.roll_wrote = {e.tick, e.key, e.pitch};
-                c.ui.roll_wrote_length = length_before; // the length before this press: Shift takes any growth back
-                c.ui.roll_wrote_track = uint8_t(c.ui.track); // the record's owner: a selection change voids it
-                c.ui.roll_wrote_pattern = uint8_t(c.track().pattern);
-                c.ui.roll_wrote_free = free_before; // restored with the length
-                c.ui.roll_wrote_grew = c.pattern().length > length_before; // kept apart from the note's tick: the wheel may move it back inside
-            }
-        }
     }
     int at = roll_focus(c.pattern(), c.ui, lane);
-    if (at >= 0) { // held on its note: the pots lock it, the wheel reshapes it (roadmap P1)
-        c.ui.held_note = int8_t(pad);
-        c.ui.held_tick = int32_t(c.pattern().events[size_t(at)].tick);
-        c.ui.held_row = int16_t(roll_row(c.pattern().events[size_t(at)], lane)); // the note's row kept, so a moved cursor cannot retarget the wheel
-        c.ui.held_key = c.pattern().events[size_t(at)].key;
-        c.ui.held_pitch = c.pattern().events[size_t(at)].pitch;
-        c.ui.held_slice = c.pattern().events[size_t(at)].slice;
-        c.ui.held_track = uint8_t(c.ui.track);          // the track and pattern the note belongs to: a selection
-        c.ui.held_pattern = uint8_t(c.track().pattern); // change invalidates the wheel gesture rather than retargeting it
+    if (at < 0) return;
+    // Held on its note: the pots lock it, the wheel reshapes it with the others held (roadmap P1). Written (not on
+    // 16 Levels): Shift while it is held takes it back (issue 110), with any growth of the pattern.
+    const bool wrote = lane < 0 && c.pattern().events.size() > before;
+    if (wrote) {
+        bool first = true; // the first write of the held pads: the length and Free flag before it
+        for (unsigned n = 0; n < c.ui.roll_held_count; ++n) if (c.ui.roll_held[n].down && c.ui.roll_held[n].wrote) first = false;
+        if (c.ui.held_track != c.ui.track || c.ui.held_pattern != c.track().pattern) first = true;
+        if (first) { c.ui.roll_wrote_length = length_before; c.ui.roll_wrote_free = free_before; c.ui.roll_wrote_grew = false; }
+        if (c.pattern().length > length_before) c.ui.roll_wrote_grew = true;
     }
+    roll_hold(c.ui, pad, c.pattern().events[size_t(at)], lane, c.ui.track, c.track().pattern, wrote);
 }
 
 void wheel(Context& c, int delta) {
@@ -405,7 +404,7 @@ void wheel(Context& c, int delta) {
         c.ui.sheet_row = uint8_t(std::clamp<int>(c.ui.sheet_row + delta, 0, int(sheet_rows) - 1));
         return;
     }
-    if (!c.ui.shift && roll_entry_wheel(c, delta)) return; // a pad held: the wheel reshapes the note being added
+    if (!c.ui.shift && roll_entry_wheel(c, delta)) return; // pads held: the wheel reshapes their notes
     if (roll_selection_wheel(c, delta)) return; // Shift: marks notes; marked, the wheel moves them (Shift: their pitch)
     if (seq_following(c)) return;               // Settings > SEQ > Follow has the cursor while it plays
     if (c.ui.roll_spare >= 0) { roll_spare_wheel(c, delta); return; } // the caret past the end: steps of Q within the spare room

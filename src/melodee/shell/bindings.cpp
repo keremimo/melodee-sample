@@ -1608,7 +1608,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         return {Binding {Kind::PluginJump, 0, 0, std::max(int(ui.plugins_count) - 1, 1), ui.plugins_cursor}, Binding {}, Binding {}};
     case PageId::Modules: return {}; // GET MORE: the catalog's line where the cards are
     case PageId::Roll: { // the note in focus: K1 its length in steps of Q, K2 velocity, K3 chance; none: the next new note's cards
-        // A held pad's note is found by its retained identity (held_tick, held_row, held_key, held_pitch, held_slice), not the moved cursor.
+        // The last held pad's note is found by its retained identity (UiState::roll_held), not the cursor.
         int at = ui.held_note >= 0 ? roll_held_event(pattern, ui, roll_lane(track), track.pattern) : roll_focus(pattern, ui, roll_lane(track));
         const bool marks = roll_selected(ui, track.pattern) && ui.held_note < 0;
         if (at < 0 && marks) { // marked notes: K1 and K3 set them all, read off the first

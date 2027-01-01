@@ -26,13 +26,11 @@ void view_of(Context& c, uint32_t& from, uint32_t& to) {
     const auto& p = c.pattern();
     const auto& ui = c.ui;
     unsigned q = p.q();
-    if (ui.page == PageId::Roll) { // as draw(): the view follows the caret on a local copy (the stored one may lag),
-        // into the spare steps while the pattern can grow (shell/spare_bar.h)
+    if (ui.page == PageId::Roll) { // as draw(): the view follows the caret (pads held: their notes' ends; the stored
+        // view may lag), into the spare steps while the pattern can grow (shell/spare_bar.h)
         const unsigned spare = spare_end(c.project, p, c.track().pattern);
-        UiState local = ui;
-        roll_follow(p, local, roll_lane(c.track()), spare);
-        from = roll_first(p, local, spare) * q;
-        to = from + roll_view_steps(p, local) * q;
+        from = roll_first_held(p, ui, roll_lane(c.track()), spare, uint8_t(c.track().pattern)) * q;
+        to = from + roll_view_steps(p, ui) * q;
         return;
     }
     unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));

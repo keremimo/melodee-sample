@@ -154,28 +154,40 @@ int roll_focus(const Pattern& pattern, const UiState& ui, int lane) {
     return at;
 }
 
-// The note the held pad wrote or focused, by its full identity (UiState::held_tick, held_row, held_key, held_pitch,
-// held_slice) - not whatever the cursor, moved along with the note's end, now sits on. The retained track and
-// pattern must still be the selection (`pattern_no`), or -1: a change mid-hold (MIDI Remote, a launch) invalidates
-// the identity rather than retargeting another pattern's note at the same tick and row. The slice matters: two
-// slices of one pad are two notes of one key and pitch.
-int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no) {
-    if (ui.held_tick < 0 || ui.held_track != ui.track || ui.held_pattern != pattern_no) return -1;
+// The slice matters: two slices of one pad are two notes of one key and pitch.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no, int k) {
+    if (k < 0) k = roll_held_index(ui, ui.held_note);
+    if (k < 0 || k >= int(ui.roll_held_count) || ui.held_track != ui.track || ui.held_pattern != pattern_no) return -1;
+    const auto& h = ui.roll_held[size_t(k)];
     for (size_t n = 0; n < p.events.size(); ++n)
-        if (int64_t(p.events[n].tick) == int64_t(ui.held_tick) && roll_row(p.events[n], lane) == int(ui.held_row)
-            && p.events[n].key == ui.held_key && p.events[n].pitch == ui.held_pitch && p.events[n].slice == ui.held_slice) return int(n);
+        if (int64_t(p.events[n].tick) == int64_t(h.tick) && roll_row(p.events[n], lane) == int(h.row) && same_note(p.events[n], h.key, h.pitch, h.slice)) return int(n);
     return -1;
 }
 
-void roll_follow(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps) {
-    int cursor = int(roll_caret(pattern, ui)), first = int(roll_first(pattern, ui, end_steps));
+namespace {
+// The view's first column once it shows step `cursor`.
+int first_onto(const Pattern& pattern, const UiState& ui, unsigned end_steps, int cursor) {
+    int first = int(roll_first(pattern, ui, end_steps));
     const unsigned view = roll_view_steps(pattern, ui);
     int columns = int(view), margin = int(roll_view_margin(view));
     if (cursor < first + margin) first = cursor - margin;
     if (cursor > first + columns - 1 - margin) first = cursor - columns + 1 + margin;
     unsigned total = std::max(std::max(pattern.steps(), end_steps), view);
-    int last = std::max(0, int(total) - columns);
-    ui.roll_view = int16_t(std::clamp(first, 0, last));
+    return std::clamp(first, 0, std::max(0, int(total) - columns));
+}
+// The step roll_follow_held shows: the far end of the notes held down, else the cursor's.
+int held_end_step(const Pattern& pattern, const UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no) {
+    uint32_t end = 0;
+    for (unsigned k = 0; k < ui.roll_held_count; ++k) {
+        int at = ui.roll_held[k].down ? roll_held_event(pattern, ui, lane, pattern_no, int(k)) : -1;
+        if (at >= 0) end = std::max(end, pattern.events[size_t(at)].tick + std::max<uint32_t>(pattern.events[size_t(at)].length, 1));
+    }
+    if (!end) return int(roll_caret(pattern, ui));
+    return int(std::min<uint32_t>((end - 1) / pattern.q(), std::max(pattern.steps(), end_steps) - 1));
+}
+// The view onto step `cursor` (roll_follow).
+void follow_step(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps, int cursor) {
+    ui.roll_view = int16_t(first_onto(pattern, ui, end_steps, cursor));
     const auto fit = roll_fit(pattern, ui, lane);
     int top = ui.roll_top, key = ui.roll_key, rows = int(fit.rows);
     if (fit.all) { // every note in view: the rows centred on them
@@ -185,6 +197,19 @@ void roll_follow(const Pattern& pattern, UiState& ui, int lane, unsigned end_ste
         if (key < top - (rows - 2)) top = key + rows - 2; // and one below
     }
     ui.roll_top = uint8_t(std::clamp(top, rows - 1, std::min(255, std::max(127, std::max(key, fit.high) + 1)))); // a kit's keys run past 127; 255 at most, the byte's top
+}
+} // namespace
+
+void roll_follow(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps) {
+    follow_step(pattern, ui, lane, end_steps, int(roll_caret(pattern, ui)));
+}
+
+void roll_follow_held(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no) {
+    follow_step(pattern, ui, lane, end_steps, held_end_step(pattern, ui, lane, end_steps, pattern_no));
+}
+
+unsigned roll_first_held(const Pattern& pattern, const UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no) {
+    return unsigned(first_onto(pattern, ui, end_steps, held_end_step(pattern, ui, lane, end_steps, pattern_no)));
 }
 
 void roll_select(const Pattern& pattern, UiState& ui, int lane) {

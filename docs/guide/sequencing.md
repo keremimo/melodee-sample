@@ -333,9 +333,10 @@ Roll is a piano roll. On a kit, each row is a pad.
   pitch. The rows are named from the sample's own note when it has one.
 - A piano keyboard in the gutter names each row's key on keygroup and synth
   tracks.
-- Hold a pad and turn the encoder to shape the note being written: one step
-  of Q a detent, the cursor landing past it on release. Turned below one
-  step, the note's start moves a step earlier.
+- Hold pads and turn the encoder to shape the notes they hold (a chord at
+  the cursor): one step of Q a detent, their ends bright. Turned below one
+  step, a note's start moves a step earlier. The cursor keeps its step until
+  the last pad is let go, then lands past the longest note.
 - **K1**–**K3** with no note in focus set the next new note's length,
   velocity and chance.
 - The view scrolls past the clip's end into spare space — the wheel walks
