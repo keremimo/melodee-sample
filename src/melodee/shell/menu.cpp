@@ -23,9 +23,21 @@
 namespace melodee {
 namespace {
 
-unsigned here_count(const Context& c) {
+int pin_slot(Context& c) { return plugin_pin_slot(c.project, c.ui, c.pattern()); }
+
+unsigned here_count(Context& c) {
     std::array<MenuItem, menu_here_max> items {};
-    return menu_here(c.project, c.ui, items);
+    return menu_here(c.project, c.ui, items, pin_slot(c));
+}
+
+// K1's plug-in parameter onto PINNED, or off it: the rack lays its pages out again; the knobs pick up anew.
+void pin_k1(Context& c) {
+    const int slot = pin_slot(c);
+    if (slot < 0 || !c.plugins) return;
+    const auto& card = c.ui.plugin_panel.params[0];
+    c.plugins->pin(c.ui.plugin_panel.entry, unsigned(slot));
+    for (auto& pot : c.ui.pots) { pot.engaged = false; pot.bound = 0; }
+    c.notice(ui::Icon::Pin, std::string(card.pinned ? "Unpinned " : "Pinned ") + card.name);
 }
 
 // GO: a place opens as its own key opens it.
@@ -114,6 +126,7 @@ void run(Context& c, MenuJob job) {
     case J::SongCopyPart: song_copy_part(c); break;
     case J::SongMoveClip: song_move_clip(c); break;
     case J::RollTrig: ui.trig_cards = !ui.trig_cards; break; // as B2 again on Roll
+    case J::PluginPin: pin_k1(c); break;
     case J::ModAdd: mod_add(c); break;
     case J::Chords: levels_chords_on_now(c); break; // as 16 Levels held + B2
     case J::ChordFile: // as 16 Levels held + B2 FILE, with Chords on
@@ -162,7 +175,7 @@ bool menu_button(Context& c, SurfaceButton b) {
         if (ui.menu == menu_go_view) { c.usage.menu_go(c.now, ui.menu_tile); go(c, ui.menu_tile); return true; }
         {
             std::array<MenuItem, menu_here_max> items {};
-            unsigned n = menu_here(c.project, ui, items);
+            unsigned n = menu_here(c.project, ui, items, pin_slot(c));
             if (n) { c.usage.menu_here(c.now, items[ui.menu_row % n].name); run(c, items[ui.menu_row % n].job); }
             else ui.menu = menu_closed;
         }

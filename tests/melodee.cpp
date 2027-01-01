@@ -202,6 +202,7 @@
 #include "melodee/plugin/page_file.h"
 #include "melodee/controller/launchkey_mk4_rules.h"
 #include "melodee/controller/registry.h"
+#include "melodee/plugin/pinned_params.h"
 #include "melodee/plugin/companion_package.h"
 #include "melodee/plugin/page_library.h"
 #include "melodee/plugin/nam.h"
@@ -9961,6 +9962,42 @@ void launchkey_mk4() {
     CHECK(mk4::scene_pad_light(false, false, true, false, false) == mk4::ScenePadLight::DimWhite);
 }
 
+// Pinned parameters (plugin/pinned_params.h): moved onto a first page PINNED in pin order, a page left empty dropped;
+// the card's pinned.json read, matched, resolved and toggled.
+void plugin_pinned_params() {
+    std::vector<PluginPage> pages {{"OSC", {0, 1, 2}}, {"AMP", {3}}, {"FX", {4, 5}}};
+    pages[0].labels = {"", "WAVE", ""};
+    pin_first(pages, {3, 1, 9});
+    auto layout = lay_out(pages);
+    CHECK((layout.names == std::vector<std::string> {"PINNED", "OSC", "FX"}) && layout.pinned == 2);
+    CHECK((layout.slots == std::vector<int> {3, 1, -1, 0, 2, -1, 4, 5, -1}) && layout.labels[1] == "WAVE");
+    std::vector<PluginPage> none {{"OSC", {0, 1}}};
+    pin_first(none, {});
+    CHECK(none.size() == 1 && lay_out(none).pinned == 0);
+
+    std::vector<PinnedPlugin> pins;
+    std::string why;
+    CHECK(!read_pins("{\"plugins\": []}", pins, why) && !read_pins("nope", pins, why));
+    CHECK(read_pins(R"({"melodee-pins": 1, "plugins": [{"plugin": {"clap": "com.u-he.diva"}, "params": ["Cutoff", {"id": "7"}]},
+                        {"plugin": {"name": "Empty"}, "params": []}]})", pins, why));
+    CHECK(pins.size() == 1 && pins[0].params.size() == 2 && pins[0].params[1].id == "7");
+    PluginIdentity diva;
+    diva.clap = "com.u-he.diva";
+    diva.name = "Diva";
+    const std::vector<std::string> names {"Volume", "Cutoff", "Res", "Env"}, ids {"4", "5", "6", "7"};
+    std::vector<std::string> problems;
+    CHECK(pins_for(pins, diva) && (resolve_pins(pins[0], {0, 1, 2}, names, ids, problems) == std::vector<int> {1}) && problems.size() == 1);
+
+    CHECK(!toggle_pin(pins, diva, 1, names, ids) && pins[0].params.size() == 1); // Cutoff off
+    CHECK(toggle_pin(pins, diva, 2, names, ids) && pins[0].params.back().name == "Res");
+    std::vector<PinnedPlugin> again;
+    CHECK(read_pins(write_pins(pins), again, why) && again.size() == 1 && again[0].plugin.clap == "com.u-he.diva" && again[0].params.size() == 2);
+    PluginIdentity other;
+    other.name = "Other \"X\"";
+    CHECK(toggle_pin(again, other, 0, names, ids) && read_pins(write_pins(again), pins, why) && pins.size() == 2 && pins_for(pins, other));
+    CHECK(!toggle_pin(pins, other, 0, names, ids) && pins.size() == 1); // its last pin off: the plug-in gone from the file
+}
+
 // A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
 void plugin_binding_keys() {
     const Binding a {Binding::Kind::PluginParam, plugin_binding(0, 0), 0, plugin_param_max, 0};
@@ -18244,6 +18281,7 @@ int main() {
     xpl_presets();
     plugin_page_layout();
     plugin_binding_keys();
+    plugin_pinned_params();
     controller_mapping_lines();
     controller_mapping_levels();
     controller_mapping_file();

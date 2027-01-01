@@ -201,6 +201,8 @@ Binding stock_card(const Track& track, const Binding& b);
 // While Shift is held a card with a second parameter (shift_bindings())
 // turns that one instead, as on the MPC; the card shows a Shift mark.
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
+// K1's plug-in parameter by its slot in the plug-in's pages (PluginLayout::slots), -1 when K1 is not one.
+int plugin_pin_slot(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern, bool shift);
 // Stage's PLAY page of a kit pad on a device with eight knobs (melodee/move/): all it has, a knob each: Mono, mute group,
 // offset, Pad Link, Note On, Reverse, the loop (Off, On, Ping-pong, Quantum) and its crossfade. `on` false on any other

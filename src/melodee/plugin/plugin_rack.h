@@ -5,6 +5,7 @@
 #include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/plugin_panel.h"
+#include "melodee/plugin/pinned_params.h"
 #include "melodee/plugin/plugin_screen.h"
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/plugin/plugin_watch.h"
@@ -172,6 +173,9 @@ public:
     // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
     // Melodee, or it is not open. Any thread.
     bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
+    // The parameter on `slot` of the entry's pages (PluginLayout::slots) pinned onto PINNED, or off it
+    // (plugin/pinned_params.h): written to the card and laid out again on the rack's thread. MIDI thread.
+    void pin(unsigned entry, unsigned slot);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
@@ -284,7 +288,7 @@ private:
         bool readable() const { return live && (status == PluginStatus::Ready || sleeping); } // its state from the plug-in
     };
     struct Job {
-        enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, NoteFxList, NoteFxMark } kind = Kind::Browse;
+        enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, NoteFxList, NoteFxMark, Pin } kind = Kind::Browse;
         unsigned entry = 0;
         uint32_t generation = 0; // Browse, NoteFxList: the listing it is (`listing`)
         std::string path;
@@ -302,6 +306,8 @@ private:
     void sleep(unsigned entry, uint32_t generation, std::chrono::steady_clock::time_point until, bool wait);
     void switch_program(unsigned entry, uint32_t generation, int program);
     void find_presets(unsigned entry, uint32_t generation); // a CLAP plug-in's, once it plays
+    void toggle_pin(unsigned entry, uint32_t generation, unsigned slot); // pin(), on the rack's thread
+    std::vector<int> pinned_of(PluginHandle& handle, std::vector<PinnedPlugin>& pins); // its pins' indices; problems said
     std::string use_plugin_home();                  // before a plug-in opens: $HOME on the card; it ("" no card)
     void list(const std::string& folder, const std::string& row, int32_t row_id); // `row` as in browse()
     void list_note_fx(const std::string& row, int32_t row_id); // browse_note_fx()

@@ -30,6 +30,7 @@ struct PluginPanelParam {
     int16_t value = 0;  // 0..1000 of its range
     int16_t initial = 0; // its default, 0..1000 (Erase + pot)
     uint16_t steps = 0;  // the values it takes when fewer than plugin_param_max (Shift + wheel steps by one), else 0
+    bool pinned = false; // on PINNED (plugin/pinned_params.h)
     int32_t index = -1;  // its index in the plug-in
     char id[48] {};      // its stable id (PluginParamTarget::id)
 };

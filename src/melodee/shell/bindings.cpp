@@ -647,6 +647,12 @@ std::array<Binding, 3> effect_row(unsigned id, const EffectSlot& s, unsigned row
 }
 } // namespace
 
+int plugin_pin_slot(const Project& project, const UiState& ui, const Pattern& pattern) {
+    const Binding b = page_bindings(project, ui, pattern)[0];
+    if (b.kind != Kind::PluginParam || plugin_binding_shown(b.id) >= plugin_index_slot) return -1;
+    return int(plugin_binding_shown(b.id));
+}
+
 std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry) {
     std::array<Binding, 3> out;
     const auto& panel = ui.plugin_panel;

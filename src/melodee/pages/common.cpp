@@ -1013,6 +1013,7 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         if (name.isNotEmpty()) c.label_mixed = name;
         c.value = juce::String::fromUTF8(card.text);
         c.fill = std::clamp(b.value / float(plugin_param_max), 0.0f, 1.0f);
+        c.pinned = card.pinned;
         break;
     }
     case Kind::PadFxParam: {
