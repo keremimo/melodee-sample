@@ -252,6 +252,12 @@ std::string lane_name(const Track& track, int lane, const Project* project = nul
 Binding lane_binding(const Track& track, unsigned track_index, int lane, const Project* project = nullptr, bool any_pad = false);
 // Motion's card for a lane (Binding::Kind::MotionLane): lane_binding()'s range and value, else 0..127.
 Binding motion_card(const Track& track, unsigned track_index, int lane, const Project* project);
+// A plug-in lane's value (UiState::plugin_lanes_shown), else `otherwise` (any other lane).
+inline int plugin_lane_now(const UiState& ui, int lane, int otherwise) {
+    if (lane < 0 || !is_plugin_lane(lane_param(lane))) return otherwise;
+    const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane));
+    return row < ui.plugin_lanes_shown.size() && ui.plugin_lanes_shown[row].value >= 0 ? ui.plugin_lanes_shown[row].value : otherwise;
+}
 // Roadmap P1: the cards while a step (Steps) or a note (Roll, its pad held) is held: the Motion page's three lanes,
 // each showing its lock at `tick` (else the track's own value); a turn writes the lock (Context::write_lock).
 std::array<Binding, 3> lock_cards(const Project& project, const UiState& ui, const Pattern& pattern, uint32_t tick);

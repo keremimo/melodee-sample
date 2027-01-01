@@ -88,6 +88,18 @@ void stock_move(Context& c, const FaderJob& job, int before, int position) {
     c.ui.fader_moved_at = c.now; // the page's card for it shows the value, as a pot's turn
     if (to != b.value) c.apply(b, to);
 }
+
+// The fader's plug-in card moved: its lane made and learned (none made: the fader keeps the card).
+void fader_plugin_lane(Context& c) {
+    auto& ui = c.ui;
+    const int lane = c.plugin_card_lane(ui.fader_plugin, true);
+    if (lane < 0) return;
+    const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane)) % plugin_lanes;
+    c.lanes.turned[row] = c.lane_turn(); // the move just made
+    auto& t = c.project.tracks[ui.fader_plugin_track % track_count];
+    t.fader_learned = {FaderLearn::Lane, plugin_fader_lane(row), uint8_t(t.engine), ui.fader_plugin_pot};
+    ui.fader_plugin = -1;
+}
 } // namespace
 
 void fader_move(Context& c, int value, bool syncing) {
@@ -116,6 +128,7 @@ void fader_move(Context& c, int value, bool syncing) {
     int to = 0;
     if (takeover_move(takeover_of(c, job), ui.fader, before, reach, job.binding, to)) {
         c.apply(job.binding, to);
+        if (job.binding.kind == Binding::Kind::PluginParam && job.binding.id == ui.fader_plugin) fader_plugin_lane(c);
         if (job.bend && live) c.fader_bent = uint16_t(c.fader_bent | 1u << (ui.track % track_count));
     }
 }
@@ -153,6 +166,7 @@ void set_fader_target(Context& c, unsigned target) {
         return;
     }
     assign_fader_target(t, FaderTarget(target)); // pinned: a knob on another page leaves it (issue 57)
+    c.ui.fader_plugin = -1;
     c.notice(ui::Icon::Fader, notice_name(fader_target_name(FaderTarget(target))) + " pinned");
 }
 
@@ -162,10 +176,26 @@ void learn_fader(Context& c, const Binding& card, unsigned pot) {
     if (!t.used() || c.ui.settings.fader_lock) return; // Fader lock: a pot turned leaves the fader where it is
     // Motion's card (Binding::Kind::MotionLane): the lane's own card, the one its turn turns (Context::apply)
     const Binding b = card.kind == Binding::Kind::MotionLane ? lane_binding(t, c.ui.track % track_count, int(card.id), &c.project, true) : card;
+    if (b.kind == Binding::Kind::PluginParam || (b.kind == Binding::Kind::MotionLane && is_plugin_lane(lane_param(int(b.id))))) {
+        // A plug-in's parameter: its Motion lane, else the card until the fader first moves it (fader_plugin_lane())
+        if (t.fader_pin && c.ui.page != PageId::FaderPage) return;
+        const int lane = b.kind == Binding::Kind::PluginParam ? c.plugin_card_lane(b.id, false) : int(b.id);
+        if (lane >= 0) {
+            t.fader_learned = {FaderLearn::Lane, plugin_fader_lane(plugin_lane_row(lane_param(lane), lane_pad(lane))), uint8_t(t.engine), uint8_t(pot % 3)};
+            c.ui.fader_plugin = -1;
+        } else if (b.kind == Binding::Kind::PluginParam) {
+            c.ui.fader_plugin = b.id;
+            c.ui.fader_plugin_value = int16_t(b.value);
+            c.ui.fader_plugin_track = uint8_t(c.ui.track % track_count);
+            c.ui.fader_plugin_pot = uint8_t(pot % 3);
+        }
+        return;
+    }
     auto learned = fader_follow(t, c.ui.track, b, c.ui.page == PageId::FaderPage);
     if (!learned.learned()) return; // not one of the track's values (a tempo, a pattern's length, a bus's effect): it keeps what it has
     learned.pot = uint8_t(pot % 3);
     t.fader_learned = learned;
+    c.ui.fader_plugin = -1;
 }
 
 void step_fader_target(Context& c, int delta) { // over the targets the track can take, in fader_order, from the one it has

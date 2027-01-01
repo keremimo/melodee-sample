@@ -5264,7 +5264,8 @@ void fader_and_takeover() {
         auto learned = fader_learnable(plug, 0, b); // fader C: learned as its lane, the card back from it
         CHECK(learned.what == FaderLearn::Lane && learned.lane == motion_bend);
         plug.fader_learned = learned;
-        CHECK(fader_learned_binding(plug, 0).kind == Kind::PitchBend && fader_learned_binding(plug, 0).value == 12);
+        const auto none = std::make_unique<Project>();
+        CHECK(fader_learned_binding(plug, 0, *none).kind == Kind::PitchBend && fader_learned_binding(plug, 0, *none).value == 12);
     }
     { // Issue 57: a target chosen with the encoder holds; FILTER, ECHO and SPACE no longer take it, the Fader page's
       // own knobs still do, and B2 lets every knob take it again.

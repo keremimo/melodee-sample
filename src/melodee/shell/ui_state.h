@@ -620,6 +620,13 @@ struct UiState {
     bool sounds_slices = false;
     int16_t learn_lane = -1;
     uint8_t learn_track = 0;
+    int32_t learn_plugin = -1; // a plug-in card turned last, with no lane yet (its binding id): MOD's ADD makes its lane
+    uint32_t learn_plugin_at = 0; // that turn's place (PluginRack::lane_turn()), for the lane made
+    // The fader on a plug-in card with no lane yet: its binding id (-1 none), its value then, its track and pot. The
+    // fader's first move makes the lane it keeps (shell/fader.cpp).
+    int32_t fader_plugin = -1;
+    int16_t fader_plugin_value = 0;
+    uint8_t fader_plugin_track = 0, fader_plugin_pot = 0;
     uint16_t project_cursor = 0;  // Project: row under the cursor (0 is SD card access at the top; K2 SORT: Settings::project_sort)
     int8_t chord_pad = -1;        // Chord: the pad played last
     uint8_t sampler_row = 0;      // Envelope and Cloud: their second row

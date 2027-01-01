@@ -413,7 +413,12 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         Binding own = lane_binding(track, s.ui.track % track_count, lane, &s.project, true);
         own.value = std::clamp(b.value, own.min, own.max); // its value, or drawing the point's under the cursor (motion_point_on)
         auto m = motion_param(track, lane, &s.project);
-        if (own.bound()) describe_card(s, own, c);
+        if (is_plugin_lane(lane_param(lane)) && m.info) { // the plug-in's text for its current value, else 0..1000 as on its card
+            const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane));
+            const auto* shown = row < plugin_lanes ? &s.ui.plugin_lanes_shown[row] : nullptr;
+            c.value = shown && shown->value == b.value && shown->text[0] ? juce::String::fromUTF8(shown->text) : juce::String(card_of_lane(b.value));
+            c.fill = gauge_of(*m.info, b.value);
+        } else if (own.bound()) describe_card(s, own, c);
         else if (m.info) { auto shown = show(*m.info, b.value); c.value = shown.value; c.unit = shown.unit; c.bipolar = bipolar(*m.info); c.fill = gauge_of(*m.info, b.value); }
         else { c.value = "Empty"; c.fill = 0; } // its parameter is gone (an emptied effect slot): Erase + this K clears it
         c.label = juce::String(lane_name(track, lane, &s.project));
@@ -424,6 +429,11 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         if (!m.info) break;
         auto shown = show(*m.info, b.value);
         c.label = m.info->label; c.value = shown.value; c.unit = shown.unit; c.bipolar = bipolar(*m.info); c.fill = gauge_of(*m.info, b.value);
+        if (is_plugin_lane(lane_param(int(b.id)))) { // its name, and 0..1000 as on the plug-in's card
+            c.label = juce::String(lane_name(track, int(b.id), &s.project));
+            c.value = juce::String(card_of_lane(b.value));
+            c.unit = "";
+        }
         break;
     }
     case Kind::StepSound: { // Step Edit's SOUND row: the step's own sample by the pad and track it is on ("B05" T1), else PAD

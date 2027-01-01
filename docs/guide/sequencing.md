@@ -605,6 +605,28 @@ bar. Both lanes change the master, so use them on one track at a time: when
 two tracks have them, the latest point counts. A pad you press by hand plays
 until the lane's next point.
 
+### Plug-in parameters
+
+A plug-in's parameters are recorded too. With **SEQ RECORD** on, turn one of
+its cards: the move goes into the selected track's clip, on a lane named by
+the plug-in and the parameter, such as **DIVA: CUTOFF**. The card shows the
+plug-in's own value, else 0–1000. The lane plays on each pass; **STOP** puts
+back the value you set, or a preset's loaded on **PRESETS** after your last
+turn of that knob. A save while playing keeps the values you set, not the
+lane's, and the project opens with them. A frozen track's prints play the
+lanes from the values you set. Turned outside a recording, each knob's turns
+are one undo step.
+
+A project holds up to 256 plug-in lanes. When they are all in use, a new one
+is not recorded and the screen says **Plug-in lanes full** (**Id too long**
+for a plug-in whose ids a lane cannot hold); the value still changes. A lane
+finds its parameter again by the plug-in and the parameter's own id, so a
+plug-in that renumbers its parameters in an update keeps its lanes. A VST2
+updated to a new version is found by the parameter's name. A lane whose
+plug-in is missing, replaced or has lost that parameter shows dimmed with a
+**?** and keeps its points; it plays again once the plug-in is back. MOD,
+**ADD**, macros and the fader take a plug-in parameter like any other knob.
+
 ![Motion](../images/screens/motion.png)
 
 You can also draw Motion by hand, as points joined by straight lines,

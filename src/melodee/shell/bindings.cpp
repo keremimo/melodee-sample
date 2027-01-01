@@ -181,6 +181,8 @@ Binding stock_card(const Track& track, const Binding& b) { return stock_step_car
 const ParamInfo wheel_info {"MOD WHEEL", 0, 127, 0, Format::Number};
 const ParamInfo bend_info {"PITCH BEND", -64, 63, 0, Format::Number};
 const ParamInfo track_mute_info {"TRACK MUTE", 0, 1, 0, Format::Switch}; // issue 179
+// A plug-in parameter's lane (model/plugin_lanes.h): its points 0..plugin_lane_max; named by its row (lane_name()).
+const ParamInfo plugin_lane_info {"PLUG-IN", 0, int16_t(plugin_lane_max), 0, Format::Number};
 const ParamInfo pad_mute_info {"MUTE", 0, 1, 0, Format::Switch}; // issue 32: a kit pad's mute lane
 const ParamInfo cc_info {"CC", 0, 127, 0, Format::Number};          // issue 66: a kit's controller lane
 const ParamInfo pressure_info {"PRESSURE", 0, 127, 0, Format::Number}; // a held key's pressure, as Seq Record took it
@@ -218,6 +220,10 @@ const std::array<ParamInfo, motion_strip_count> strip_infos {{
 MotionParam motion_param(const Track& track, int lane, const Project* project) {
     if (lane < 0) return {};
     int param = int(lane_param(lane));
+    if (is_plugin_lane(unsigned(param))) { // a row of the project's: its value is the plug-in's (UiState::plugin_lanes_shown)
+        const unsigned row = plugin_lane_row(unsigned(param), lane_pad(lane));
+        return project && row < project->plugin_lanes.size() && project->plugin_lanes[row].used() ? MotionParam {&plugin_lane_info, 0} : MotionParam {};
+    }
     if (is_strip_lane(unsigned(param))) // the mixer: the track's strip
         return {&strip_infos[unsigned(param) - motion_strip_base], strip_get(track.strip, strip_lane_part(unsigned(param)))};
     if (unsigned(param) == motion_track_mute) return {&track_mute_info, int(track.mix.mute)}; // issue 179
@@ -284,6 +290,14 @@ std::string orphan_name(int lane) {
 } // namespace
 
 std::string lane_name(const Track& track, int lane, const Project* project) {
+    if (lane >= 0 && is_plugin_lane(lane_param(lane)) && project) { // "Diva: Cutoff"
+        const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane));
+        if (row < project->plugin_lanes.size() && project->plugin_lanes[row].used()) {
+            const auto& r = project->plugin_lanes[row];
+            const char* plugin = r.entry < max_plugins ? project->plugins[r.entry].name : "";
+            return plugin[0] ? std::string(plugin) + ": " + r.name : std::string(r.name);
+        }
+    }
     auto m = motion_param(track, lane, project);
     if (!m.info) return orphan_name(lane);
     if (is_master_lane(lane_param(lane)) && lane_param(lane) < motion_return_base) return std::string("MASTER ") + m.info->label; // roadmap P4
@@ -297,6 +311,8 @@ std::string lane_name(const Track& track, int lane, const Project* project) {
 
 Binding lane_binding(const Track& track, unsigned t, int lane, const Project* project, bool any_pad) {
     int param = int(lane_param(lane));
+    if (is_plugin_lane(unsigned(param))) // its own card is Motion's (Context::set_plugin_lane)
+        return motion_param(track, lane, project).info ? Binding {Kind::MotionLane, lane, 0, int(plugin_lane_max), 0} : Binding {};
     if (unsigned(param) == motion_track_mute) return {Kind::TrackMute, 0, 0, 1, int(track.mix.mute)}; // issue 179
     if (unsigned(param) == motion_flex) return {}; // picked on Flex Beat's pads, no card of its own
     if (unsigned(param) == motion_flex_mix) return {Kind::FlexMix, 0, 0, 100, project ? int(project->flex.mix) : 100};
@@ -344,7 +360,7 @@ std::array<Binding, 3> lock_cards(const Project& project, const UiState& ui, con
         Binding b = lane_binding(track, t, lanes[k], &project);
         if (!b.bound()) continue;
         const MotionPoint* lock = pattern.lock_at(tick, lane_param(lanes[k]), lane_pad(lanes[k]));
-        out[k] = {Kind::Lock, lanes[k], b.min, b.max, lock ? int(lock->value) : b.value};
+        out[k] = {Kind::Lock, lanes[k], b.min, b.max, lock ? int(lock->value) : plugin_lane_now(ui, lanes[k], b.value)};
     }
     return out;
 }
@@ -604,7 +620,7 @@ std::array<int, 3> lock_lanes(const Project& project, const UiState& ui, const P
     for (const auto& m : pattern.motion) {
         bool pad_lane = is_pad_lane(m.param);
         if (pad_lane && m.pad != pad) continue; // another pad's lane: shown when that pad is the last hit
-        add(motion_lane(m.param, pad_lane ? m.pad : 0));
+        add(motion_lane(m.param, pad_lane || is_plugin_lane(m.param) ? m.pad : 0)); // a plug-in lane's pad byte is its row
     }
     if (kit && track.pads[pad].used()) // a kit: the last pad's tune, level and pan, as on Pads
         for (auto p : {PadParam::Pitch, PadParam::Level, PadParam::Pan}) add(motion_lane(motion_pad_param(p), pad));
@@ -1335,7 +1351,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         unsigned t = ui.track % track_count;
         std::array<Binding, 3> out;
         for (unsigned k = 0; k < 3; ++k)
-            if (lanes[k] >= 0) out[k] = motion_card(track, t, lanes[k], &project);
+            if (lanes[k] >= 0) { out[k] = motion_card(track, t, lanes[k], &project); out[k].value = plugin_lane_now(ui, lanes[k], out[k].value); }
         for (size_t k = 0; k < 3; ++k) // drawing, a point under the cursor: its card shows (and turns) its value
             if (const auto* m = lanes[k] >= 0 ? motion_point_on(ui, pattern, lanes[k]) : nullptr)
                 out[k].value = std::clamp<int>(m->value, out[k].min, out[k].max);

@@ -66,6 +66,8 @@
 #include "melodee/shell/mpc_project.h"
 #include "melodee/shell/delete_jobs.h"
 #include "melodee/shell/device_places.h"
+#include "melodee/shell/fader.h"
+#include "melodee/shell/mod_jobs.h"
 #include "melodee/shell/live_export.h"
 #include "melodee/shell/mpc3_export.h"
 #include "melodee/shell/new_track.h"
@@ -8646,6 +8648,384 @@ struct RestartPage final : KnobPage {
     uint32_t screenKeys() const override { return screen_key_back; }
 };
 
+// A stand-in instrument with NotePage's six values (ids "0" to "5"), for plug-in Motion lanes.
+// Its program 1 sets every value to 0.25. Its state: the values. It plays value 3 as a square wave's level.
+struct LanePage final : KnobPage {
+    LanePage() { for (int n = 0; n < 6; ++n) addHostedParameter(std::make_unique<NotePage::Value>(n)); }
+    int program = 0;
+    unsigned phase = 0;
+    int getNumPrograms() override { return 2; }
+    int getCurrentProgram() override { return program; }
+    void setCurrentProgram(int n) override { program = n; if (n) for (auto* p : getParameters()) p->setValue(0.25f); }
+    const juce::String getProgramName(int n) override { return n ? "Quarter" : "As opened"; }
+    void getStateInformation(juce::MemoryBlock& out) override {
+        for (auto* p : getParameters()) { const float v = p->getValue(); out.append(&v, sizeof v); }
+    }
+    void setStateInformation(const void* data, int size) override {
+        const auto& params = getParameters();
+        for (int n = 0; n < params.size() && (n + 1) * int(sizeof(float)) <= size; ++n) {
+            float v;
+            std::memcpy(&v, static_cast<const char*>(data) + n * sizeof v, sizeof v);
+            params[n]->setValue(v);
+        }
+    }
+    void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override {
+        KnobPage::processBlock(buffer, midi);
+        const float level = 0.5f * getParameters()[2]->getValue();
+        for (int f = 0; f < buffer.getNumSamples(); ++f, ++phase)
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.setSample(ch, f, phase & 32 ? level : -level);
+    }
+    static bool describe(const std::string& path, PluginFile& out) {
+        if (path.size() < 9 || path.compare(path.size() - 9, 9, ".lanepage") != 0) return false;
+        out.path = out.library = path; out.name = "Lane Page"; out.instrument = 1;
+        return true;
+    }
+    static std::unique_ptr<juce::AudioPluginInstance> open(const PluginFile&, double, int, std::string&) { return std::make_unique<LanePage>(); }
+};
+
+// A shell with LanePage on track 0 and a pattern that plays, for plug-in Motion lanes. record() makes row 0, on the
+// plug-in's value 2.
+struct MotionRig {
+    std::unique_ptr<EngineHost> owned_host = std::make_unique<EngineHost>();
+    EngineHost& host = *owned_host;
+    std::unique_ptr<Shell> owned_shell = std::make_unique<Shell>(host);
+    Shell& shell = *owned_shell;
+    uint32_t now = 1000;
+    unsigned failed = 0;
+    SurfaceLights lights;
+    std::vector<int32_t> out = std::vector<int32_t>(EngineHost::block * 2);
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / ("melodee-motion-" + std::to_string(::getpid()) + ".lanepage");
+    std::unique_ptr<PluginRack> rack;
+    unsigned entry = 0;
+
+    void check(bool ok, const std::string& what) {
+        if (!ok) { std::printf("MOVE_JOBS failed: plug-in Motion, %s\n", what.c_str()); ++failed; }
+    }
+    template <typename What> auto with(What&& what) { return shell.console(now, what); }
+    void tick(unsigned blocks = 1) {
+        for (unsigned n = 0; n < blocks; ++n) { now += 3; host.render(out.data(), EngineHost::block, 1.0f); shell.lights(lights, now); }
+    }
+    template <typename Ready> bool wait(Ready&& ready) {
+        for (int n = 0; n < 600; ++n) {
+            tick();
+            if (with([&](Context& c) { c.plugins_tick(c.now); return ready(c); })) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    }
+    PluginParamTarget target(int index) const {
+        PluginParamTarget p;
+        p.entry = uint8_t(entry); p.index = index; p.id = std::to_string(index); p.name = "Label"; // a page file's
+        return p;
+    }
+    void turn(int index, int value) { with([&](Context& c) { return c.set_plugin_param(target(index), value, ParamSource::Card); }); }
+    // Seq Record on, the pattern past its start: value 2 turned to 700, then 300.
+    void record() {
+        with([](Context& c) { c.play(); c.set_recording(true); return 0; });
+        for (unsigned n = 0; n < 4000 && host.position_of(0) < 100; ++n) tick();
+        turn(2, 700);
+        tick(12);
+        turn(2, 300);
+        tick(2);
+    }
+    void stop() {
+        with([](Context& c) { c.set_recording(false); c.stop(); c.close_gesture(); return 0; });
+        tick(4);
+    }
+    // Recorded and stopped, value 2 turned to `user`, played again.
+    void play_row(int user) {
+        record();
+        stop();
+        turn(2, user);
+        with([](Context& c) { c.close_gesture(); c.play(); return 0; });
+    }
+    // Motion moves row 0 away from `user`, by its next point: up to a bar on.
+    bool moved(int user) {
+        for (int n = 0; n < 3; ++n)
+            if (wait([&](Context& c) { return c.host.plugin_lane_moved(0) && rack->read(target(2)) != user; })) return true;
+        return false;
+    }
+    int base() { return with([](Context& c) { return int(c.lanes.sent.rows[0].base); }); }
+
+    MotionRig() {
+        starter_project(shell.project(), shell.patterns());
+        shell.load_engine();
+        std::ofstream(file) << "x";
+        register_plugin_kind({"LANES", LanePage::describe, LanePage::open});
+        rack = std::make_unique<PluginRack>(host, "lanes-");
+        with([&](Context& c) {
+            c.plugins = rack.get();
+            c.select_track(0);
+            entry = unsigned(free_plugin_entry(c.project));
+            std::snprintf(c.project.plugins[entry].path, plugin_path_length, "%s", file.c_str());
+            std::snprintf(c.project.plugins[entry].name, sizeof(c.project.plugins[entry].name), "Lanes");
+            c.track().plugin = uint8_t(entry);
+            c.send({Command::Type::TrackPlugin, 0, 0, 0, int16_t(entry)});
+            c.load_sound(0, EngineKind::Plugin, 0);
+            c.ui.settings.count_in = false;
+            auto& p = c.pattern();
+            p = Pattern {}; p.free = false; p.length = c.project.bar_ticks();
+            Event e; e.length = p.q(); e.key = 60; e.velocity = 100; p.add(e);
+            c.sync_pattern(0, c.track().pattern);
+            return 0;
+        });
+        check(wait([&](Context&) { return rack->status(entry) == PluginStatus::Ready; }), "the plug-in opens");
+    }
+    ~MotionRig() {
+        with([](Context& c) { c.plugins = nullptr; return 0; });
+        rack.reset();
+        plugin_kinds().pop_back();
+        std::error_code error;
+        std::filesystem::remove(file, error);
+    }
+};
+
+// Plug-in Motion recorded, the lanes full, undone, on Motion's card, by a macro and under a modulator.
+unsigned plugin_motion_recording() {
+    MotionRig r;
+    r.record();
+    const auto rows = r.with([](Context& c) { return c.project.plugin_lanes; });
+    r.check(rows.size() == 1 && rows[0].entry == r.entry && std::string(rows[0].id) == "2" && std::string(rows[0].name) == "Value 3",
+            "a turn while recording: its lane's row, named as the plug-in names it");
+    const auto points = r.with([](Context& c) {
+        std::vector<MotionPoint> out;
+        for (const auto& m : c.pattern().motion) if (m.on(plugin_lane(0).param, plugin_lane(0).pad)) out.push_back(m);
+        return out;
+    });
+    r.check(points.size() == 2 && points[0].value == lane_of_card(700) && points[1].value == lane_of_card(300), "and a point each turn");
+    r.check(r.with([](Context& c) { return lane_name(c.track(), motion_lane(plugin_lane(0).param, plugin_lane(0).pad), &c.project); }) == "Lanes: Value 3",
+            "named by its plug-in and parameter");
+
+    // The lanes full: the move sounds, is not kept, and is said.
+    r.with([&](Context& c) {
+        PluginLane other;
+        other.entry = uint8_t(r.entry);
+        std::snprintf(other.who, sizeof other.who, "test:other");
+        for (unsigned n = 1; n < plugin_lanes; ++n) { std::snprintf(other.id, sizeof other.id, "%u", n); plugin_lane_add(c.project, other); }
+        c.ui.notice[0] = 0;
+        return 0;
+    });
+    r.turn(4, 800);
+    r.check(r.with([&](Context& c) { return std::string(c.ui.notice) == "Plug-in lanes full" && c.project.plugin_lanes.size() == plugin_lanes; })
+                && r.rack->read(r.target(4)) == 800, "the lanes full: said, the value set");
+    r.with([](Context& c) { c.project.plugin_lanes.resize(1); return 0; });
+    r.stop();
+
+    // Stopped: the turns of one knob are one undo step, undone to its value before, redone to its last.
+    const unsigned steps = r.with([](Context& c) { return c.edits.pushes; });
+    r.turn(1, 400); r.turn(1, 500); r.turn(1, 600);
+    r.with([](Context& c) { c.close_gesture(); return 0; });
+    r.check(r.with([](Context& c) { return c.edits.pushes; }) == steps + 1, "one knob's turns: one step");
+    r.with([](Context& c) { c.undo(); return 0; });
+    r.check(r.rack->read(r.target(1)) == 100, "undone: its value before");
+    r.with([](Context& c) { c.redo(); return 0; });
+    r.check(r.rack->read(r.target(1)) == 600, "redone: its last");
+
+    // Motion's card for the lane: the plug-in's value, and what MOD's ADD takes.
+    const int row_lane = motion_lane(plugin_lane(0).param, plugin_lane(0).pad);
+    r.check(r.with([&](Context& c) {
+        c.ui.learn_lane = -1;
+        c.apply({Binding::Kind::MotionLane, row_lane, 0, int(plugin_lane_max), 0}, lane_of_card(600));
+        c.close_gesture();
+        return c.ui.learn_lane;
+    }) == row_lane && r.rack->read(r.target(2)) == 600, "Motion's card: the value set, learned for MOD");
+
+    // A macro on the lane sets the plug-in. A modulator's swing, stopped, is not taken as the user's value.
+    const unsigned before_macro = r.with([](Context& c) { return c.edits.pushes; });
+    r.with([](Context& c) {
+        c.ui.macro_index = 0;
+        c.project.macros[0].targets[0] = MacroTarget {0, plugin_lane(0).param, plugin_lane(0).pad, 0, int16_t(plugin_lane_max)};
+        c.apply({Binding::Kind::MacroValue, 0, 0, 127, 0}, 64);
+        c.apply({Binding::Kind::MacroValue, 0, 0, 127, 0}, 127);
+        c.project.macros[0] = Macro {};
+        c.close_gesture();
+        return 0;
+    });
+    r.check(r.rack->read(r.target(2)) == plugin_param_max && r.with([](Context& c) { return c.edits.pushes; }) == before_macro
+                && r.base() == int(plugin_lane_max), "a macro: the plug-in's value and the user's, no undo step");
+    r.turn(2, 900);
+    r.with([](Context& c) {
+        c.close_gesture();
+        c.project.modulators[0].kind = ModKind::Lfo;
+        c.project.modulators[0].targets[0] = ModTarget {0, plugin_lane(0).param, plugin_lane(0).pad, 100, 0, int16_t(plugin_lane_max)};
+        send_modulator(c, 0);
+        return 0;
+    });
+    r.tick(1200);
+    r.check(r.base() == lane_of_card(900), "a modulator's swing: the user's value kept");
+    r.turn(2, 500);
+    r.with([](Context& c) { c.close_gesture(); c.undo(); return 0; });
+    r.check(r.base() == lane_of_card(900), "a turn on it undone: the user's value");
+    return r.failed;
+}
+
+// The fader on a plug-in card: no lane until it moves it; then, the lane in no pattern, Pickup meets its value.
+unsigned plugin_motion_fader() {
+    MotionRig r;
+    r.with([&](Context& c) {
+        c.ui.page = PageId::Motion;
+        c.ui.settings.fader_takeover = Takeover::Instant;
+        c.track().fader_on = true;
+        learn_fader(c, {Binding::Kind::PluginParam, plugin_binding(r.entry, plugin_index_slot + 3), 0, plugin_param_max, 300}, 0);
+        return 0;
+    });
+    r.check(r.with([](Context& c) { return c.project.plugin_lanes.size(); }) == 0, "the fader learns a card: no lane yet");
+    r.with([](Context& c) { fader_move(c, 127, false); return 0; });
+    r.check(r.with([](Context& c) { return c.project.plugin_lanes.size() == 1 && c.track().fader_learned.lane == plugin_fader_lane(0); })
+                && r.rack->read(r.target(3)) == plugin_param_max, "moved: its lane, learned");
+    r.with([](Context& c) { c.ui.settings.fader_takeover = Takeover::Pickup; return 0; });
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].resolved(); }), "its row found");
+    r.with([](Context& c) { fader_move(c, 64, false); return 0; });
+    r.check(std::abs(r.rack->read(r.target(3)) - 504) <= 8, "Pickup: the fader at the lane's value moves it");
+    return r.failed;
+}
+
+// Across a Reload of its plug-in the user's value is kept. Of a hand turn and a preset, the later gives it.
+unsigned plugin_motion_reload() {
+    MotionRig r;
+    r.play_row(900);
+    r.check(r.moved(900), "playing: Motion moves the plug-in");
+    const uint32_t offer = r.with([](Context& c) { return c.lanes.sent.rows[0].offer; });
+    r.rack->reload(r.entry);
+    r.check(r.wait([&](Context& c) { return c.lanes.sent.rows[0].resolved() && c.lanes.sent.rows[0].offer != offer; }) && r.base() == lane_of_card(900),
+            "a Reload: the user's value kept");
+
+    r.check(r.moved(900), "Motion moves it");
+    r.turn(2, 400);
+    r.with([](Context& c) { c.close_gesture(); return 0; });
+    r.tick(20);
+    r.rack->select_program(r.entry, 1);
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].base == lane_of_card(250); }), "a turn, then a preset: the preset's value");
+    const auto preset = [&] { // loaded, no tick meanwhile
+        const unsigned changes = r.rack->lane_changes();
+        r.rack->select_program(r.entry, 1);
+        for (int n = 0; n < 600 && r.rack->lane_changes() == changes; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    };
+    r.turn(2, 400);
+    preset();
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].base == lane_of_card(250); }), "a turn, then a preset, no tick between: the preset's");
+    preset();
+    r.turn(2, 650);
+    r.with([](Context& c) { c.close_gesture(); return 0; });
+    r.tick(20);
+    r.check(r.base() == lane_of_card(650), "a preset, then a turn: the turn's value");
+    return r.failed;
+}
+
+// A preset picked on PRESETS, undone: the plug-in's value before it, the user's.
+unsigned plugin_motion_preset_undo() {
+    MotionRig r;
+    r.record();
+    r.stop();
+    r.turn(2, 400);
+    r.with([](Context& c) { c.close_gesture(); return 0; });
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].base == lane_of_card(400); }), "turned");
+    r.with([&](Context& c) { c.ui.presets_entry = uint8_t(r.entry); c.choose_plugin_program(1); return 0; });
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].base == lane_of_card(250); }), "a preset: its value");
+    const uint32_t offer = r.with([](Context& c) { return c.lanes.sent.rows[0].offer; });
+    r.with([](Context& c) { c.undo(); return 0; });
+    r.check(r.wait([&](Context& c) { return c.lanes.sent.rows[0].resolved() && c.lanes.sent.rows[0].offer != offer; }) && r.base() == lane_of_card(400)
+                && r.rack->read(r.target(2)) == 400, "undone: the value before it");
+    return r.failed;
+}
+
+// A print of a track with a plug-in lane (a freeze's alike): the lane plays, from the user's value.
+unsigned plugin_motion_print() {
+    namespace fs = std::filesystem;
+    MotionRig r;
+    r.record();
+    r.stop();
+    r.turn(2, 650);
+    r.with([](Context& c) { c.close_gesture(); return 0; });
+    r.tick(20);
+    const fs::path top = fs::temp_directory_path() / ("melodee-motion-print-" + std::to_string(::getpid()));
+    std::error_code error;
+    fs::remove_all(top, error);
+    fs::create_directories(top, error);
+    PrintEngine printer(nullptr);
+    r.shell.set_printer(&printer);
+    const std::string project_path = (top / "Motion.mldp").string();
+    const fs::path file = r.with([&](Context& c) {
+        c.project_path = project_path;
+        c.print(Context::PrintAsk {});
+        return fs::path(prints_folder(project_path)) / print_file_name(0, c.track().pattern);
+    });
+    for (int n = 0; n < 6000 && !(fs::exists(file, error) && !printer.busy()); ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    WavReader wav;
+    const bool opened = wav.open(file.string(), 60).empty();
+    std::vector<float> left(wav.frames()), right(wav.frames());
+    if (opened) wav.read(left.data(), right.data(), wav.frames());
+    float low = 1, high = 0; // the level of each 64 frames, past the first few
+    for (size_t at = 256; at + 64 <= left.size(); at += 64) {
+        float peak = 0;
+        for (size_t f = at; f < at + 64; ++f) peak = std::max(peak, std::abs(left[f]));
+        low = std::min(low, peak);
+        high = std::max(high, peak);
+    }
+    r.check(opened && left.size() > 1024, "printed");
+    r.check(low > 0.02f && high > 1.5f * low, "the lane printed: its levels " + std::to_string(low) + " to " + std::to_string(high));
+    r.shell.set_printer(nullptr);
+    fs::remove_all(top, error);
+    return r.failed;
+}
+
+// Saved while Motion holds the lane: the file keeps the user's value, set on the plug-in as it opens again. A copied
+// track that shared the plug-in: its own entry, its points on that entry's lane, with the user's value.
+unsigned plugin_motion_save() {
+    namespace fs = std::filesystem;
+    MotionRig r;
+    r.play_row(650);
+    r.check(r.moved(650), "Motion moves it");
+    const fs::path card = fs::temp_directory_path() / "melodee-motion-card";
+    std::error_code error;
+    fs::remove_all(card, error);
+    fs::create_directories(card, error);
+    const Platform platform(card / "sys", card / "proc");
+    ProjectStore store;
+    r.with([&](Context& c) {
+        c.store = &store;
+        c.ui.settings.autosave = false;
+        for (unsigned n = 0; n < sample_slots; ++n) if (c.project.samples[n].used()) c.project.samples.edit(n) = SampleRef {}; // none to copy
+        c.save_project_to((card / "Motion.mldp").string());
+        c.stop();
+        return 0;
+    });
+    for (int n = 0; n < 8; ++n) store.service(platform);
+    std::ifstream in(card / "Motion.mldp", std::ios::binary);
+    const std::vector<uint8_t> bytes {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    r.with([&](Context& c) {
+        auto p = std::make_unique<Project>();
+        auto b = std::make_unique<PatternBank>();
+        PluginStates states;
+        const bool read = load_project(bytes, *p, *b, nullptr, &states).empty();
+        if (read) c.switch_to(*p, *b, {}, &states);
+        c.store = nullptr;
+        return 0;
+    });
+    r.check(r.wait([&](Context& c) { return !c.lanes.due.any() && r.rack->status(r.entry) == PluginStatus::Ready && r.rack->read(r.target(2)) == 650; }),
+            "saved and opened again: the user's value");
+    fs::remove_all(card, error);
+
+    const auto split = r.with([&](Context& c) {
+        auto& copy = c.project.tracks[1];
+        copy = c.project.tracks[0];
+        c.patterns.at[1][copy.pattern] = c.patterns.at[0][c.project.tracks[0].pattern];
+        c.split_shared_plugins();
+        uint8_t on = no_plugin;
+        int base = -1;
+        for (const auto& m : c.patterns.at[1][copy.pattern].motion)
+            if (is_plugin_lane(m.param)) {
+                const unsigned row = plugin_lane_row(m.param, m.pad);
+                on = c.project.plugin_lanes[row].entry;
+                base = c.lanes.due[row] ? c.project.plugin_lanes[row].base : -1;
+            }
+        return std::make_tuple(copy.plugin, on, base);
+    });
+    r.check(std::get<0>(split) != r.entry && std::get<1>(split) == std::get<0>(split), "split: the copy's lane on its own entry");
+    r.check(std::get<2>(split) == lane_of_card(650), "and the user's value, for its plug-in");
+    return r.failed;
+}
+
 // Inputs made as a plug-in's page comes into view: each reaches that page once, after its first whole frame (which
 // starts it over), in order, however long that frame takes; one made on a page left before it was drawn acts on no
 // other; one made in the tick the page came into view is not lost.
@@ -10991,6 +11371,12 @@ int move_jobs() {
     failed += frozen_clip_jobs();
     failed += note_fx_presses();
     failed += note_fx_plugins();
+    failed += plugin_motion_recording();
+    failed += plugin_motion_fader();
+    failed += plugin_motion_reload();
+    failed += plugin_motion_preset_undo();
+    failed += plugin_motion_print();
+    failed += plugin_motion_save();
     failed += screen_first_frame();
     failed += plugin_add_steps();
     failed += move_note_fx();
