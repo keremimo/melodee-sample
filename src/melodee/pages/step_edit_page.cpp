@@ -39,6 +39,7 @@
 #include "melodee/shell/page_stack.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_lane.h"
+#include "melodee/shell/step_rows.h"
 #include "melodee/shell/step_sounds.h"
 #include "melodee/ui/app_look.h"
 #include "melodee/ui/widgets.h"
@@ -143,10 +144,12 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
                 pull((held & 0xff) + int8_t(uint8_t(held >> 8)));
             }
     if (hi < 0) lo = hi = index_of(s.track().step_note());
-    int base = (lo + hi) / 2 - step_rows / 2;
-    if (pull_hi >= 0) // shift the window the least that keeps the note in hand inside the rows; a wider span centres on it
-        base = pull_hi - pull_lo < step_rows ? std::clamp(base, pull_hi - step_rows + 1, pull_lo)
-                                             : (pull_lo + pull_hi) / 2 - step_rows / 2;
+    // The screen thread's: a pad let go leaves the rows where they are; a new view (track, pattern, scale, root, bar)
+    // or a changed span of notes re-centres them (shell/step_rows.h).
+    static StepRows last_rows;
+    const uint64_t view = uint64_t(s.ui.track % track_count) | uint64_t(s.track().pattern % pattern_count) << 8 |
+                          uint64_t(s.project.scale) << 16 | uint64_t(s.project.root) << 24 | uint64_t(first) << 32;
+    const int base = step_rows_base(last_rows, view, lo, hi, pull_lo, pull_hi, step_rows);
     constexpr float top = zone::picture_y + 8, ch = 64, colw = 15.6f, stepw = 18.0f, beat_gap = 2.2f; // room at the right for +▸
     unsigned spare = spare_end(s.project, pattern, s.track().pattern); // the steps the caret may walk to, the spare ones past `steps`
     auto x_of = [&](unsigned k) { return zone::pad + k * stepw + float(k / 4) * beat_gap; };
