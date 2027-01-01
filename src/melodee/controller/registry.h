@@ -10,7 +10,7 @@ namespace controller {
 
 // alias matches another SKU's port name.
 inline constexpr struct { const char* label; const char* needle; const char* alias; } known[] {
-    // {"Device label", "DAW port needle", "optional alias"},
+    {"Launchkey MK4", "Launchkey MK4", "Launchkey Mini MK4"},
 };
 inline unsigned known_count() { return unsigned(sizeof(known) / sizeof(known[0])); }
 inline const char* known_name(unsigned n) { return n < known_count() ? known[n].label : ""; }

@@ -200,6 +200,8 @@
 #include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/xpl_preset.h"
 #include "melodee/plugin/page_file.h"
+#include "melodee/controller/launchkey_mk4_rules.h"
+#include "melodee/controller/registry.h"
 #include "melodee/plugin/companion_package.h"
 #include "melodee/plugin/page_library.h"
 #include "melodee/plugin/nam.h"
@@ -9932,6 +9934,33 @@ void controller_mapping_file() {
     CHECK(back.project[0].empty());
 }
 
+// The Launchkey MK4 (controller/launchkey_mk4_rules.h). The DAW port's messages: DAW Drum pads shown and passed on,
+// DAW pads, mode reports, encoders, faders (0x0D the master) and buttons taken, the rest kept from MIDI-in. Its
+// Custom modes make a surface the user's (USER mode: learned mappings act), and their CCs come on its MIDI port.
+void launchkey_mk4() {
+    using namespace controller;
+    using mk4::DawInput;
+    CHECK(mk4::daw_input(0x90, 9, 36) == DawInput::Drum && mk4::daw_input(0x90, 9, 60) == DawInput::MidiIn);
+    CHECK(mk4::daw_input(0x90, 0, 96) == DawInput::Pad && mk4::daw_input(0x90, 3, 96) == DawInput::Swallowed);
+    CHECK(mk4::daw_input(0xB0, 15, 0x55) == DawInput::Encoder && mk4::daw_input(0xB0, 15, 0x0D) == DawInput::Fader);
+    CHECK(mk4::daw_input(0xB0, 15, 0x73) == DawInput::Button && mk4::daw_input(0xB0, 0, 0x73) == DawInput::Channel1Cc);
+    CHECK(mk4::daw_input(0xB0, 6, 0x1E) == DawInput::ModeReport && mk4::daw_input(0xB0, 6, 0x45) == DawInput::Swallowed);
+    CHECK(mk4::daw_input(0xB0, 14, 0x55) == DawInput::Swallowed); // encoder touch
+
+    CHECK(mk4::custom_surfaces(0, 0x1E, 6) == 2 && mk4::custom_surfaces(2, 0x1E, 2) == 0); // encoders Custom 1, then Plugin
+    CHECK(mk4::custom_surfaces(2, 0x1D, 5) == 3 && mk4::custom_surfaces(3, 0x1D, 2) == 2); // pads Custom 1, then DAW
+    CHECK(mk4::custom_surfaces(0, 0x1F, 9) == 4 && mk4::custom_surfaces(1, 0x45, 7) == 1); // faders Custom 4; not a report
+    const unsigned lk = 0;
+    CHECK(known_port("Launchkey MK4 37 DAW Out", lk) && !known_user_port("Launchkey MK4 37 DAW Out", lk));
+    CHECK(known_user_port("Launchkey MK4 37 MIDI Out", lk) && known_user_port("Launchkey Mini MK4 25 MIDI Out", lk) && !known_user_port("Keystep", lk));
+
+    CHECK(mk4::step_page_target(4, 4, -1) == 3 && mk4::step_page_target(4, 4, 1) == -1); // a spare caret: back to the last bar
+    CHECK(mk4::step_page_target(0, 1, 1) == -1 && mk4::step_page_target(1, 2, 1) == -1 && mk4::step_page_target(1, 2, -1) == 0);
+    CHECK(mk4::scene_pad_light(true, true, true, false, true) == mk4::ScenePadLight::GreenPulse);
+    CHECK(mk4::scene_pad_light(true, false, false, true, false) == mk4::ScenePadLight::Off); // an empty Scene in hand
+    CHECK(mk4::scene_pad_light(false, false, true, false, false) == mk4::ScenePadLight::DimWhite);
+}
+
 // A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
 void plugin_binding_keys() {
     const Binding a {Binding::Kind::PluginParam, plugin_binding(0, 0), 0, plugin_param_max, 0};
@@ -18218,6 +18247,7 @@ int main() {
     controller_mapping_lines();
     controller_mapping_levels();
     controller_mapping_file();
+    launchkey_mk4();
     page_files();
     companion_packages();
     synths_as_plugins();

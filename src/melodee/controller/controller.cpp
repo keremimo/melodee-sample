@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Markus Sunela
 #include "melodee/controller/controller.h"
 #include "melodee/controller/generic_controller.h"
+#include "melodee/controller/launchkey_mk4.h"
 #include "melodee/shell/program_in.h" // learn_ms
 #include "melodee/plugin/plugin_rack.h"
 #include "melodee/model/sampler.h"
@@ -35,7 +36,13 @@ int match_index(const std::string& name, uint8_t mode) {
 // The class behind registry.h's known[] (same length), or the Generic fallback for match -2.
 Controller* make_known(int match, Context& c) {
     if (match == -2) return new GenericController(c);
-    return nullptr; // registered devices add their class and case here
+    Controller* made = nullptr;
+    switch (match) {
+    case 0: made = new LaunchkeyMk4(c); break;
+    default: return nullptr;
+    }
+    made->known_index = unsigned(match);
+    return made;
 }
 } // namespace
 
