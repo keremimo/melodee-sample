@@ -36,6 +36,7 @@ void Context::print(const PrintAsk& ask) {
     for (auto bits : ask.patterns) none &= bits == 0;
     if (none) job.patterns.push_back(project.tracks[t].pattern); // the one it plays
     if (job.patterns.empty()) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes"); return; }
+    keep_plugin_bases(); // the user's values, under its plug-in lanes
     job.project = std::make_unique<Project>(project);
     if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
     job.bank = std::make_unique<PatternBank>(patterns);
@@ -203,6 +204,7 @@ void Context::print_tick() {
         job.opening = ui.loading;
         job.added = added_prints[t].adding;
         job.patterns = clips_in_job(project, patterns, t, f, job.added);
+        keep_plugin_bases(); // the user's values, under its plug-in lanes
         job.project = std::make_unique<Project>(project);
         if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
         job.bank = std::make_unique<PatternBank>(patterns);

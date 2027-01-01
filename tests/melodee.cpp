@@ -67,6 +67,7 @@
 #include "melodee/engine/print_render.h"
 #include "melodee/model/print.h"
 #include "melodee/engine/plugin_engine.h"
+#include "melodee/plugin/lane_resolve.h"
 #include "melodee/plugin/note_output.h"
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/plugin/plugin_users.h"
@@ -9873,6 +9874,35 @@ void xpl_presets() {
     CHECK(!same_preset_name("SYN Analog Brass Sectiq", "SYN Analog Brass Section"));
 }
 
+// A plug-in lane's row found again (plugin/lane_resolve.h): by its stable id where the plug-in renumbered its
+// parameters; a VST2 of another version by its index while the name there is the row's, else by the one parameter of
+// that name; another plug-in, or two of that name: not found.
+void plugin_lane_resolve() {
+    PluginLane row;
+    std::snprintf(row.who, sizeof row.who, "clap:org.test.synth");
+    std::snprintf(row.id, sizeof row.id, "42");
+    std::snprintf(row.name, sizeof row.name, "Cutoff");
+    LaneParams live {"clap:org.test.synth", "2.0", false, {"7", "9", "42"}, {"Drive", "Res", "Cutoff"}};
+    CHECK(resolve_lane(row, live).index == 2 && !resolve_lane(row, live).moved);
+    live.who = "clap:org.test.other";
+    CHECK(resolve_lane(row, live).index == -1);
+
+    std::snprintf(row.who, sizeof row.who, "vst2:0000abcd");
+    std::snprintf(row.version, sizeof row.version, "1");
+    std::snprintf(row.id, sizeof row.id, "1");
+    LaneParams vst2 {"vst2:0000abcd", "1", true, {"0", "1", "2"}, {"Drive", "Filter A", "Res"}};
+    CHECK(resolve_lane(row, vst2).index == 1); // the same version: its index, whatever its program calls it
+    vst2.version = "2";
+    vst2.names = {"Drive", "Cutoff", "Res"};
+    auto found = resolve_lane(row, vst2);
+    CHECK(found.index == 1 && found.updated && !found.moved); // a new version, the name where it was
+    vst2.names = {"Cutoff", "Drive", "Res"};
+    found = resolve_lane(row, vst2);
+    CHECK(found.index == 0 && found.moved && found.id == "0"); // renumbered: by its name
+    vst2.names = {"Cutoff", "Drive", "Cutoff"};
+    CHECK(resolve_lane(row, vst2).index == -1);
+}
+
 // A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
 void plugin_binding_keys() {
     const Binding a {Binding::Kind::PluginParam, plugin_binding(0, 0), 0, plugin_param_max, 0};
@@ -18156,6 +18186,7 @@ int main() {
     xpl_presets();
     plugin_page_layout();
     plugin_binding_keys();
+    plugin_lane_resolve();
     page_files();
     companion_packages();
     synths_as_plugins();

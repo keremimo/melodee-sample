@@ -58,6 +58,7 @@ bool Context::edit_covers(const Edit& e) const {
         if (!e.pads_before.empty() || e.sound_before || e.motion_before || e.note_fx_before) return true;
         if (e.plugin && plugin_plays_notes(project, e.plugin->entry)) return true; // a MIDI FX's plug-in, another in its place
     }
+    for (const auto& p : e.plugin_params) if (const int owner = plugin_owner(p.entry); owner >= 0 && frozen(unsigned(owner))) return true;
     if (e.pattern >= 0 && e.pattern_before && pattern_frozen(t, unsigned(e.pattern))) return true;
     if (e.chain >= 0 && e.chain_before) {
         UndoScope chain {UndoScope::Kind::Chain, uint8_t(t), uint16_t(e.chain)};

@@ -101,6 +101,7 @@ void Context::export_tick() {
         job.track = t;
         for (unsigned p = 0; p < pattern_count; ++p)
             if (!patterns.at[t][p].empty()) job.patterns.push_back(uint8_t(p));
+        keep_plugin_bases(); // the user's values, under its plug-in lanes
         job.project = std::make_unique<Project>(project);
         job.bank = std::make_unique<PatternBank>(patterns);
         if (plugins) job.states = plugins->states();

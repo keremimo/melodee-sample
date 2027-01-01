@@ -225,6 +225,7 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
     case S::Chop: return "Chop";
     case S::Tempo: return "Tempo";
     case S::NoteFx: return "T" + std::to_string(s.track + 1) + " MIDI FX";
+    case S::Plugin: return notice_name(project.plugins[s.index % max_plugins].name); // a plug-in's values
     case S::Pattern: return "T" + std::to_string(s.track + 1) + " " + pattern_name(s.index);
     default: (void)project; return {};
     }

@@ -739,6 +739,8 @@ public:
     const double sample_rate;
     const double plugin_rate;            // what the plug-in itself runs at (an Open MPC one: 44.1 kHz)
     std::vector<int> shown;              // parameter indices any page may show: not hidden, not the bypass
+    LaneParams lane;                     // who it is and its parameters, as Motion lanes' rows name them (lane_resolve.h)
+    std::atomic<uint32_t> offered_as {0}; // its entry's offer it went to the audio thread as (EngineHost::offer_plugin)
     PluginLayout layout;                 // its pages in rows of three (plugin/plugin_pages.h), under the rack's lock
     std::string folder;                  // where it was picked from (an Open MPC folder holds its skin)
     std::vector<PluginPage> file_pages;  // a page file's pages (plugin/page_file.h), kept for a CLAP page change
@@ -784,6 +786,10 @@ public:
     bool switching = false;              // a pick queued for the rack's thread (under the rack's lock)
     bool finding = false;                // a CLAP plug-in's presets still being looked for (under the rack's lock)
     std::vector<std::string> preset_files; // an MPC plug-in's .xpl presets, program xpl_first on (under the rack's lock)
+    // Presets loaded since it opened, the last one's place (PluginRack::lane_turn()) and the values it left (under the
+    // rack's lock).
+    uint32_t presets = 0, preset_at = 0;
+    std::vector<float> preset_values;
 
 private:
     // set_param()'s values, a bit each in param_dirty while waiting; params_dirty: any bit set.
@@ -1271,19 +1277,113 @@ bool PluginRack::target(unsigned entry, unsigned slot, PluginParamTarget& out) {
     return true;
 }
 
+// The target's parameter index in `h`, -1 none: by its id when the plug-in changed its list.
+static int param_of(PluginHandle& h, const PluginParamTarget& target) {
+    const auto& params = h.instance->getParameters();
+    int index = target.index;
+    if (!target.id.empty() && (index < 0 || index >= params.size() || param_id(params[index]) != target.id)) {
+        index = -1;
+        for (int n = 0; n < params.size() && index < 0; ++n) if (param_id(params[n]) == target.id) index = n;
+    }
+    return index >= 0 && index < params.size() ? index : -1;
+}
+
 bool PluginRack::write(const PluginParamTarget& target, int value) {
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(target.entry);
     if (!h) return false;
-    const auto& params = h->instance->getParameters();
-    int index = target.index;
-    if (!target.id.empty() && (index < 0 || index >= params.size() || param_id(params[index]) != target.id)) {
-        index = -1; // the plug-in changed its list: its id finds it
-        for (int n = 0; n < params.size() && index < 0; ++n) if (param_id(params[n]) == target.id) index = n;
-    }
-    if (index < 0 || index >= params.size()) return false;
+    const int index = param_of(*h, target);
+    if (index < 0) return false;
     h->set_by_hand(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
     return true;
+}
+
+int PluginRack::read(const PluginParamTarget& target) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(target.entry);
+    if (!h) return -1;
+    const int index = param_of(*h, target);
+    if (index < 0) return -1;
+    return int(std::lround(h->param_value(index) * plugin_param_max));
+}
+
+bool PluginRack::lane_plugin(unsigned entry, std::string& who, std::string& version, int index, std::string* name) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    if (!h) return false;
+    who = h->lane.who;
+    version = h->lane.version;
+    if (name) *name = index >= 0 && size_t(index) < h->lane.names.size() ? h->lane.names[size_t(index)] : std::string();
+    return true;
+}
+
+void PluginRack::lane_targets(const std::vector<PluginLane>& rows, const std::bitset<plugin_lanes>& due, PluginLaneMap& out,
+                              std::vector<LaneLive>& live) {
+    out = {};
+    live.assign(rows.size(), LaneLive {});
+    auto level = [](float v) { return int16_t(std::lround(std::clamp(v, 0.0f, 1.0f) * float(plugin_lane_max))); };
+    std::lock_guard<std::mutex> held(lock);
+    for (size_t row = 0; row < rows.size() && row < plugin_lanes; ++row) {
+        const auto& lane = rows[row];
+        if (!lane.used() || lane.entry >= max_plugins) continue;
+        const auto& e = entries[lane.entry];
+        auto* h = e.reload ? nullptr : live_ready(lane.entry); // a new project's: its state not loaded yet
+        if (h && !h->offered_as.load(std::memory_order_relaxed)) h = nullptr; // not offered yet
+        live[row].crashed = !h && e.live && e.status == PluginStatus::Ready && e.live->bridged && e.live->bridged->bridgeDied();
+        live[row].waiting = !h && !live[row].crashed
+                            && (e.reload || e.asleep || e.status == PluginStatus::Loading || (e.live && e.status == PluginStatus::Ready));
+        if (!h) continue; // not written
+        live[row].found = resolve_lane(lane, h->lane);
+        live[row].presets = h->presets;
+        live[row].preset_at = h->preset_at;
+        const int index = live[row].found.index;
+        if (index < 0 || index >= h->instance->getParameters().size()) continue;
+        if (size_t(index) < h->preset_values.size()) live[row].preset = level(h->preset_values[size_t(index)]);
+        auto& target = out.rows[row];
+        target.offer = h->offered_as.load(std::memory_order_relaxed);
+        target.index = index;
+        target.entry = lane.entry;
+        if (due[row] && lane.base >= 0) { // its value as saved, onto the plug-in
+            h->set_by_hand(index, plugin_lane_level(lane.base));
+            target.base = lane.base;
+        } else target.base = level(h->param_value(index));
+    }
+}
+
+void PluginRack::lane_values(const PluginLaneMap& map, const std::vector<bool>& want, const std::vector<bool>& shown,
+                             std::vector<int>& values, std::vector<std::string>& texts) {
+    values.assign(plugin_lanes, -1);
+    texts.assign(plugin_lanes, std::string());
+    std::lock_guard<std::mutex> held(lock);
+    for (unsigned row = 0; row < plugin_lanes && row < want.size() && row < shown.size(); ++row) {
+        const auto& target = map.rows[row];
+        if (!(want[row] || shown[row]) || !target.resolved()) continue;
+        auto* h = live_ready(target.entry);
+        if (!h || h->offered_as.load(std::memory_order_relaxed) != target.offer) continue; // replaced since: the next map's
+        const auto& params = h->instance->getParameters();
+        if (target.index >= params.size()) continue;
+        const float v = std::clamp(h->param_value(target.index), 0.0f, 1.0f);
+        values[row] = int(std::lround(v * float(plugin_lane_max)));
+        if (shown[row]) texts[row] = tidy(params[target.index]->getText(v, 64).trim().toStdString());
+    }
+}
+
+void PluginRack::lane_set(const PluginLaneTarget& target, int value) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = target.resolved() ? live_ready(target.entry) : nullptr;
+    if (!h || h->offered_as.load(std::memory_order_relaxed) != target.offer || target.index >= h->instance->getParameters().size()) return;
+    h->set_by_hand(target.index, plugin_lane_level(value));
+}
+
+unsigned PluginRack::lane_changes() const {
+    std::lock_guard<std::mutex> held(lock);
+    unsigned sum = 0;
+    for (const auto& e : entries) {
+        const auto* h = e.live;
+        const unsigned state = unsigned(e.status) | unsigned(e.asleep) << 3 | unsigned(h && h->bridged && h->bridged->bridgeDied()) << 4;
+        sum = sum * 31 + state + (h ? h->offered_as.load(std::memory_order_relaxed) * 7 + h->presets * 13 : 0);
+    }
+    return sum;
 }
 
 // The entry's live handle when its parameters can be read: ready, and not a dead 32-bit bridge. Caller holds lock.
@@ -1563,11 +1663,17 @@ void PluginRack::switch_program(unsigned entry, uint32_t generation, int program
         }
         instance->setCurrentProgram(program);
     }
+    std::vector<float> values; // what it left, for the Motion lanes' user values (lane_targets())
+    for (auto* p : instance->getParameters()) values.push_back(p->getValue());
     {
         std::lock_guard<std::mutex> held(lock);
         auto& e = entries[entry];
-        if (e.generation == generation && e.live && e.live->instance.get() == instance) // done, unless a later one waits
+        if (e.generation == generation && e.live && e.live->instance.get() == instance) { // done, unless a later one waits
             e.live->switching = std::any_of(jobs.begin(), jobs.end(), [&](const Job& j) { return j.kind == Job::Kind::Program && j.entry == entry; });
+            e.live->preset_values = std::move(values);
+            ++e.live->presets;
+            e.live->preset_at = lane_turn();
+        }
     }
     changed();
 }
@@ -2278,6 +2384,13 @@ void PluginRack::load(const Job& job) {
                      && !pages.empty() && !pages[0].name.empty();
     handle->layout = layout_of(*handle->instance, pages);
     handle->generation = job.generation;
+    handle->lane.who = lane_who(identity_of(*handle->instance, handle->clap, file), file.format, uint32_t(description.uniqueId));
+    handle->lane.version = lane_text(description.version.toStdString(), sizeof(PluginLane::version));
+    handle->lane.by_index = file.format == PluginFormat::Vst2 || file.format == PluginFormat::Vst2Arm32;
+    for (auto* p : handle->instance->getParameters()) {
+        handle->lane.ids.push_back(param_id(p));
+        handle->lane.names.push_back(lane_text(p->getName(64).trim().toStdString(), sizeof(PluginLane::name)));
+    }
     if (!handle->has_screen) find_companion(*handle, file, top, stage.string()); // a screen of its own comes first
     handle->warm_up(); // before the audio thread first runs it
 
@@ -2405,7 +2518,11 @@ void PluginRack::sleep(unsigned entry, uint32_t generation, std::chrono::steady_
     changed();
 }
 
-bool PluginRack::offer(unsigned entry, PluginHandle* handle) { return host.offer_plugin(entry, handle); }
+bool PluginRack::offer(unsigned entry, PluginHandle* handle) {
+    const uint32_t offered = host.offer_plugin(entry, handle);
+    if (handle && offered) handle->offered_as.store(offered, std::memory_order_relaxed);
+    return offered != 0;
+}
 
 void PluginRack::free_retired() {
     std::vector<std::pair<unsigned, PluginHandle*>> again;

@@ -180,6 +180,20 @@ PrintHost open_print_host(const Project& project, const PatternBank& bank, const
         idle(); // the plug-in offered is in place
         idle_new_threads(h.threads_before, h.threads_idle);
     }
+    if (h.rack && h.error.empty() && !project.plugin_lanes.empty()) { // its plug-in lanes, from the user's values
+        std::bitset<plugin_lanes> due;
+        for (size_t row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) due[row] = project.plugin_lanes[row].base >= 0;
+        auto map = std::make_unique<PluginLaneMap>();
+        std::vector<LaneLive> live;
+        for (auto w0 = Clock::now();;) { // until each plug-in is offered
+            h.rack->lane_targets(project.plugin_lanes, due, *map, live);
+            if (std::none_of(live.begin(), live.end(), [](const LaneLive& l) { return l.waiting; }) || cancelled.load() || since(w0) > plugin_wait_seconds) break;
+            idle();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (host->set_plugin_lanes(map.get())) map.release(); // the host's, freed with it
+        idle();
+    }
     return h;
 }
 

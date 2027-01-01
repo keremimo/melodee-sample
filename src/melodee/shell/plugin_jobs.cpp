@@ -11,6 +11,7 @@
 // track or slot that already has one keeps its entry for the new plug-in; a
 // new one takes an entry nothing uses. The rack loads what is used and lets go
 // of the rest, so undo, a project switch or a removed effect need nothing more.
+#include "melodee/shell/mod_jobs.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/app_profile.h"
@@ -50,8 +51,14 @@ using Type = Command::Type;
 
 // One instance plays one place: a track copy (or a copied chain) leaves two users on an entry, and the second and
 // after each get an entry of their own with the same plug-in and its state as it is now.
+// A track that no longer plays the entry takes its patterns' plug-in lanes along to its first new entry's rows (its
+// instrument's, split first).
 void Context::split_shared_plugins() {
+    std::array<std::array<uint8_t, max_plugins>, track_count> moved_lanes;
+    for (auto& m : moved_lanes) m.fill(no_plugin);
     split_plugin_users(project, [&](const PluginUse& use, unsigned from, unsigned to) {
+        const int t = use.kind != PluginUse::Kind::Effect || use.at < track_count ? int(use.at) : -1; // a bus's or the master's: no track
+        if (t >= 0 && moved_lanes[size_t(t)][from] == no_plugin) moved_lanes[size_t(t)][from] = uint8_t(to);
         if (plugins) plugins->clone(from, to);
         switch (use.kind) {
         case PluginUse::Kind::Instrument: send({Type::TrackPlugin, uint8_t(use.at), 0, 0, int16_t(to)}); break;
@@ -59,6 +66,40 @@ void Context::split_shared_plugins() {
         case PluginUse::Kind::NoteFx: send({Type::NoteFx, uint8_t(use.at), 0, uint16_t(use.slot), int16_t(to)}); break;
         }
     });
+    uint32_t tracks_moved = 0;
+    for (unsigned t = 0; t < track_count; ++t)
+        for (unsigned from = 0; from < max_plugins; ++from) {
+            auto& to = moved_lanes[t][from];
+            if (to != no_plugin && each_track_plugin(project, t, [&](unsigned e) { return e == from; })) to = no_plugin;
+            if (to != no_plugin) tracks_moved |= 1u << t;
+        }
+    const size_t rows = project.plugin_lanes.size();
+    unsigned dropped = 0;
+    for (unsigned t = 0; t < track_count; ++t) {
+        if (!((tracks_moved >> t) & 1)) continue;
+        for (unsigned p = 0; p < pattern_count; ++p) {
+            auto& pattern = patterns.at[t][p];
+            if (std::none_of(pattern.motion.begin(), pattern.motion.end(), [](const MotionPoint& m) { return is_plugin_lane(m.param); })) continue;
+            dropped += copy_plugin_lanes(project, pattern, moved_lanes[t]).dropped;
+            sync_pattern(t, p);
+        }
+        uint32_t modulators = 0; // its learned fader and its modulators' and macros' targets: the new entry's rows too
+        dropped += move_plugin_targets(project, t, moved_lanes[t], &modulators).dropped;
+        for (unsigned n = 0; n < modulator_count; ++n) if ((modulators >> n) & 1) send_modulator(*this, n);
+    }
+    // A new row: the user's value of the row it was copied from (else its saved one), set on the clone (its value may
+    // be Motion's).
+    auto cloned = [&](const PluginLane& from, const PluginLane& to) {
+        return from.same_param(to) && from.entry < max_plugins
+               && std::any_of(moved_lanes.begin(), moved_lanes.end(), [&](const auto& m) { return m[from.entry] == to.entry; });
+    };
+    for (size_t row = rows; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) {
+        auto& lane = project.plugin_lanes[row];
+        for (size_t from = 0; from < rows && from < plugin_lanes; ++from)
+            if (lanes.user[from].resolved() && cloned(project.plugin_lanes[from], lane)) { lane.base = lanes.user[from].base; break; }
+        if (lane.base >= 0) lanes.due.set(row);
+    }
+    if (dropped) notice(ui::Icon::Ban, "Plug-in lanes full");
 }
 
 void Context::sync_plugins() { if (plugins) plugins->sync(project, plugins_asleep(), midi_senders(project, ui.settings.midi)); }
@@ -261,6 +302,7 @@ void Context::swap_plugin(Edit& e, bool after) {
     if (plugin_plays_notes(project, entry)) release_pots(ui); // a MIDI FX's: other values under them
     dirty = true;
     if (!plugins) return;
+    forget_plugin_bases(entry);
     plugins->restore(entry, after ? swap.state_after : swap.state_before);
     sync_plugins();
 }
@@ -303,6 +345,7 @@ void Context::restore_let_go(Edit& e, bool after) {
             if (k.state.size() > was) edits.grew(k.state.size() - was); // edits.redo() made it the newest again
             continue;
         }
+        forget_plugin_bases(k.entry);
         plugins->restore(k.entry, k.state);
         restored = true;
     }

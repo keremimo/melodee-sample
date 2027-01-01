@@ -152,6 +152,13 @@ struct DrumVoices {
 };
 
 constexpr int plugin_param_max = 1000; // a card's range for a plug-in parameter
+// A plug-in Motion lane's value (0..plugin_lane_max, model/plugin_lanes.h) as a card's, and back.
+constexpr int card_of_lane(int value) {
+    return (std::clamp(value, 0, int(plugin_lane_max)) * plugin_param_max + int(plugin_lane_max) / 2) / int(plugin_lane_max);
+}
+constexpr int lane_of_card(int value) {
+    return (std::clamp(value, 0, plugin_param_max) * int(plugin_lane_max) + plugin_param_max / 2) / plugin_param_max;
+}
 
 // One plug-in parameter to write (Context::set_plugin_param): the rack's entry, its index in the plug-in and its
 // stable id (getParameterID, as page files name it), which finds it again where the index no longer holds it.
@@ -161,8 +168,8 @@ struct PluginParamTarget {
     std::string id, name;
 };
 // Who writes it: a card's pot (K1-K3, the fader), the plug-in's own screen, a companion screen, a controller's
-// plug-in encoders, a learned mapping.
-enum class ParamSource : uint8_t { Card, Screen, Companion, Controller, Mapping };
+// plug-in encoders, a learned mapping; an undo or redo, a macro on its lane (neither kept as a step nor recorded).
+enum class ParamSource : uint8_t { Card, Screen, Companion, Controller, Mapping, Undo, Macro };
 // A plug-in card's binding id: the entry and the parameter's place in the plug-in's list of shown ones.
 constexpr int32_t plugin_binding(unsigned entry, unsigned shown) { return int32_t(entry << 16 | shown); }
 constexpr unsigned plugin_binding_entry(int32_t id) { return unsigned(id) >> 16; }

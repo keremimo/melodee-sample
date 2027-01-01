@@ -189,6 +189,17 @@ struct SceneState {
     uint16_t muted = 0; // the tracks it keeps muted, a bit each (Track::scene_mutes)
 };
 
+// A plug-in parameter turned (Context::set_plugin_param): a gesture's user value before and its last,
+// 0..plugin_param_max; undone or redone only while `entry` holds the same plug-in.
+struct PluginParamUndo {
+    uint8_t entry = 0;
+    char path[plugin_path_length] {};
+    int32_t plugin = 0; // PluginRef::id
+    int32_t index = -1;
+    std::string id;
+    int16_t before = 0, after = 0;
+};
+
 struct Edit {
     std::string what;             // shown on undo and redo: "Delete A01"
     uint32_t at = 0;              // when it was kept (History::clock, ms): the undo list's "2 min"
@@ -226,6 +237,7 @@ struct Edit {
     std::unique_ptr<TempoState> tempo_before, tempo_after; // the wheel, K1, B1 / B3, Minus / Plus and Tap Tempo
     std::unique_ptr<PluginSwap> plugin; // a plug-in replaced (its track's name and pads in track_before / after)
     std::vector<KeptPlugin> kept_plugins; // plug-ins the edit let go of, each with its state (Context::keep_let_go)
+    std::vector<PluginParamUndo> plugin_params; // plug-in parameters turned
     std::unique_ptr<SceneState> scene_before, scene_after; // a sequence kept or cleared
     std::unique_ptr<JamList> jams_before, jams_after;      // a jam deleted (JAMS' ERASE)
     size_t bytes = 0;                                      // what it holds, as History counted it when kept (edit_bytes)
@@ -273,6 +285,7 @@ inline size_t edit_bytes(const Edit& e) {
     n += (e.effects_before ? sizeof(MixEffects) : 0) + (e.effects_after ? sizeof(MixEffects) : 0);
     if (e.plugin) n += sizeof(PluginSwap) + e.plugin->state_before.size() + e.plugin->state_after.size();
     for (const auto& k : e.kept_plugins) n += sizeof(KeptPlugin) + k.state.size();
+    for (const auto& p : e.plugin_params) n += sizeof(PluginParamUndo) + p.id.size();
     for (const auto* j : {e.jams_before.get(), e.jams_after.get()})
         if (j) for (const auto& log : j->jams) n += sizeof(log) + log.bars.size() * sizeof(JamBar);
     return n;

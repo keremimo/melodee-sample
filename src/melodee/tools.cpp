@@ -8495,8 +8495,17 @@ unsigned note_fx_plugins() {
     // MUTE off and on: no screen while it is off. Undo of the plug-in: the one before.
     press(B::Mute); check(chain().slots[0].bypass && place().entry == -1, "MUTE: off");
     press(B::Mute); check(!chain().slots[0].bypass && place().entry == int(entry), "MUTE: on");
-    with([](Context& c) { c.undo(); c.undo(); c.undo(); return 0; });
-    check(with([&](Context& c) { return std::string(c.project.plugins[entry].name); }) == "Arp Lab", "undone: the plug-in before");
+    with([](Context& c) { c.close_gesture(); c.undo(); return 0; });
+    check(chain().slots[0].bypass, "undone: MUTE on");
+    with([](Context& c) { c.undo(); return 0; });
+    check(!chain().slots[0].bypass, "undone: MUTE off");
+    const auto undone = [&] { // the step undone, by its name
+        return with([](Context& c) { const std::string what = c.edits.last() ? c.edits.last()->what : ""; c.undo(); return what; });
+    };
+    for (const char* turn : {"K1 on its turned page", "Shift + K1 on its full page", "Shift + K1 on its strip", "K1 and Shift + K1"}) // the newest first
+        check(undone() == notice_name("Note Page"), std::string("undone: ") + turn);
+    check(undone() == "Replace " + notice_name("Arp Lab")
+              && with([&](Context& c) { return std::string(c.project.plugins[entry].name); }) == "Arp Lab", "undone: the plug-in before");
 
     // The list is for the track and the slot it was opened on: another track, or that slot used otherwise, and it closes.
     auto there = [&] { return with([](Context& c) { c.plugins_tick(c.now += 60); return c.ui.page == PageId::Plugins; }); };

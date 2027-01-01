@@ -111,6 +111,7 @@ void Context::autosample(unsigned track, const AutoSampleSettings& settings, boo
     job.sampling = settings;
     job.sample_folder = (top / name).string();
     job.sample_name = name;
+    keep_plugin_bases(); // the user's values, under its plug-in lanes
     job.project = std::make_unique<Project>(project);
     job.bank = std::make_unique<PatternBank>(patterns);
     if (plugins) job.states = plugins->states();
@@ -140,6 +141,7 @@ bool Context::autosample_check(unsigned track, const AutoSampleSettings& setting
     job.track = t;
     job.probing = true;
     job.sampling = settings;
+    keep_plugin_bases(); // the user's values, under its plug-in lanes
     job.project = std::make_unique<Project>(project);
     job.bank = std::make_unique<PatternBank>(patterns);
     if (plugins) job.states = plugins->states();

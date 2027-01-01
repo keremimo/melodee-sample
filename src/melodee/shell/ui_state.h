@@ -468,6 +468,11 @@ struct UiState {
     uint16_t modules_scroll = 0;
     uint8_t modules_trying = 0;
     PluginPanel plugin_panel;
+    // Plug-in Motion lanes (model/plugin_lanes.h): whether each row is found, or its plug-in still opens or sleeps
+    // (else its lane dims); its value (0..plugin_lane_max, -1 none), read for the rows the selected track's pattern
+    // holds, else the user's; the plug-in's text for the pattern's rows.
+    struct PluginLaneShown { bool found = false; int16_t value = -1; char text[16] {}; };
+    std::array<PluginLaneShown, plugin_lanes> plugin_lanes_shown {};
     std::array<uint16_t, max_plugins> plugin_row {};
     // A plug-in just picked onto the track from Stage: EDIT while it opens, then its own screen (PANEL) once it says
     // it draws one (Context::plugins_tick); no_plugin when none is awaited.
