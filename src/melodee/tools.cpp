@@ -8481,6 +8481,7 @@ unsigned note_fx_plugins() {
     // A frozen track: a pot, the sheet's jobs, another plug-in and the undo of one ask first; nothing changes.
     with([](Context& c) { c.prints.freeze[6].state = FreezeState::Frozen; return 0; });
     const auto asked = [&] { return with([](Context& c) { const bool yes = c.ui.ask == UiState::Ask::Unfreeze; c.ui.ask = UiState::Ask::None; return yes; }); };
+    check(on_k1(3), "its screen's knobs on the strip again"); // K2 is the screen's parameter once it has drawn
     const int was = value(1);
     pot(1, 5); pot(1, 120); check(asked() && value(1) == was, "frozen: a pot asks");
     shifted(B::WheelPush); wheel(1); press(B::WheelPush);
