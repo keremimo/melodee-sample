@@ -530,9 +530,13 @@ public:
         midi_in.ensureSize(16384);
         auto* bypass = instance->getBypassParameter(); // the slot's own Bypass does that job
         for (auto& p : instance->getParameters()) if (!hidden(*p) && p != bypass) shown.push_back(p->getParameterIndex());
+        const size_t count = size_t(instance->getParameters().size());
+        param_values = std::vector<std::atomic<float>>(count);
+        param_dirty = std::vector<std::atomic<uint32_t>>((count + 31) / 32);
         instance->setPlayHead(&clock);
         idle.reset(is_instrument, this->plugin_rate, instance->getTailLengthSeconds());
         clap = dynamic_cast<ClapInstance*>(instance.get());
+        bridged = dynamic_cast<Vst2BridgeInstance*>(instance.get());
         screen_source = waker = dynamic_cast<ScreenSource*>(instance.get());
         has_screen = screen_source && screen_source->hasScreen();
         // Design: MIDI FX, Formats. VST3 and LV2 are not tested and a 32-bit VST2's notes stay in its bridge: asked of
@@ -555,6 +559,36 @@ public:
     void midi(uint8_t status, uint8_t data1, uint8_t data2) override {
         if (pending_count < pending.size()) pending[pending_count++] = {status, data1, data2};
         idle.midi(status, data1, data2);
+    }
+    // Plug-in Motion lanes (engine/plugin_lane_map.h): a parameter's value, set at the start of the next render(), the
+    // newest only; it waits while the plug-in is not rendered. A 32-bit VST2's goes to its bridge with its next block.
+    void set_param(uint32_t index, float value) override {
+        if (index >= param_values.size()) return;
+        param_values[index].store(value, std::memory_order_relaxed);
+        param_dirty[index / 32].fetch_or(1u << (index % 32), std::memory_order_release);
+        params_dirty.store(true, std::memory_order_release);
+        poked.store(true, std::memory_order_release);
+    }
+    // Under the rack's lock: a parameter's value, the one waiting for the next render when there is one.
+    float param_value(int index) {
+        if (index >= 0 && size_t(index) < param_values.size()
+            && (param_dirty[size_t(index) / 32].load(std::memory_order_acquire) >> (index % 32) & 1))
+            return param_values[size_t(index)].load(std::memory_order_relaxed);
+        const auto& params = instance->getParameters();
+        if (index < 0 || index >= params.size()) return 0;
+        take_hands();
+        const float value = params[index]->getValue();
+        hands.store(false, std::memory_order_release);
+        return value;
+    }
+    // Under the rack's lock, a parameter set by hand: the value waiting for it dropped; wins over any value the render
+    // thread is applying.
+    void set_by_hand(int index, float value) {
+        take_hands();
+        if (size_t(index) < param_values.size()) param_dirty[size_t(index) / 32].fetch_and(~(1u << (index % 32)), std::memory_order_relaxed);
+        instance->getParameters()[index]->setValue(value);
+        hands.store(false, std::memory_order_release);
+        poked.store(true, std::memory_order_release);
     }
     void silence() override {
         for (uint8_t ch = 0; ch < 16; ++ch) {
@@ -588,13 +622,14 @@ public:
     void render(float* left, float* right, unsigned frames) override {
         frames = std::min(frames, EngineHost::block);
         if (!frames) return;
+        const bool taken = take_params();
         follow_clock(frames);
         // Asleep (plugin/idle_gate.h): not run at all. An effect's input is as quiet as its output; it gives silence.
         // MIDI for it wakes it, and so does a plug-in's own request to be run (CLAP's request_process, a screen input
         // its audio side takes) or a value waiting for it (a pot turned): else neither reaches it until a note does.
         double tail_seconds;
         if (!instrument && clap && clap->takeTailChange(tail_seconds)) idle.set_tail(plugin_rate, tail_seconds);
-        const bool waiting = pending_count > 0 || (waker && waker->wantsProcess()) || poked.exchange(false, std::memory_order_acq_rel);
+        const bool waiting = pending_count > 0 || (waker && waker->wantsProcess()) || poked.exchange(false, std::memory_order_acq_rel) || taken;
         bool sleeping = !warming && idle.asleep(waiting, now.playing, instrument ? nullptr : left, instrument ? nullptr : right, frames);
         asleep.store(sleeping, std::memory_order_relaxed);
         if (sleeping) {
@@ -623,6 +658,7 @@ public:
         }
         frames = std::min(frames, EngineHost::block);
         if (!frames) return 0;
+        take_params();
         follow_clock(frames);
         asleep.store(false, std::memory_order_relaxed);
         unsigned made = 0;
@@ -690,11 +726,12 @@ public:
     // Its companion screen (plugin/companion_screen.h), null none: after `instance`, so it goes first.
     std::unique_ptr<CompanionScreen> companion;
     ClapInstance* clap = nullptr;        // the instance, when it is a CLAP plug-in
+    Vst2BridgeInstance* bridged = nullptr; // the instance, when it is a 32-bit VST2 in its bridge
     // The screen the screen thread draws: the instance's own (CLAP, VST2 that draw one), else its companion; and the
     // instance as the audio thread asks whether it wants its next block run.
     ScreenSource* screen_source = nullptr;
     ScreenSource* waker = nullptr;
-    std::atomic<bool> poked {false};     // a companion's edit: its next block runs although it sleeps
+    std::atomic<bool> poked {false};     // a value set from outside (a page, Motion): its next block runs although it sleeps
     uint32_t generation = 0;             // its entry's when it was loaded
     const bool instrument;
     const bool note_fx;                  // opened for a MIDI FX slot
@@ -749,6 +786,35 @@ public:
     std::vector<std::string> preset_files; // an MPC plug-in's .xpl presets, program xpl_first on (under the rack's lock)
 
 private:
+    // set_param()'s values, a bit each in param_dirty while waiting; params_dirty: any bit set.
+    std::vector<std::atomic<float>> param_values;
+    std::vector<std::atomic<uint32_t>> param_dirty;
+    std::atomic<bool> params_dirty {false};
+    // set_by_hand() and param_value() against take_params(): one thread at a time. The render never waits: held, its
+    // values go with the next block. take_hands() waits at most one take_params() pass.
+    std::atomic<bool> hands {false};
+    void take_hands() { while (hands.exchange(true, std::memory_order_acquire)) std::this_thread::yield(); }
+    // Whether values waited: the block runs for them, asleep or not.
+    bool take_params() {
+        if (!params_dirty.load(std::memory_order_relaxed)) return false;
+        if (hands.exchange(true, std::memory_order_acquire)) return true;
+        if (params_dirty.exchange(false, std::memory_order_acq_rel)) {
+            const auto& params = instance->getParameters();
+            for (size_t word = 0; word < param_dirty.size(); ++word)
+                for (uint32_t bits = param_dirty[word].exchange(0, std::memory_order_acquire); bits; bits &= bits - 1) {
+                    const int index = int(word * 32 + unsigned(__builtin_ctz(bits)));
+                    if (index >= params.size()) continue;
+                    const float value = param_values[size_t(index)].load(std::memory_order_relaxed);
+                    if (!bridged) params[index]->setValue(value);
+                    else if (!bridged->queueParameter(index, value)) { // its block is full: the next one's
+                        param_dirty[word].fetch_or(bits & (~bits + 1), std::memory_order_release);
+                        params_dirty.store(true, std::memory_order_release);
+                    }
+                }
+        }
+        hands.store(false, std::memory_order_release);
+        return true;
+    }
     // Into midi_in: what midi() and silence() sent since the last block, at its first frame.
     void gather_midi() {
         midi_in.clear();
@@ -1216,8 +1282,7 @@ bool PluginRack::write(const PluginParamTarget& target, int value) {
         for (int n = 0; n < params.size() && index < 0; ++n) if (param_id(params[n]) == target.id) index = n;
     }
     if (index < 0 || index >= params.size()) return false;
-    params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
-    h->poked.store(true, std::memory_order_release); // a companion's draws what it plays; an idle one runs its block
+    h->set_by_hand(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
     return true;
 }
 
@@ -1373,10 +1438,8 @@ void PluginRack::set_param_index(unsigned entry, uint32_t generation, int index,
     const auto& e = entries[entry];
     auto* h = e.live;
     if (!h || e.status != PluginStatus::Ready || h->generation != generation) return; // replaced since it was asked
-    const auto& params = h->instance->getParameters();
-    if (index < 0 || index >= params.size()) return;
-    params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
-    h->poked.store(true, std::memory_order_release);
+    if (index < 0 || index >= h->instance->getParameters().size()) return;
+    h->set_by_hand(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
 }
 
 bool PluginRack::param_values(unsigned entry, std::vector<float>& out) const {

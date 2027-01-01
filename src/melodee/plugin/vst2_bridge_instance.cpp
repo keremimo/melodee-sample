@@ -441,6 +441,15 @@ void Vst2BridgeInstance::releaseResources()
     active = false;
 }
 
+bool Vst2BridgeInstance::queueParameter (int index, float value)
+{
+    for (uint32_t n = 0; n < queuedCount; ++n) // the newest of one parameter's values only
+        if (queued[n].index == index) { queued[n].value = value; return true; }
+    if (queuedCount == queued.size()) return false;
+    queued[queuedCount++] = { index, value };
+    return true;
+}
+
 void Vst2BridgeInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     const std::lock_guard<InheritingMutex> held (connection->lock);
@@ -460,6 +469,9 @@ void Vst2BridgeInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& m
         std::memcpy (event.data, metadata.data, (size_t) metadata.numBytes);
     }
     shared->numEvents = count;
+    std::copy (queued.begin(), queued.begin() + queuedCount, shared->params);
+    shared->numParamChanges = queuedCount;
+    queuedCount = 0;
     shared->frames = (uint32_t) frames;
     const auto time = hostTime (getPlayHead());
     shared->time = { (double) time.samples, time.ppq, time.barStart, time.bpm, time.loopStart, time.loopEnd,
