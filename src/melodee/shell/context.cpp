@@ -39,6 +39,7 @@
 #include "melodee/model/project_file.h"
 #include "melodee/model/scene_links.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/plugin/plugin_users.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/record_place.h"
@@ -2374,6 +2375,27 @@ void Context::notice(ui::Icon glyph, const std::string& words, const std::string
 void Context::undo_notice(ui::Icon glyph, const std::string& words, UiState::NoticeUndo kind) {
     notice(glyph, words);
     ui.notice_undo = kind;
+}
+
+// Every write of a plug-in parameter: a frozen track's ask first, the write, the cards showing it.
+bool Context::set_plugin_param(const PluginParamTarget& target, int value, ParamSource source) {
+    (void)source;
+    if (!plugins || target.entry >= max_plugins) return false;
+    value = std::clamp(value, 0, plugin_param_max);
+    for (unsigned t = 0; t < track_count; ++t) // the track whose sound holds it (a bus's, the master's: none)
+        if (each_track_plugin(project, t, [&](unsigned e) { return e == target.entry; })) {
+            if (frozen_edit(UndoScope {UndoScope::Kind::Sound, uint8_t(t), 0})) return false;
+            break;
+        }
+    // feature/plugin-motion: the undo step and Motion recording go here (PLUGIN-MOTION-DESIGN.md §4).
+    if (!plugins->write(target, value)) return false;
+    auto& panel = ui.plugin_panel;
+    if (panel.entry == target.entry) {
+        for (auto& card : panel.params) if (card.used && card.index == target.index) card.value = int16_t(value);
+        for (auto& card : panel.window) if (card.used && card.index == target.index) card.value = int16_t(value);
+    }
+    dirty = true; // the cards read it back at the panel's next tick
+    return true;
 }
 
 void Context::restore_pattern(unsigned t, unsigned p, const Pattern& value) {

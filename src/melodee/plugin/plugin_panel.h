@@ -30,6 +30,8 @@ struct PluginPanelParam {
     int16_t value = 0;  // 0..1000 of its range
     int16_t initial = 0; // its default, 0..1000 (Erase + pot)
     uint16_t steps = 0;  // the values it takes when fewer than plugin_param_max (Shift + wheel steps by one), else 0
+    int32_t index = -1;  // its index in the plug-in
+    char id[48] {};      // its stable id (PluginParamTarget::id)
 };
 
 struct PluginPanel {
@@ -150,6 +152,17 @@ struct DrumVoices {
 };
 
 constexpr int plugin_param_max = 1000; // a card's range for a plug-in parameter
+
+// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, its index in the plug-in and its
+// stable id (getParameterID, as page files name it), which finds it again where the index no longer holds it.
+struct PluginParamTarget {
+    uint8_t entry = 0xff;
+    int32_t index = -1;
+    std::string id, name;
+};
+// Who writes it: a card's pot (K1-K3, the fader), the plug-in's own screen, a companion screen, a controller's
+// plug-in encoders, a learned mapping.
+enum class ParamSource : uint8_t { Card, Screen, Companion, Controller, Mapping };
 // A plug-in card's binding id: the entry and the parameter's place in the plug-in's list of shown ones.
 constexpr int32_t plugin_binding(unsigned entry, unsigned shown) { return int32_t(entry << 16 | shown); }
 constexpr unsigned plugin_binding_entry(int32_t id) { return unsigned(id) >> 16; }

@@ -310,26 +310,10 @@ void Context::restore_let_go(Edit& e, bool after) {
 }
 
 void Context::set_plugin_param(int32_t id, int value) {
-    if (!plugins) return;
-    unsigned entry = plugin_binding_entry(id), shown = plugin_binding_shown(id);
-    auto& panel = ui.plugin_panel;
-    if (plugin_binding_indexed(id)) { // a companion screen's own edit (plugin/companion_screen.h), by its index
-        plugins->set_param_index(entry, plugins->live_generation(entry), int(shown - plugin_index_slot), value);
-        dirty = true; // K1-K3's cards read it back at the panel's next tick
-        return;
-    }
-    if (shown >= plugin_screen_slot) { // one of the three its own screen names
-        unsigned k = shown - plugin_screen_slot;
-        plugins->set_screen_param(entry, k, value);
-        if (panel.entry == entry && panel.screen && k < 3) panel.params[k].value = int16_t(std::clamp(value, 0, plugin_param_max));
-        dirty = true;
-        return;
-    }
-    plugins->set_param(entry, shown, value);
-    if (panel.entry == entry && !panel.screen)
-        for (unsigned k = 0; k < 3; ++k)
-            if (panel.row * 3u + k == shown) panel.params[k].value = int16_t(std::clamp(value, 0, plugin_param_max));
-    dirty = true;
+    const unsigned entry = plugin_binding_entry(id), slot = plugin_binding_shown(id);
+    PluginParamTarget target;
+    if (!plugins || !plugins->target(entry, slot, target)) return;
+    set_plugin_param(target, value, plugin_binding_indexed(id) ? ParamSource::Companion : slot >= plugin_screen_slot ? ParamSource::Screen : ParamSource::Card);
 }
 
 namespace {

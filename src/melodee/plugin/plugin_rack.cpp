@@ -293,6 +293,12 @@ PluginIdentity identity_of(juce::AudioPluginInstance& instance, ClapInstance* cl
     return who;
 }
 
+// A parameter's stable id, as page files name it: the format's own (JUCE's getParameterID), else its index.
+std::string param_id(juce::AudioProcessorParameter* p) {
+    auto* hosted = dynamic_cast<juce::HostedAudioProcessorParameter*>(p);
+    return hosted ? hosted->getParameterID().toStdString() : std::to_string(p->getParameterIndex());
+}
+
 // The pages of the first page file for this plug-in (plugin/page_file.h): the card's Melodee/Plugin Pages folder, its
 // own package, Melodee's library (plugin/page_library.h). Empty: none. Its skin, where it has one, into `skin`
 // (plugin/plugin_skin.h; images from the file's folder, so none from the library). `problems` gets, by file, what
@@ -1178,6 +1184,53 @@ void PluginRack::drum_voices(unsigned entry, DrumVoices& out) const {
     }
 }
 
+bool PluginRack::target(unsigned entry, unsigned slot, PluginParamTarget& out) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(entry);
+    if (!h) return false;
+    int index = -1;
+    std::string label;
+    if (slot >= plugin_screen_slot) { if (h->has_screen && slot - plugin_screen_slot < 3) index = h->screen_controls[slot - plugin_screen_slot]; }
+    else if (slot >= plugin_index_slot) index = int(slot - plugin_index_slot);
+    else {
+        index = h->layout.at(slot);
+        if (slot < h->layout.labels.size()) label = h->layout.labels[slot];
+    }
+    const auto& params = h->instance->getParameters();
+    if (index < 0 || index >= params.size()) return false;
+    out.entry = uint8_t(entry);
+    out.index = index;
+    out.id = param_id(params[index]);
+    out.name = label.empty() ? params[index]->getName(64).trim().toStdString() : label;
+    return true;
+}
+
+bool PluginRack::write(const PluginParamTarget& target, int value) {
+    std::lock_guard<std::mutex> held(lock);
+    auto* h = live_ready(target.entry);
+    if (!h) return false;
+    const auto& params = h->instance->getParameters();
+    int index = target.index;
+    if (!target.id.empty() && (index < 0 || index >= params.size() || param_id(params[index]) != target.id)) {
+        index = -1; // the plug-in changed its list: its id finds it
+        for (int n = 0; n < params.size() && index < 0; ++n) if (param_id(params[n]) == target.id) index = n;
+    }
+    if (index < 0 || index >= params.size()) return false;
+    params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
+    h->poked.store(true, std::memory_order_release); // a companion's draws what it plays; an idle one runs its block
+    return true;
+}
+
+// The entry's live handle when its parameters can be read: ready, and not a dead 32-bit bridge. Caller holds lock.
+PluginHandle* PluginRack::live_ready(unsigned entry) {
+    if (entry >= max_plugins) return nullptr;
+    const auto& e = entries[entry];
+    auto* h = e.live;
+    if (!h || e.status != PluginStatus::Ready) return nullptr;
+    if (auto* bridged = dynamic_cast<Vst2BridgeInstance*>(h->instance.get()); bridged && bridged->bridgeDied()) return nullptr;
+    return h;
+}
+
 void PluginRack::panel(unsigned entry, unsigned row, PluginPanel& out) const {
     out = {};
     out.entry = uint8_t(entry);
@@ -1222,7 +1275,11 @@ void PluginRack::panel(unsigned entry, unsigned row, PluginPanel& out) const {
         if (index < 0 || index >= params.size()) return; // a page's last row, not full
         auto* p = params[index];
         card.used = true;
-        std::string name = label.empty() ? p->getName(int(sizeof(card.name) - 1)).trim().toStdString() : label;
+        card.index = index;
+        put(card.id, sizeof(card.id), param_id(p));
+        // Trim before the cut, as find_mapped() builds the name: getName(47).trim() would let a leading space eat
+        // a character at the card's limit, and the learned name would not match the control's.
+        std::string name = label.empty() ? p->getName(64).trim().toStdString() : label;
         put(card.name, sizeof(card.name), name);
         float v = p->getValue();
         put(card.text, sizeof(card.text), tidy(p->getText(v, 64).trim().toStdString()));
@@ -1308,30 +1365,6 @@ std::shared_ptr<const PluginSkin> PluginRack::skin(unsigned entry) const {
     std::lock_guard<std::mutex> held(lock);
     const auto& e = entries[entry];
     return e.live && e.status == PluginStatus::Ready ? e.live->skin : nullptr;
-}
-
-void PluginRack::set_param(unsigned entry, unsigned shown_index, int value) {
-    if (entry >= max_plugins) return;
-    std::lock_guard<std::mutex> held(lock);
-    auto* h = entries[entry].live;
-    if (!h) return;
-    int index = h->layout.at(shown_index);
-    if (index < 0 || index >= h->instance->getParameters().size()) return;
-    auto* p = h->instance->getParameters()[index];
-    float v = std::clamp(value, 0, plugin_param_max) / float(plugin_param_max);
-    p->setValue(v);
-}
-
-void PluginRack::set_screen_param(unsigned entry, unsigned k, int value) {
-    if (entry >= max_plugins || k >= 3) return;
-    std::lock_guard<std::mutex> held(lock);
-    auto* h = entries[entry].live;
-    if (!h || !h->has_screen) return;
-    int index = h->screen_controls[k];
-    const auto& params = h->instance->getParameters();
-    if (index < 0 || index >= params.size()) return;
-    params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
-    if (h->companion) h->poked.store(true, std::memory_order_release); // a companion's draws what it plays
 }
 
 void PluginRack::set_param_index(unsigned entry, uint32_t generation, int index, int value) {

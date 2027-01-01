@@ -116,15 +116,21 @@ public:
     // `state`, whichever plug-in the project names for it then.
     void restore(unsigned entry, std::vector<uint8_t> state);
 
+    // The parameter a card's binding slot names (plugin_binding_shown(): a shown slot, plugin_screen_slot + k or
+    // plugin_index_slot + index); false when none.
+    bool target(unsigned entry, unsigned slot, PluginParamTarget& out);
+    // Context::set_plugin_param's write, 0..plugin_param_max: found again by its id where the index no longer holds
+    // it; false when gone.
+    bool write(const PluginParamTarget& target, int value);
+
     // MIDI thread: the panel for `entry` with row `row` of its parameters on
     // K1-K3; a parameter by its place among the shown ones, 0..plugin_param_max.
     void panel(unsigned entry, unsigned row, PluginPanel& out) const;
-    void set_param(unsigned entry, unsigned shown, int value);
     // A plug-in's own screen (plugin/plugin_screen.h). MIDI thread: screen_view() each tick, the page in view (entry
     // no_plugin: none); screen_input() an input on that page (told first with screen_view()), handed to the plug-in by
     // the screen thread once that page's first whole frame is drawn, in order, and dropped if another page comes into
     // view first; false when not taken (not the page in view, or a flood), so the shell may use it.
-    // set_screen_param() a value for the parameter its screen puts on K`k`. screen_picture(): the newest picture of
+    // screen_picture(): the newest picture of
     // the screen in view, null none (any thread). panel() gives `screen` once the plug-in has drawn and named K1-K3.
     // screen_settled(): every input and name handed on (or dropped) and a frame drawn after them; screen_frames():
     // the frames drawn so far, changed or not (any thread; for tests, to know a page has gone on).
@@ -153,7 +159,6 @@ public:
     // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
     // Melodee, or it is not open. Any thread.
     bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
-    void set_screen_param(unsigned entry, unsigned k, int value);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
@@ -299,6 +304,8 @@ private:
     bool keep_state(Entry& entry, std::chrono::steady_clock::time_point until, bool wait = true);
     void retry_put_off();                           // sleeps and openings again put off, when their time comes
     void idle_plugins();                            // CLAP plug-ins' main-thread requests
+    // entries[entry].live when its parameters can be read (ready, not a dead 32-bit bridge); caller holds lock.
+    PluginHandle* live_ready(unsigned entry);
     void write_page_problems(const std::string& top); // the page files' problems on the card (plugin/page_file.h)
     void write_screen_problems(const std::string& top); // the companion screens' (plugin/companion_package.h)
     void find_companion(PluginHandle& handle, const PluginFile& file, const std::string& top, const std::string& stage);

@@ -419,6 +419,9 @@ public:
     // The header's job pill (shell/job_pill.cpp), each tick after the jobs' own ticks: the job that runs, from the
     // state that is set while it runs, so it is on from its start to its end, whichever way it ends.
     void job_tick();
+    // Every write of a plug-in parameter (0..plugin_param_max): the frozen track hosting it asks first; then the write
+    // and the cards. False when it did not write.
+    bool set_plugin_param(const PluginParamTarget& target, int value, ParamSource source);
     void delete_pad(unsigned kit);                           // Erase + pad on a kit, stopped: the pad empty
     void close_pad_gap(unsigned kit);                        // Erase + an empty pad, stopped: the pads after it down one, through its bank and the next
     void erase_pad_notes(unsigned kit);                      // recording, stopped: its notes out of the pattern, one edit
@@ -536,7 +539,7 @@ public:
     void see_plugin_rows(const std::vector<PluginFile>& files, bool note_fx);      // keeps the MIDI FX list's rows as seen
     void plugin_list_asked();                 // another list in PLUG-INS: the cursor on its first row, none of the old ones left
     int plugin_row_seen(const std::vector<PluginFile>& files, bool note_fx) const; // the row under the cursor (seen_row()), -1 none
-    void set_plugin_param(int32_t id, int value);
+    void set_plugin_param(int32_t id, int value); // a card's binding (plugin/plugin_panel.h): set_plugin_param(target)
     void open_plugin_presets(unsigned entry); // PRESETS for that plug-in; B1 there comes back here
     void toggle_plugin_transport(unsigned entry); // TRANSPORT on or off for that plug-in (PluginRef::transport)
     void choose_plugin_program(int index);    // that program, by its place in the plug-in's list (Stage's wheel)

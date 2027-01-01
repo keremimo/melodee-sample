@@ -9873,6 +9873,13 @@ void xpl_presets() {
     CHECK(!same_preset_name("SYN Analog Brass Sectiq", "SYN Analog Brass Section"));
 }
 
+// A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
+void plugin_binding_keys() {
+    const Binding a {Binding::Kind::PluginParam, plugin_binding(0, 0), 0, plugin_param_max, 0};
+    const Binding b {Binding::Kind::PluginParam, plugin_binding(1, 0), 0, plugin_param_max, 0};
+    CHECK(a.key(0) != b.key(0));
+}
+
 // A plug-in's pages (plugin/plugin_pages.h): each page's parameters in rows of three on K1-K3, a page's last row
 // filled with -1, so no row holds two pages; groups make pages, with MAIN for the parameters outside any group.
 void plugin_page_layout() {
@@ -18148,6 +18155,7 @@ int main() {
     plugin_json();
     xpl_presets();
     plugin_page_layout();
+    plugin_binding_keys();
     page_files();
     companion_packages();
     synths_as_plugins();
