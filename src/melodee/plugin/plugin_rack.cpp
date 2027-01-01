@@ -1257,16 +1257,17 @@ bool PluginRack::target(unsigned entry, unsigned slot, PluginParamTarget& out) {
     const auto& params = h->instance->getParameters();
     if (index < 0 || index >= params.size()) return false;
     out.entry = uint8_t(entry);
+    out.generation = h->generation;
     out.index = index;
     out.id = param_id(params[index]);
     out.name = label.empty() ? params[index]->getName(64).trim().toStdString() : label;
     return true;
 }
 
-bool PluginRack::write(const PluginParamTarget& target, int value) {
+bool PluginRack::write(const PluginParamTarget& target, int value, int* written) {
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(target.entry);
-    if (!h) return false;
+    if (!h || h->generation != target.generation) return false;
     const auto& params = h->instance->getParameters();
     int index = target.index;
     if (!target.id.empty() && (index < 0 || index >= params.size() || param_id(params[index]) != target.id)) {
@@ -1276,6 +1277,7 @@ bool PluginRack::write(const PluginParamTarget& target, int value) {
     if (index < 0 || index >= params.size()) return false;
     params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
     h->poked.store(true, std::memory_order_release); // a companion's draws what it plays; an idle one runs its block
+    if (written) *written = index;
     return true;
 }
 

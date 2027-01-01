@@ -2440,11 +2440,12 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
             break;
         }
     // feature/plugin-motion: the undo step and Motion recording go here (PLUGIN-MOTION-DESIGN.md §4).
-    if (!plugins->write(target, value)) return false;
+    int index = -1;
+    if (!plugins->write(target, value, &index)) return false;
     auto& panel = ui.plugin_panel;
     if (panel.entry == target.entry) {
-        for (auto& card : panel.params) if (card.used && card.index == target.index) card.value = int16_t(value);
-        for (auto& card : panel.window) if (card.used && card.index == target.index) card.value = int16_t(value);
+        for (auto& card : panel.params) if (card.used && card.index == index) card.value = int16_t(value);
+        for (auto& card : panel.window) if (card.used && card.index == index) card.value = int16_t(value);
     }
     dirty = true; // the cards read it back at the panel's next tick
     return true;

@@ -134,8 +134,8 @@ public:
     // plugin_index_slot + index); false when none.
     bool target(unsigned entry, unsigned slot, PluginParamTarget& out);
     // Context::set_plugin_param's write, 0..plugin_param_max: found again by its id where the index no longer holds
-    // it; false when gone.
-    bool write(const PluginParamTarget& target, int value);
+    // it; `written` the index it found. False when gone or the plug-in is another generation's.
+    bool write(const PluginParamTarget& target, int value, int* written = nullptr);
 
     // MIDI thread: the panel for `entry` with row `row` of its parameters on
     // K1-K3; a parameter by its place among the shown ones, 0..plugin_param_max.

@@ -155,10 +155,12 @@ struct DrumVoices {
 
 constexpr int plugin_param_max = 1000; // a card's range for a plug-in parameter
 
-// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, its index in the plug-in and its
-// stable id (getParameterID, as page files name it), which finds it again where the index no longer holds it.
+// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, the generation of the plug-in it was
+// found in, its index in the plug-in and its stable id (getParameterID, as page files name it), which finds it again
+// where the index no longer holds it.
 struct PluginParamTarget {
     uint8_t entry = 0xff;
+    uint32_t generation = 0;
     int32_t index = -1;
     std::string id, name;
 };
