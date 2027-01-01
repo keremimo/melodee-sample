@@ -80,8 +80,8 @@ for encoders/faders and the buttons, channel 1 for DAW pads, channel 10 for
 DAW Drum pads; mode reports on channel 7). A Custom mode (the mode report's
 pads 5–8, encoders and faders 6–9) makes that surface the user's: its
 controls send on the MIDI port what Novation Components sets, normal MIDI-in
-takes them, and learned mappings act on their CCs (USER mode, above). The
-mapping, display and LED behavior below is **hardware-unverified**.
+takes them, and learned mappings act on their CCs (USER mode, above). Tested
+on the MPC Sample with a Launchkey MK4.
 
 - **Pads** (DAW mode): pick the selected track's Clip as the MPC's pads do
   (on Launch's bar, kept in the Scene in hand; the playing one green, the one

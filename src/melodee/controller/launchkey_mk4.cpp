@@ -47,7 +47,7 @@ constexpr uint8_t mk4_sysex_header_mini[] {0xF0, 0x00, 0x20, 0x29, 0x02, 0x13};
 // DAW mode on/off and relative-encoder setup use plain messages, not SysEx;
 // queue() preserves the status byte.
 constexpr uint8_t daw_mode_on[] {0x9F, 0x0C, 0x7F}, daw_mode_off[] {0x9F, 0x0C, 0x00}, encoders_relative[] {0xB6, 0x45, 0x7F};
-constexpr uint8_t drum_pads_daw[] {0xB6, 0x54, 0x01}; // Drum-pad DAW input/colours, hardware-unverified.
+constexpr uint8_t drum_pads_daw[] {0xB6, 0x54, 0x01}; // Drum-pad DAW input/colours.
 constexpr uint8_t faders_jump[] {0xB6, 0x46, 0x00}; // DAW Fader Pickup off: a fader sets its value where it sits
 
 // LED palette; palette_index() picks the nearest entry.

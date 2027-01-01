@@ -7,7 +7,7 @@
 
 // Novation Launchkey MK4 (25/37/49/61) and Mini MK4 driver.
 // The DAW USB port is the control surface; the MIDI port uses normal MIDI-in.
-// See docs/CONTROLLERS.md for the control map; hardware behavior is unverified.
+// See docs/CONTROLLERS.md for the control map.
 namespace melodee {
 namespace controller {
 
