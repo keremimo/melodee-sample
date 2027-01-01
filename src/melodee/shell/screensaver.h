@@ -13,6 +13,10 @@
 namespace melodee::screensaver {
 
 constexpr std::array<uint8_t, 6> minutes {{0, 1, 2, 5, 10, 30}}; // Settings' choices, 0 Off
+
+// Settings > SCREEN's Auto sleep: what happens once the screensaver has been showing - index 0 Off (no auto sleep),
+// 1 With saver (suspend as the screensaver shows), other values: how many minutes after the screensaver MPC suspends.
+constexpr std::array<uint8_t, 6> sleep_after {{0, 0, 5, 15, 30, 60}}; // extra minutes past the saver (0: with it)
 constexpr int64_t speed_x = 34, speed_y = 26;                     // px a second, so milli-px a millisecond
 
 // Whether it shows: a choice of minutes (not Off) since the last control or MIDI note, and nothing busy (the

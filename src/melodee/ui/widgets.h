@@ -100,8 +100,10 @@ struct KeyTile {
     juce::Colour colour = colour::text;
     bool off = false;    // it would do nothing here: dim
     bool danger = false; // a loss (it asks first): its glyph and word in REC
+    bool caret = true;   // the triangle up to its soft key; false when the tile has no key (wheel + Push only)
 };
 void key_tiles(Paint& p, const std::array<KeyTile, 3>& tiles, float y = zone::picture_y + 12, float h = 116);
+void key_tiles4(Paint& p, const std::array<KeyTile, 4>& tiles, float y = zone::picture_y + 12, float h = 116); // four choices: narrower tiles
 
 // A carousel: choices as cards in one row, the one lit big in the middle, its neighbours a size smaller at the
 // edges (their words fading out before the screen's edge, the glyph kept), a dot each under them. The wheel moves along

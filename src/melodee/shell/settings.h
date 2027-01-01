@@ -40,7 +40,7 @@ inline const char* takeover_name(Takeover t) {
 struct Settings {
     enum Row : uint8_t { Palette, PadResponse, PadPressure, PadLights, KnobTakeover, KnobFxTakeover, FaderTakeover, DoubleSeq, CaptureBars, CaptureQuantize,
                          Screen, PlaceBarRow, SampleRate,
-                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, StickGesture, KeyRepeat, HintBar, MetronomeSound, PadColours, Rows };
+                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, SleepRow, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, StickGesture, KeyRepeat, HintBar, MetronomeSound, PadColours, Rows };
     // FEATURES (shell/features.h; Settings' K1): Full shows every page, Basic the stock app's pages plus tracks,
     // plug-ins, the mixer and Song. Full unless the file says Basic: a first install, and a file without the row
     // (from before it, or never saved with a setting changed), start on Full (read()).
@@ -221,6 +221,9 @@ struct Settings {
     // Screensaver art: what bounces, the Melodee logo or the selected track's cover (ui/covers.h: its kit's or
     // keygroup's expansion picture); a track without one shows the logo.
     bool saver_cover = false;
+    // Auto sleep: if > 0, auto suspend is on: 1 suspend when the screensaver would show, other values define how long
+    // to wait after that before suspending. The screensaver itself is not drawn while Auto sleep is on.
+    uint8_t sleep_after = 0;
     // The Expansions folder's order (and any folder listed as it, shell/packs.h): 0 Track type (packs holding the
     // track's kind first, then by name; by name until every pack was read once), 1 Name, 2 Maker (Expansion.xml's
     // <manufacturer>, then name; packs not read yet by name after them). Issue 105.
@@ -268,7 +271,7 @@ struct Settings {
                                     "Fader takeover", "Double Seq", "Capture bars", "Capture quantize", "Brightness", "Place bar", "Sample rate", "Audio buffer", "Recall grab", "Recall gap",
                                     "Recall trim end", "Take auto end", "Auto end after", "Silence below", "Screen mirror", "Resolution", "Frame rate",
                                     "Pad fade", "Tap Tempo light", "Repeat velocity", "Follow", "Font", "Rec quantize", "USB volume",
-                                    "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art", "Launch", "Scenes", "Expansions", "USB host", "Out to", "Out level", "In gain", "Slice fade",
+                                    "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art", "Auto sleep", "Launch", "Scenes", "Expansions", "USB host", "Out to", "Out level", "In gain", "Slice fade",
                                     "Right stick", "Key repeat", "Hint bar", "Metronome", "Pad colours"};
         return names[row % Rows];
     }
@@ -338,6 +341,10 @@ struct Settings {
             unsigned wait = screensaver::minutes[screensaver % screensaver::minutes.size()];
             return wait ? std::to_string(wait) + " min" : std::string("Off");
         }
+        case SleepRow: {
+            unsigned at = sleep_after % screensaver::sleep_after.size();
+            return at == 0 ? std::string("Off") : at == 1 ? std::string("With saver") : "+" + std::to_string(screensaver::sleep_after[at]) + " min";
+        }
         case DirectLevel: { int db = direct_levels[direct_level % direct_levels.size()]; return (db > 0 ? "+" : "") + std::to_string(db) + " dB"; }
         case UsbPort: return usb_port == 1 ? "On" : "Off";
         case UsbDevOut: return usb_dev_out % 3 == 0 ? std::string("Jacks") : usb_dev_out % 3 == 2 ? std::string("Both") : usb_dev_name[0] ? usb_dev() : std::string("Device");
@@ -401,6 +408,7 @@ struct Settings {
         case FileSharingRow: file_sharing = !file_sharing; break;
         case ScreensaverArt: saver_cover = !saver_cover; break;
         case ScreensaverRow: screensaver = uint8_t(step_in(screensaver % screensaver::minutes.size(), unsigned(screensaver::minutes.size()), way)); break;
+        case SleepRow: sleep_after = uint8_t(step_in(sleep_after % screensaver::sleep_after.size(), unsigned(screensaver::sleep_after.size()), way)); break;
         case DirectLevel: direct_level = uint8_t(step_in(direct_level % direct_levels.size(), unsigned(direct_levels.size()), way)); break;
         case UsbDevOut: usb_dev_out = uint8_t(step_in(usb_dev_out % 3u, 3, way)); break;
         case UsbDevLevel: usb_dev_level = int8_t(std::clamp(int(usb_dev_level) + (way < 0 ? -1 : 1), usb_level_min, usb_level_max)); break;
@@ -426,6 +434,7 @@ struct Settings {
         case CaptureBars: return unsigned(capture_lengths.size());
         case Screen: return 9;
         case ScreensaverRow: return unsigned(screensaver::minutes.size());
+        case SleepRow: return unsigned(screensaver::sleep_after.size());
         case SampleRate: return unsigned(rates.size());
         case AudioBuffer: return unsigned(buffers.size());
         case RecallLength: return SamplingPrefs::length_count;
@@ -501,6 +510,7 @@ struct Settings {
         case FileSharingRow: return file_sharing;
         case ScreensaverArt: return saver_cover;
         case ScreensaverRow: return screensaver % screensaver::minutes.size();
+        case SleepRow: return sleep_after % screensaver::sleep_after.size();
         case DirectLevel: return direct_level % direct_levels.size();
         case UsbPort: return usb_port % 2u;
         case UsbDevOut: return usb_dev_out % 3u;
@@ -564,6 +574,7 @@ struct Settings {
         case FileSharingRow: file_sharing = n; break;
         case ScreensaverArt: saver_cover = n; break;
         case ScreensaverRow: screensaver = uint8_t(n); break;
+        case SleepRow: sleep_after = uint8_t(n); break;
         case DirectLevel: direct_level = uint8_t(n); break;
         case UsbPort: usb_port = uint8_t(n); break;
         case UsbDevOut: usb_dev_out = uint8_t(n % 3); break;
@@ -626,7 +637,7 @@ struct Settings {
             << "\nsilence_db=" << sampling.silence_db()
             << "\naudio_rate=" << audio_rate << "\naudio_periods=" << int(audio_periods) << "\nusb_volume=" << int(usb_full) << "\nusb_direct=" << int(usb_direct) << "\nusb_out=" << int(usb_submixes) << "\ndirect_level=" << int(direct_level)
             << "\nscreen_mirror=" << int(mirror) << "\nmirror_size=" << int(mirror_size) << "\nmirror_fps=" << int(mirror_fps)
-            << "\nfile_sharing_on=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nshelf_order=" << int(shelf_order)
+            << "\nfile_sharing_on=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nauto_sleep=" << int(sleep_after) << "\nshelf_order=" << int(shelf_order)
             << "\nscale_keys=" << int(scale_keys) << '\n';
         if (stock_levels_scale) out << "stock_levels_scale=" << int(stock_levels_scale) << '\n';
         if (stock_levels_origin != 3) out << "stock_levels_origin=" << int(stock_levels_origin) << '\n';
@@ -755,6 +766,7 @@ struct Settings {
                 }
             }
             else if (key == "screensaver_art") saver_cover = value != 0;
+            else if (key == "auto_sleep") sleep_after = uint8_t(std::clamp(value, 0, int(screensaver::sleep_after.size()) - 1));
             else if (key == "shelf_order") shelf_order = uint8_t(std::clamp(value, 0, 2));
             else if (key == "screensaver") screensaver = uint8_t(std::clamp(value, 0, int(screensaver::minutes.size()) - 1));
             else if (key == "mirror_size") mirror_size = uint8_t(std::clamp(value, 0, int(ScreenMirror::size_count) - 1)); // 1920 x 1440 and up: 1280 x 960

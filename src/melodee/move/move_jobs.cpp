@@ -618,7 +618,7 @@ bool MoveLayer::key_job(Job job, const Use& u, const Where& w, uint32_t now) {
     case J::TypeCancel: look(now, [](Context& c) { c.cancel_name(); }); return true;
     case J::Quit: // Shift + Back: back to the device's own app (Ableton's Move app), as the Exit sheet's LEAVE does it:
         // stopped, the project saved first (where autosave is on), then away. The sheet opened on LEAVE, and its push.
-        look(now, [](Context& c) { c.ui.exit_open = true; c.ui.exit_asked = false; c.ui.exit_off = false; c.ui.exit_pick = 2; });
+        look(now, [](Context& c) { c.ui.exit_open = true; c.ui.exit_asked = false; c.ui.exit_off = false; c.ui.exit_pick = 3; }); // MPC APP is the fourth pick now
         tap_unshifted(int(B::WheelPush), now);
         return true;
     case J::ShiftSteps: case J::ShiftLock: case J::Uppercase: return true; // Shift as it is

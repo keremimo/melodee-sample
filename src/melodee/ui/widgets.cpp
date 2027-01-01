@@ -125,19 +125,23 @@ void star(Paint& p, float cx, float cy, float r, juce::Colour c) {
     p.g.setColour(c); p.g.fillPath(path);
 }
 
-void key_tiles(Paint& p, const std::array<KeyTile, 3>& tiles, float y, float h) {
-    float column = zone::width / 3.0f;
+template <size_t N>
+static void key_tiles_n(Paint& p, const std::array<KeyTile, N>& tiles, float y, float h) {
+    float column = zone::width / float(N);
+    const float margin = N == 4 ? 4 : 6; // smaller gaps for narrower tiles
     for (size_t n = 0; n < tiles.size(); ++n) {
         const auto& t = tiles[n];
         if (t.icon == Icon::None) continue;
-        float x = n * column + 6, w = column - 12, cx = x + w / 2;
+        float x = n * column + margin, w = column - 2 * margin, cx = x + w / 2;
         auto ground = t.primary && !t.off ? colour::raised : colour::panel;
         auto ink = t.off ? colour::dim : t.danger ? colour::rec : t.primary ? t.colour : colour::mid;
         auto sub_ink = t.off ? colour::dim : colour::mid;
         p.fill(x, y, w, h, ground, 6);
-        juce::Path caret; // up to its key, in the tile's own ground
-        caret.addTriangle(cx - 5, y + 0.5f, cx, y - 5, cx + 5, y + 0.5f);
-        p.g.setColour(ground); p.g.fillPath(caret);
+        if (t.caret) { // up to its key, in the tile's own ground
+            juce::Path caret;
+            caret.addTriangle(cx - 5, y + 0.5f, cx, y - 5, cx + 5, y + 0.5f);
+            p.g.setColour(ground); p.g.fillPath(caret);
+        }
         icon(p, t.icon, cx - 13, y + 26, 26, ink, 1.4f);
         if (t.big.isNotEmpty()) {
             auto big = plain(ink, type::value, Weight::SemiBold);
@@ -151,6 +155,9 @@ void key_tiles(Paint& p, const std::array<KeyTile, 3>& tiles, float y, float h) 
         }
     }
 }
+
+void key_tiles(Paint& p, const std::array<KeyTile, 3>& tiles, float y, float h) { key_tiles_n(p, tiles, y, h); }
+void key_tiles4(Paint& p, const std::array<KeyTile, 4>& tiles, float y, float h) { key_tiles_n(p, tiles, y, h); }
 
 void carousel(Paint& p, const std::vector<CarouselCard>& cards, float position, juce::Colour accent, float y, float h) {
     if (cards.empty()) return;

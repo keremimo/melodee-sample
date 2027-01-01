@@ -3309,7 +3309,7 @@ const Preview previews[] {
          s.ui.ask = UiState::Ask::LoadLoses; s.ui.ask_target = 3;
      }},
     {"exitunsaved", [](Shell&, Snapshot& s) {
-         s.ui.page = PageId::Stage; s.ui.exit_open = true; s.ui.exit_pick = 1; s.ui.settings.autosave = false; s.dirty = true;
+         s.ui.page = PageId::Stage; s.ui.exit_open = true; s.ui.exit_pick = 2; s.ui.settings.autosave = false; s.dirty = true;
          s.projects.root = "/media/card/Melodee/Projects"; s.project_path = "/media/card/Melodee/Projects/Song.mldp";
      }},
     // Parity phase 10: another project's sheet with Load kit, New project asking first.
