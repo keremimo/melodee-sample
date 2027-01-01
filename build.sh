@@ -48,9 +48,12 @@ elif docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
     AS_USER=""
 else
     AS_USER="--user $(id -u):$(id -g) -e HOME=/tmp"
-    if [ -d build ] && [ -n "$(find build ! -user "$(id -u)" -print -quit)" ]; then
-        echo "build.sh: build/ has files an earlier build made as root: sudo chown -R $(id -u):$(id -g) build" >&2
-        exit 1
+    if [ -d build ]; then
+        foreign=$(find build ! -user "$(id -u)" -print -quit) # a failing find stops the script (set -e)
+        if [ -n "$foreign" ]; then
+            echo "build.sh: build/ has files an earlier build made as root: sudo chown -R $(id -u):$(id -g) build" >&2
+            exit 1
+        fi
     fi
 fi
 # shellcheck disable=SC2086 # AS_USER is several arguments
