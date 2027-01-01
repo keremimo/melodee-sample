@@ -232,11 +232,11 @@ std::vector<ModuleLine> module_lines(const ManagerState& state, const ModuleStat
     if (!module.description.empty()) out.push_back({Kind::Text, module.description});
     // Files of its own it needs (samples, sound fonts), or may be given, and where they go.
     const char* folder = schwung::folder_of(module.type);
-    if (!module.requires.empty() && folder && module.support != Support::MoveOnly) {
+    if (!module.requires_text.empty() && folder && module.support != Support::MoveOnly) {
         size_t after = 0;
-        const bool optional = starts_optional(module.requires, after);
+        const bool optional = starts_optional(module.requires_text, after);
         std::string where = std::string("Melodee/Schwung/modules/") + folder + "/" + module.id + "/";
-        out.push_back({Kind::Note, (optional ? "Files you can add: " : "Needs files of your own: ") + module_sentence(module.requires.substr(after)) +
+        out.push_back({Kind::Note, (optional ? "Files you can add: " : "Needs files of your own: ") + module_sentence(module.requires_text.substr(after)) +
                                        " They go in " + where + (module.installed ? "" : ", once it is installed.")});
     }
     if (module.python)
