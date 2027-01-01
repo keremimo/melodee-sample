@@ -1034,7 +1034,7 @@ std::shared_ptr<schwung::ManagerState> modules_demo() {
     st->modules.back().update = true;
     add("sound-fonts", "Sound Fonts", "sound_generator", "0.4.2", "Demo Instruments (port: Demo Lab)",
         "Plays General MIDI sound fonts: pianos, strings, drums and more, from one .sf2 file. Each preset of the font is "
-        "a program, picked on PRESETS; the pads play its drum kit where it has one.").requires =
+        "a program, picked on PRESETS; the pads play its drum kit where it has one.").requires_text =
         ".sf2 soundfont files (place in module's soundfonts/ folder)";
     auto& radio = add("web-radio", "Web Radio", "sound_generator", "0.6.0", "Demo Lab",
                       "Plays streams and tracks found on the web by name, into the track as an instrument.");
@@ -1044,7 +1044,7 @@ std::shared_ptr<schwung::ManagerState> modules_demo() {
     installed(st->modules.back(), "2.0.1");
     st->modules.back().needed_by = {"echo-sync"};
     add("hall-reverb", "Hall Reverb", "audio_fx", "2.1.0", "Demo Effects", "Large halls and plates, with a shimmer.");
-    add("amp-model", "Amp Model", "audio_fx", "0.9.0", "Demo Effects", "Guitar amps and pedals captured as models.").requires =
+    add("amp-model", "Amp Model", "audio_fx", "0.9.0", "Demo Effects", "Guitar amps and pedals captured as models.").requires_text =
         ".nam model files (free models at tonehunt.org and tone3000.com)";
     auto& glitch = add("glitch", "Glitch", "audio_fx", "1.0.0", "Demo Lab", "Stutters, reverses and repitches slices of the sound.");
     glitch.min_host = "9.0.0"; glitch.support = schwung::Support::NotWorking;

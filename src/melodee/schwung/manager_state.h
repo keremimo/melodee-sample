@@ -14,7 +14,7 @@
 namespace schwung {
 
 struct ModuleState {
-    std::string id, name, description, author, type, subcategory, repo, branch, asset, min_host, requires, latest, published;
+    std::string id, name, description, author, type, subcategory, repo, branch, asset, min_host, requires_text, latest, published;
     std::vector<std::string> tags, needs, needed_by; // needs: modules it installs first; needed_by: installed ones needing it
     bool in_catalog = false, installed = false, update = false;
     std::string installed_version;

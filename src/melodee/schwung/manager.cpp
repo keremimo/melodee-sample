@@ -1178,7 +1178,7 @@ ManagerState Manager::state() {
         ModuleState one;
         one.id = m.id; one.name = m.name; one.description = m.description; one.author = m.author; one.type = m.type;
         one.subcategory = m.subcategory; one.repo = m.repo; one.branch = m.branch; one.asset = m.asset;
-        one.min_host = m.min_host; one.requires = m.requires_text; one.tags = m.tags; one.needs = m.needs;
+        one.min_host = m.min_host; one.requires_text = m.requires_text; one.tags = m.tags; one.needs = m.needs;
         one.latest = m.latest; one.published = m.published;
         one.in_catalog = listed;
         one.installed = here != nullptr;
@@ -1283,7 +1283,7 @@ std::string state_json(const ManagerState& now) {
         one->setProperty("branch", str(m.branch));
         one->setProperty("asset", str(m.asset));
         one->setProperty("min_host", str(m.min_host));
-        one->setProperty("requires", str(m.requires));
+        one->setProperty("requires", str(m.requires_text));
         one->setProperty("tags", strs(m.tags));
         one->setProperty("needs", strs(m.needs));
         one->setProperty("latest", str(m.latest));
