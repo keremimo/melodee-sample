@@ -162,6 +162,19 @@ struct ChopState {
     }
 };
 
+// A plug-in's Motion rows' user values (0..plugin_lane_max), each with its parameter (PluginLane's who and id), kept
+// with its state, which may hold Motion's (Context::plugin_bases).
+struct PluginBase {
+    std::string who, id;
+    int16_t base = 0;
+};
+using PluginBases = std::vector<PluginBase>;
+inline size_t plugin_bases_bytes(const PluginBases& bases) {
+    size_t n = 0;
+    for (const auto& b : bases) n += sizeof(PluginBase) + b.who.size() + b.id.size();
+    return n;
+}
+
 // A plug-in picked over one in use (shell/plugin_jobs.cpp): the entry's plug-in on either side and its state. The
 // side an undo or redo leaves takes the plug-in's state as it is then (Context::swap_plugin), so each comes back as
 // it was last heard.
@@ -169,6 +182,7 @@ struct PluginSwap {
     uint8_t entry = 0;
     PluginRef before, after;
     std::vector<uint8_t> state_before, state_after;
+    PluginBases bases_before, bases_after;
 };
 
 // A plug-in an edit let go of (an effect erased, a track or a kit pad cleared): its entry, the plug-in it named and its
@@ -178,6 +192,7 @@ struct KeptPlugin {
     uint8_t entry = 0;
     PluginRef ref;
     std::vector<uint8_t> state;
+    PluginBases bases;
 };
 
 // A sequence: its name, tempo and colour, and what it keeps for each track (model/scene_links.h): CAPTURE and ERASE
@@ -283,8 +298,10 @@ inline size_t edit_bytes(const Edit& e) {
        + (e.chop_before ? sizeof(ChopState) : 0) + (e.chop_after ? sizeof(ChopState) : 0);
     n += (e.note_fx_before ? sizeof(NoteFxChain) : 0) + (e.note_fx_after ? sizeof(NoteFxChain) : 0);
     n += (e.effects_before ? sizeof(MixEffects) : 0) + (e.effects_after ? sizeof(MixEffects) : 0);
-    if (e.plugin) n += sizeof(PluginSwap) + e.plugin->state_before.size() + e.plugin->state_after.size();
-    for (const auto& k : e.kept_plugins) n += sizeof(KeptPlugin) + k.state.size();
+    if (e.plugin)
+        n += sizeof(PluginSwap) + e.plugin->state_before.size() + e.plugin->state_after.size()
+           + plugin_bases_bytes(e.plugin->bases_before) + plugin_bases_bytes(e.plugin->bases_after);
+    for (const auto& k : e.kept_plugins) n += sizeof(KeptPlugin) + k.state.size() + plugin_bases_bytes(k.bases);
     for (const auto& p : e.plugin_params) n += sizeof(PluginParamUndo) + p.id.size();
     for (const auto* j : {e.jams_before.get(), e.jams_after.get()})
         if (j) for (const auto& log : j->jams) n += sizeof(log) + log.bars.size() * sizeof(JamBar);
@@ -315,11 +332,12 @@ public:
     // The edit to take back (or do again), moved to the other list; nullptr when there is none.
     Edit* undo() { return step(undo_, redo_); }
     Edit* redo() { return step(redo_, undo_); }
-    // The newest edit took on `more` bytes after it was kept (a plug-in's state, Context::keep_let_go): counted, and
-    // the oldest steps go while the budget is passed (the newest always stays).
-    void grew(size_t more) {
-        if (undo_.empty()) return;
-        undo_.back().bytes += more;
+    // The newest edit, or `edit` (one kept here, undone or not), took on `more` bytes after it was kept (a plug-in's
+    // state, Context::keep_let_go): counted, and the oldest steps go while the budget is passed (the newest always
+    // stays).
+    void grew(size_t more, Edit* edit = nullptr) {
+        if (!edit && undo_.empty()) return;
+        (edit ? *edit : undo_.back()).bytes += more;
         bytes_ += more;
         while (bytes_ > budget && undo_.size() > 1) { bytes_ -= undo_.front().bytes; undo_.pop_front(); }
     }

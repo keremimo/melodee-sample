@@ -579,6 +579,8 @@ public:
     int plugin_lane_base(int lane, int otherwise) const; // a plug-in lane's user value (lanes.sent), else `otherwise`
     uint32_t lane_turn();                          // a hand turn's place (PluginRack::lane_turn()), 0 no rack
     void forget_plugin_bases(unsigned entry);      // its plug-in opened at a state undo or redo gave: that state's values
+    PluginBases plugin_bases(unsigned entry);      // its rows' user values, kept with its state for undo
+    void restore_plugin_bases(unsigned entry, const PluginBases& bases); // those, set on it once found (none: the state's)
     void keep_plugin_bases();                      // each row's user value into the project, for a save or a print
     struct PluginLanes {
         PluginLaneMap sent {}; // the map the audio thread plays, as sent; its bases the user's values

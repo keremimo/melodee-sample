@@ -117,6 +117,28 @@ void Context::forget_plugin_bases(unsigned entry) {
         if (lanes.user[row].resolved() && lanes.user[row].entry == entry) lanes.user[row] = {};
 }
 
+PluginBases Context::plugin_bases(unsigned entry) {
+    plugin_lanes_map(); // a preset loaded since the last tick: its values
+    PluginBases out;
+    for (unsigned row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) {
+        const auto& lane = project.plugin_lanes[row];
+        const auto& user = lanes.user[row];
+        if (lanes.due[row] ? lane.entry == entry && lane.base >= 0 : user.resolved() && user.entry == entry)
+            out.push_back({lane.who, lane.id, lanes.due[row] ? lane.base : user.base});
+    }
+    return out;
+}
+
+void Context::restore_plugin_bases(unsigned entry, const PluginBases& bases) {
+    forget_plugin_bases(entry);
+    for (const auto& b : bases) // its row now: the same parameter's on the entry
+        if (const int row = plugin_lane_find(project, entry, b.who.c_str(), b.id.c_str()); row >= 0 && unsigned(row) < plugin_lanes) {
+            project.plugin_lanes[size_t(row)].base = b.base;
+            lanes.due.set(size_t(row));
+        }
+    lanes.stale = true;
+}
+
 void Context::keep_plugin_bases() {
     plugin_lanes_map(); // a preset loaded since the last tick: its values
     for (unsigned row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row)

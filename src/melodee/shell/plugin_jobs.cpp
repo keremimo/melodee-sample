@@ -242,6 +242,7 @@ void Context::choose_plugin(const PluginFile& file) {
         made->plugin->entry = uint8_t(entry);
         made->plugin->before = ref;
         made->plugin->state_before = plugins->state(unsigned(entry));
+        made->plugin->bases_before = plugin_bases(unsigned(entry));
     }
     std::snprintf(ref.path, plugin_path_length, "%s", file.path.c_str());
     std::snprintf(ref.name, sizeof(ref.name), "%s", file.name.c_str());
@@ -303,12 +304,18 @@ void Context::swap_plugin(Edit& e, bool after) {
     auto& swap = *e.plugin;
     const unsigned entry = swap.entry % max_plugins;
     if (plugins) (after ? swap.state_before : swap.state_after) = plugins->state(entry); // the side left, as heard now
+    if (plugins) {
+        auto& left = after ? swap.bases_before : swap.bases_after;
+        const size_t was = plugin_bases_bytes(left);
+        left = plugin_bases(entry);
+        if (plugin_bases_bytes(left) > was) edits.grew(plugin_bases_bytes(left) - was, &e); // undone, not the newest
+    }
     project.plugins[entry] = after ? swap.after : swap.before;
     ui.plugin_row[entry] = 0;
     if (plugin_plays_notes(project, entry)) release_pots(ui); // a MIDI FX's: other values under them
     dirty = true;
     if (!plugins) return;
-    forget_plugin_bases(entry);
+    restore_plugin_bases(entry, after ? swap.bases_after : swap.bases_before);
     plugins->restore(entry, after ? swap.state_after : swap.state_before);
     sync_plugins();
 }
@@ -329,7 +336,8 @@ void Context::keep_let_go() {
         kept.entry = uint8_t(n);
         kept.ref = project.plugins[n];
         kept.state = plugins->state(n);
-        const size_t bytes = sizeof(KeptPlugin) + kept.state.size();
+        kept.bases = plugin_bases(n);
+        const size_t bytes = sizeof(KeptPlugin) + kept.state.size() + plugin_bases_bytes(kept.bases);
         e->kept_plugins.push_back(std::move(kept));
         edits.grew(bytes);
     }
@@ -346,12 +354,14 @@ void Context::restore_let_go(Edit& e, bool after) {
         if (std::strcmp(ref.path, k.ref.path) != 0 || ref.id != k.ref.id) continue; // the entry holds another plug-in now
         if (after) {
             if (!plugins->holds(k.entry)) continue;
-            const size_t was = k.state.size();
+            const size_t was = k.state.size() + plugin_bases_bytes(k.bases);
             k.state = plugins->state(k.entry);
-            if (k.state.size() > was) edits.grew(k.state.size() - was); // edits.redo() made it the newest again
+            k.bases = plugin_bases(k.entry);
+            const size_t kept = k.state.size() + plugin_bases_bytes(k.bases);
+            if (kept > was) edits.grew(kept - was); // edits.redo() made it the newest again
             continue;
         }
-        forget_plugin_bases(k.entry);
+        restore_plugin_bases(k.entry, k.bases);
         plugins->restore(k.entry, k.state);
         restored = true;
     }
@@ -379,17 +389,23 @@ void take_program(Context& c, unsigned entry, const PluginProgram& p, unsigned p
     keep = keep && entry < max_plugins && c.project.plugins[entry].used() && c.plugins->status(entry) == PluginStatus::Ready;
     PluginRef before;
     std::vector<uint8_t> state;
+    PluginBases bases;
     if (keep) {
         c.close_gesture(); // a pot's turns just made: their own step, before this one
         before = c.project.plugins[entry];
         state = c.plugins->state(entry);
+        bases = c.plugin_bases(entry);
     }
     c.plugins->select_program(entry, p.index);
     if (plugin_plays_notes(c.project, entry)) release_pots(c.ui); // a MIDI FX's: other values under them
     if (entry < max_plugins)
         std::snprintf(c.project.plugins[entry].preset, sizeof(c.project.plugins[0].preset), "%s", program_key(p).c_str());
     c.dirty = true;
-    if (keep) c.edits.push(preset_edit(p.name, c.ui.track, entry, before, c.project.plugins[entry], std::move(state)));
+    if (keep) {
+        Edit e = preset_edit(p.name, c.ui.track, entry, before, c.project.plugins[entry], std::move(state));
+        e.plugin->bases_before = std::move(bases);
+        c.edits.push(std::move(e));
+    }
     if (send) c.send_program(entry, place);
 }
 } // namespace

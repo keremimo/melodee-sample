@@ -8969,6 +8969,10 @@ unsigned plugin_motion_preset_undo() {
     r.check(r.moved(400), "playing: Motion moves it");
     r.with([](Context& c) { c.choose_plugin_program(1); return 0; });
     r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].base == lane_of_card(250); }), "playing, a preset: its value, not Motion's");
+    const uint32_t playing = r.with([](Context& c) { return c.lanes.sent.rows[0].offer; });
+    r.with([](Context& c) { c.undo(); return 0; });
+    r.check(r.wait([&](Context& c) { return c.lanes.sent.rows[0].resolved() && c.lanes.sent.rows[0].offer != playing; }) && r.base() == lane_of_card(400),
+            "playing, undone: the user's value before it, not the Motion value its state holds");
     return r.failed;
 }
 
