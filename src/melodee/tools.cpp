@@ -8949,7 +8949,7 @@ unsigned plugin_motion_reload() {
     return r.failed;
 }
 
-// A preset picked on PRESETS, undone: the plug-in's value before it, the user's.
+// A preset picked on PRESETS, undone: the plug-in's value before it, the user's. Under Motion, the same.
 unsigned plugin_motion_preset_undo() {
     MotionRig r;
     r.record();
@@ -8963,6 +8963,12 @@ unsigned plugin_motion_preset_undo() {
     r.with([](Context& c) { c.undo(); return 0; });
     r.check(r.wait([&](Context& c) { return c.lanes.sent.rows[0].resolved() && c.lanes.sent.rows[0].offer != offer; }) && r.base() == lane_of_card(400)
                 && r.rack->read(r.target(2)) == 400, "undone: the value before it");
+
+    // Again while Motion plays the row.
+    r.with([](Context& c) { c.play(); return 0; });
+    r.check(r.moved(400), "playing: Motion moves it");
+    r.with([](Context& c) { c.choose_plugin_program(1); return 0; });
+    r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].base == lane_of_card(250); }), "playing, a preset: its value, not Motion's");
     return r.failed;
 }
 

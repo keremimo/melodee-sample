@@ -590,6 +590,16 @@ public:
         hands.store(false, std::memory_order_release);
         poked.store(true, std::memory_order_release);
     }
+    // Rack's thread: while on, set_param()'s values wait, so the preset's values are read (PluginRack::
+    // switch_program()). Turned on, it returns once a take_params() pass in progress is done and the values it handed
+    // over are processed (20 ms at most).
+    void hold_params(bool on) {
+        params_held.store(on, std::memory_order_relaxed);
+        if (!on) return;
+        take_hands();
+        hands.store(false, std::memory_order_release);
+        for (int n = 0; n < 20 && handed.load(std::memory_order_acquire); ++n) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     void silence() override {
         for (uint8_t ch = 0; ch < 16; ++ch) {
             midi(uint8_t(0xb0 | ch), 120, 0); // all sound off
@@ -674,6 +684,7 @@ public:
             }
             stamp_clock(frames);
             instance->processBlock(buffer, midi_in);
+            delivered();
             for (const auto sent : midi_in) // in time order (ClapInstance, Vst2Instance)
                 if (made < room && sent.numBytes == 3) out[made++] = {uint16_t(sent.samplePosition), sent.data[0], sent.data[1], sent.data[2]};
         });
@@ -695,6 +706,7 @@ public:
         gather_midi();
         stamp_clock(frames);
         instance->processBlock(buffer, midi_in);
+        delivered();
         if (outs <= 0) {
             if (!add) { std::fill(left, left + frames, 0.0f); std::fill(right, right + frames, 0.0f); }
             return;
@@ -799,12 +811,15 @@ private:
     // set_by_hand() and param_value() against take_params(): one thread at a time. The render never waits: held, its
     // values go with the next block. take_hands() waits at most one take_params() pass.
     std::atomic<bool> hands {false};
+    std::atomic<bool> params_held {false}; // hold_params()
+    std::atomic<bool> handed {false};      // take_params() set or queued values no processBlock has taken yet
     void take_hands() { while (hands.exchange(true, std::memory_order_acquire)) std::this_thread::yield(); }
-    // Whether values waited: the block runs for them, asleep or not.
+    // Whether values waited, or wait in the plug-in for a block: the block runs for them, asleep or not.
     bool take_params() {
-        if (!params_dirty.load(std::memory_order_relaxed)) return false;
+        if (!params_dirty.load(std::memory_order_relaxed)) return handed.load(std::memory_order_relaxed);
         if (hands.exchange(true, std::memory_order_acquire)) return true;
-        if (params_dirty.exchange(false, std::memory_order_acq_rel)) {
+        if (!params_held.load(std::memory_order_relaxed) && params_dirty.exchange(false, std::memory_order_acq_rel)) {
+            handed.store(true, std::memory_order_relaxed);
             const auto& params = instance->getParameters();
             for (size_t word = 0; word < param_dirty.size(); ++word)
                 for (uint32_t bits = param_dirty[word].exchange(0, std::memory_order_acquire); bits; bits &= bits - 1) {
@@ -820,6 +835,10 @@ private:
         }
         hands.store(false, std::memory_order_release);
         return true;
+    }
+    // After a processBlock: the values take_params() handed over are in it.
+    void delivered() {
+        if (handed.load(std::memory_order_relaxed)) handed.store(false, std::memory_order_release);
     }
     // Into midi_in: what midi() and silence() sent since the last block, at its first frame.
     void gather_midi() {
@@ -1652,36 +1671,49 @@ void PluginRack::select_program(unsigned entry, int program) {
 // JUCE's message thread (60 times a second) and the processor at its next
 // block, hence the wait.
 void PluginRack::switch_program(unsigned entry, uint32_t generation, int program) {
+    PluginHandle* handle = nullptr;
     juce::AudioPluginInstance* instance = nullptr;
     std::string preset_file; // an MPC plug-in's .xpl
     {
         std::lock_guard<std::mutex> held(lock);
         auto& e = entries[entry];
         if (e.generation != generation || !e.live) return; // changed since: the plug-in it was for is gone
-        instance = e.live->instance.get(); // freed only on this thread, so it outlives the switch
+        handle = e.live; // freed only on this thread, so it outlives the switch, and its instance with it
+        instance = handle->instance.get();
         if (program >= xpl_first && size_t(program - xpl_first) < e.live->preset_files.size())
             preset_file = e.live->preset_files[size_t(program - xpl_first)];
     }
-    if (!preset_file.empty()) { // its state, as the plug-in's VST2 host saves one (picked again: loaded again)
-        auto preset = xpl_preset_in(text_of(preset_file, xpl_most));
-        if (!preset.state.empty()) instance->setStateInformation(preset.state.data(), int(preset.state.size()));
-    } else if (program >= 0 && program < instance->getNumPrograms()) {
-        if (instance->getCurrentProgram() == program && instance->getNumPrograms() > 1 && !dynamic_cast<ClapInstance*>(instance)) {
-            instance->setCurrentProgram(program == 0 ? 1 : 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        }
-        instance->setCurrentProgram(program);
-        if (auto* clap = dynamic_cast<ClapInstance*>(instance)) clap->awaitPreset(100);
-    }
-    // What it left, for the Motion lanes' user values (lane_targets()). Its place taken under the lock, as a hand
-    // turn's (write()), before the values are read: a turn placed after it was made after they were.
+    // Motion's values wait until the preset's are read, whatever is thrown meanwhile.
+    struct Hold {
+        PluginHandle* plugin;
+        explicit Hold(PluginHandle* h) : plugin(h) { plugin->hold_params(true); }
+        ~Hold() { plugin->hold_params(false); }
+        Hold(const Hold&) = delete;
+        Hold& operator=(const Hold&) = delete;
+    };
     uint32_t at = 0;
-    {
-        std::lock_guard<std::mutex> held(lock);
-        at = lane_turn();
-    }
     std::vector<float> values;
-    for (auto* p : instance->getParameters()) values.push_back(p->getValue());
+    {
+        const Hold hold(handle);
+        if (!preset_file.empty()) { // its state, as the plug-in's VST2 host saves one (picked again: loaded again)
+            auto preset = xpl_preset_in(text_of(preset_file, xpl_most));
+            if (!preset.state.empty()) instance->setStateInformation(preset.state.data(), int(preset.state.size()));
+        } else if (program >= 0 && program < instance->getNumPrograms()) {
+            if (instance->getCurrentProgram() == program && instance->getNumPrograms() > 1 && !dynamic_cast<ClapInstance*>(instance)) {
+                instance->setCurrentProgram(program == 0 ? 1 : 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            }
+            instance->setCurrentProgram(program);
+            if (auto* clap = dynamic_cast<ClapInstance*>(instance)) clap->awaitPreset(100);
+        }
+        // What it left, for the Motion lanes' user values (lane_targets()). Its place taken under the lock, as a hand
+        // turn's (write()), before the values are read: a turn placed after it was made after they were.
+        {
+            std::lock_guard<std::mutex> held(lock);
+            at = lane_turn();
+        }
+        for (auto* p : instance->getParameters()) values.push_back(p->getValue());
+    }
     {
         std::lock_guard<std::mutex> held(lock);
         auto& e = entries[entry];
