@@ -7962,6 +7962,10 @@ void roll() {
         CHECK(bar_stop(500, 384, 24, false, -1) == 384 && bar_stop(384, 384, 24, false, -1) == 0);
         CHECK(bar_stop(0, 384, 24, true, 1) == 360 && bar_stop(360, 384, 24, true, 1) == 744);
         CHECK(bar_stop(500, 384, 24, true, -1) == 360 && bar_stop(0, 384, 24, true, -1) == -24);
+        // 3/4 at quarter triplets, on Step Edit's grid: a bar 4.5 steps; a stop is a step's start, the next one on
+        CHECK(bar_stop(0, 2880, 640, true, 1, 640) == 2560 && bar_stop(2560, 2880, 640, true, 1, 640) == 5120);
+        CHECK(bar_stop(0, 2880, 640, false, 1, 640) == 3200 && bar_stop(3200, 2880, 640, false, 1, 640) == 5760);
+        CHECK(bar_stop(3200, 2880, 640, false, -1, 640) == 0 && bar_stop(5120, 2880, 640, true, -1, 640) == 2560);
     }
     {   // held pads' notes by their whole identity, where tick and row collide (two slices of one pad). The last held
         // is held_note's; a track switch voids them.

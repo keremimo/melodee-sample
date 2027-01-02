@@ -527,10 +527,10 @@ void caret_bar(Context& c, int way, bool ends) {
         return;
     }
     const int64_t tick = int64_t(caret_of(p, c.ui)) * q, last = (int64_t(end) - 1) * q;
-    int64_t to = bar_stop(tick, bar, q, ends, way);
+    int64_t to = bar_stop(tick, bar, q, ends, way, q);
     if (ends && to > last && tick < last) to = last; // a short last bar: its last step
-    else if (to > last) to = ends ? std::min(bar - q, last) : 0; // on from the last: the first
-    else if (to < 0) to = ends ? last : last / bar * bar; // back from the first: the last, spare steps too
+    else if (to > last) to = ends ? std::min(bar_stop(-1, bar, q, true, 1, q), last) : 0; // on from the last: the first
+    else if (to < 0) to = ends ? last : bar_stop(last + 1, bar, q, false, -1, q); // back from the first: the last, spare steps too
     entry_by_hand(c.ui);
     caret_to(c, int(to / q));
 }

@@ -174,11 +174,16 @@ inline void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = 
 }
 // Minus / Plus held + wheel `way`, from `tick`: Minus a bar's start (on: the next; back: this bar's, or the one
 // before when on it); Plus (`ends`) a bar's last step of `q` (on: this bar's, or the next when on it; back: the
-// previous bar's). May fall before 0 or past the pattern.
-inline int64_t bar_stop(int64_t tick, int64_t bar, int64_t q, bool ends, int way) {
-    const int64_t start = tick / bar * bar, end = start + bar - q;
-    if (!ends) return way > 0 ? start + bar : start < tick ? start : start - bar;
-    return way > 0 ? (tick < end ? end : end + bar) : start - q;
+// last before it). May fall before 0 or past the pattern. `grid` (Step Edit: `q`, where Q does not divide the bar):
+// a start the first tick of it at or after the bar's, an end the last before the next bar's.
+inline int64_t bar_stop(int64_t tick, int64_t bar, int64_t q, bool ends, int way, int64_t grid = 1) {
+    auto down = [](int64_t a, int64_t b) { return a / b - (a % b < 0); };
+    auto up = [&](int64_t t) { return down(t + grid - 1, grid) * grid; };
+    auto stop = [&](int64_t k) { return ends ? up((k + 1) * bar) - q : up(k * bar); }; // bar k's
+    int64_t k = down(tick, bar) + (way > 0 ? -1 : 1);
+    if (way > 0) while (stop(k) <= tick) ++k;
+    else while (stop(k) >= tick) --k;
+    return stop(k);
 }
 // Shift + B2's mode: the wheel walks steps of Q only, keeping the pitch, not stopping on the notes in them.
 void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane = -1);
