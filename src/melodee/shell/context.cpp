@@ -2413,6 +2413,7 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
             auto it = std::find_if(steps.begin(), steps.end(), [&](const PluginParamUndo& p) { // two ids' keys may agree
                 return target.id.empty() ? p.id.empty() && p.index == target.index : p.id == target.id;
             });
+            if (it == steps.end()) plugin_lanes_map(); // a preset loaded since the last map gives the user's value
             const bool known = row >= 0 && lanes.sent.rows[size_t(row)].resolved();
             const int before = it != steps.end() ? -1 : known ? card_of_lane(lanes.sent.rows[size_t(row)].base) : plugins->read(target);
             if (before >= 0) {

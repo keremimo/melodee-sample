@@ -96,11 +96,12 @@ void Context::forget_plugin_bases(unsigned entry) {
 }
 
 void Context::keep_plugin_bases() {
+    plugin_lanes_map(); // a preset loaded since the last tick: its values
     for (unsigned row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row)
         if (lanes.user[row].resolved() && !lanes.due[row]) project.plugin_lanes[row].base = lanes.user[row].base;
 }
 
-void Context::plugin_lanes_tick() {
+void Context::plugin_lanes_map() {
     if (!plugins) return;
     for (PluginLaneMap* done = nullptr; host.take_done_plugin_lanes(done);) delete done;
     const unsigned seen = plugins->lane_changes();
@@ -153,6 +154,11 @@ void Context::plugin_lanes_tick() {
             }
         }
     }
+}
+
+void Context::plugin_lanes_tick() {
+    if (!plugins) return;
+    plugin_lanes_map();
     const bool playing = host.playing();
     if (lanes.were_playing && !playing) lanes.stopped_at = now;
     lanes.were_playing = playing;
