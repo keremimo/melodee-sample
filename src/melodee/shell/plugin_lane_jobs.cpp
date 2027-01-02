@@ -67,6 +67,19 @@ int Context::plugin_card_lane(int32_t id, bool add) {
     return motion_lane(lane.param, lane.pad);
 }
 
+bool Context::plugin_card_param(int32_t id, PluginParamTarget& target, std::string& who) {
+    std::string version;
+    return plugins && plugins->target(plugin_binding_entry(id), plugin_binding_shown(id), target) && plugins->lane_plugin(target.entry, who, version);
+}
+
+int Context::same_plugin(PluginParamTarget& target, const std::string& who) {
+    std::string now, version;
+    if (!plugins || !plugins->lane_plugin(target.entry, now, version)) return -1;
+    if (now != who) return 0;
+    target.generation = 0;
+    return 1;
+}
+
 // Motion's card for a plug-in lane: its parameter set as a card sets it.
 void Context::set_plugin_lane(unsigned row, int value, ParamSource source) {
     if (!plugins || row >= project.plugin_lanes.size() || row >= plugin_lanes || !lanes.sent.rows[row].resolved()) return;

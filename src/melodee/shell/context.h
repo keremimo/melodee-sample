@@ -595,6 +595,15 @@ public:
         uint32_t read_at = 0, stopped_at = 0, bases_at = 0, refused_at = 0;
         bool were_playing = false;
     } lanes;
+    // The parameters of ui.fader_plugin and ui.learn_plugin as found when learned, and their plug-ins (PluginRack::
+    // lane_plugin()'s `who`): a page turned or another plug-in on the entry since does not make them another's
+    // (UiState holds no strings).
+    PluginParamTarget fader_plugin_target, learn_plugin_target;
+    std::string fader_plugin_who, learn_plugin_who;
+    bool plugin_card_param(int32_t id, PluginParamTarget& target, std::string& who); // a card's, as found now; false none
+    // Whether `target`'s entry still holds plug-in `who`, reopened or not (1; `target` then of any generation, found
+    // again by its id), holds another (0), or is not open (-1).
+    int same_plugin(PluginParamTarget& target, const std::string& who);
     // Purist's Knob FX on a card VST2 effect (phase 9; knob_fx.cpp): the card's list read once, the plug-in's values
     // read into Project::stock_knob once it opens, each knob's value text.
     void stock_vst_tick();

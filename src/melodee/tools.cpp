@@ -8871,9 +8871,14 @@ unsigned plugin_motion_fader() {
         return 0;
     });
     r.check(r.with([](Context& c) { return c.project.plugin_lanes.size(); }) == 0, "the fader learns a card: no lane yet");
+    r.turn(3, 800);
+    r.check(r.with([](Context& c) { return c.ui.fader_plugin_value; }) == 800, "the card turned after: Pickup's value");
+    const uint32_t offer = r.host.plugin_generation(r.entry);
+    r.rack->reload(r.entry);
+    r.check(r.wait([&](Context&) { return r.host.plugin_generation(r.entry) != offer && r.rack->status(r.entry) == PluginStatus::Ready; }), "reloaded");
     r.with([](Context& c) { fader_move(c, 127, false); return 0; });
     r.check(r.with([](Context& c) { return c.project.plugin_lanes.size() == 1 && c.track().fader_learned.lane == plugin_fader_lane(0); })
-                && r.rack->read(r.target(3)) == plugin_param_max, "moved: its lane, learned");
+                && r.rack->read(r.target(3)) == plugin_param_max, "moved, the plug-in reopened since: its lane, learned");
     r.with([](Context& c) { c.ui.settings.fader_takeover = Takeover::Pickup; return 0; });
     r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].resolved(); }), "its row found");
     r.with([](Context& c) { fader_move(c, 64, false); return 0; });

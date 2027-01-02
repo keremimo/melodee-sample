@@ -5,6 +5,7 @@
 #include "melodee/shell/ask.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/fader_job.h"
+#include "melodee/shell/mod_jobs.h"
 #include "melodee/shell/stock_fader.h"
 #include "melodee/shell/stock_seq.h"
 #include "melodee/shell/takeover.h"
@@ -92,13 +93,15 @@ void stock_move(Context& c, const FaderJob& job, int before, int position) {
 // The fader's plug-in card moved: its lane made and learned (none made: the fader keeps the card).
 void fader_plugin_lane(Context& c) {
     auto& ui = c.ui;
-    const int lane = c.plugin_card_lane(ui.fader_plugin, true);
-    if (lane < 0) return;
-    const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane)) % plugin_lanes;
+    const int made = c.plugin_lane_of(c.fader_plugin_target, true);
+    if (made < 0) return;
+    const unsigned row = unsigned(made) % plugin_lanes;
     c.lanes.turned[row] = c.lane_turn(); // the move just made
     auto& t = c.project.tracks[ui.fader_plugin_track % track_count];
     t.fader_learned = {FaderLearn::Lane, plugin_fader_lane(row), uint8_t(t.engine), ui.fader_plugin_pot};
     ui.fader_plugin = -1;
+    const auto lane = plugin_lane(row);
+    learn_lane(c, {Binding::Kind::MotionLane, motion_lane(lane.param, lane.pad), 0, int(plugin_lane_max), 0}); // for MOD's ADD, as a turn
 }
 } // namespace
 
@@ -127,8 +130,9 @@ void fader_move(Context& c, int value, bool syncing) {
     if (ui.erase) { erase_lane(c, job); return; }
     int to = 0;
     if (takeover_move(takeover_of(c, job), ui.fader, before, reach, job.binding, to)) {
-        c.apply(job.binding, to);
-        if (job.binding.kind == Binding::Kind::PluginParam && job.binding.id == ui.fader_plugin) fader_plugin_lane(c);
+        if (job.binding.kind != Binding::Kind::PluginParam || job.binding.id != ui.fader_plugin) c.apply(job.binding, to);
+        else if (const int same = c.same_plugin(c.fader_plugin_target, c.fader_plugin_who); same == 0) ui.fader_plugin = -1; // another plug-in's: dropped
+        else if (same > 0 && c.set_plugin_param(c.fader_plugin_target, to, ParamSource::Card)) fader_plugin_lane(c); // the parameter learned
         if (job.bend && live) c.fader_bent = uint16_t(c.fader_bent | 1u << (ui.track % track_count));
     }
 }
@@ -183,6 +187,8 @@ void learn_fader(Context& c, const Binding& card, unsigned pot) {
         if (lane >= 0) {
             t.fader_learned = {FaderLearn::Lane, plugin_fader_lane(plugin_lane_row(lane_param(lane), lane_pad(lane))), uint8_t(t.engine), uint8_t(pot % 3)};
             c.ui.fader_plugin = -1;
+        } else if (b.kind == Binding::Kind::PluginParam && !c.plugin_card_param(b.id, c.fader_plugin_target, c.fader_plugin_who)) {
+            c.ui.fader_plugin = -1; // not open: nothing learned
         } else if (b.kind == Binding::Kind::PluginParam) {
             c.ui.fader_plugin = b.id;
             c.ui.fader_plugin_value = int16_t(b.value);

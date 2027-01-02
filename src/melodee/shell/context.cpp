@@ -2435,6 +2435,9 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
     uint32_t turn = 0;
     if (!plugins->write(target, value, &index, by_hand ? &turn : nullptr)) return false;
     if (step) step->after = int16_t(value);
+    const auto& pending = fader_plugin_target; // the fader's card with no lane yet: Pickup meets this value
+    if (ui.fader_plugin >= 0 && pending.entry == target.entry && (target.id.empty() ? pending.index == target.index : pending.id == target.id))
+        ui.fader_plugin_value = int16_t(value);
     auto& panel = ui.plugin_panel;
     if (panel.entry == target.entry) {
         for (auto& card : panel.params) if (card.used && card.index == index) card.value = int16_t(value);
