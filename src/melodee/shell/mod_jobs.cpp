@@ -3,6 +3,7 @@
 #include "melodee/shell/mod_jobs.h"
 #include "melodee/engine/command.h"
 #include "melodee/model/lane_value.h"
+#include "melodee/plugin/plugin_rack.h"
 #include <algorithm>
 
 namespace melodee {
@@ -12,8 +13,21 @@ using Type = Command::Type;
 } // namespace
 
 void learn_lane(Context& c, const Binding& b) {
-    int lane = turned_lane(c.project, c.ui.track, b);
+    int lane = b.kind == Kind::PluginParam ? c.plugin_card_lane(b.id, false) : turned_lane(c.project, c.ui.track, b);
+    if (b.kind == Kind::PluginParam && lane < 0) { // its lane is made once ADD takes it
+        if (!c.plugin_card_param(b.id, c.learn_plugin_target, c.learn_plugin_who)) { // not open: nothing learned
+            c.ui.learn_plugin = -1;
+            c.ui.learn_lane = -1;
+            return;
+        }
+        c.ui.learn_plugin = b.id;
+        c.ui.learn_plugin_at = c.lane_turn();
+        c.ui.learn_lane = -1;
+        c.ui.learn_track = uint8_t(c.ui.track % track_count);
+        return;
+    }
     if (lane < 0) return;
+    c.ui.learn_plugin = -1;
     c.ui.learn_lane = int16_t(lane);
     c.ui.learn_track = uint8_t(c.ui.track % track_count);
 }
@@ -31,6 +45,19 @@ void send_modulator(Context& c, unsigned n) {
 
 void mod_add(Context& c) {
     auto& ui = c.ui;
+    int made = -1; // a new lane's plug-in value, 0..plugin_lane_max (its row not found yet)
+    if (ui.learn_lane < 0 && ui.learn_plugin >= 0 && c.same_plugin(c.learn_plugin_target, c.learn_plugin_who) == 0) ui.learn_plugin = -1; // another's
+    if (ui.learn_lane < 0 && ui.learn_plugin >= 0) { // a plug-in's parameter: its lane made
+        const int row = c.plugin_lane_of(c.learn_plugin_target, true);
+        if (row == -1) c.notice(ui::Icon::Ban, "Nothing to move"); // -2: told why
+        if (row < 0) return;
+        const auto lane = plugin_lane(unsigned(row));
+        auto& turned = c.lanes.turned[unsigned(row) % plugin_lanes];
+        turned = std::max(turned, ui.learn_plugin_at); // the card's turn
+        if (const int value = c.plugins->read(c.learn_plugin_target); value >= 0) made = lane_of_card(value);
+        ui.learn_lane = int16_t(motion_lane(lane.param, lane.pad));
+        ui.learn_plugin = -1;
+    }
     if (ui.learn_lane < 0) { c.notice(ui::Icon::Knob, "Turn first"); return; } // a knob, then add it
     unsigned t = ui.learn_track % track_count, param = lane_param(ui.learn_lane), pad = lane_pad(ui.learn_lane) % sampler_pads;
     auto info = motion_param(c.project.tracks[t], ui.learn_lane, &c.project);
@@ -52,7 +79,7 @@ void mod_add(Context& c) {
         while (i < macro_targets && m.targets[i].used()) ++i;
         if (i == macro_targets) { c.notice(ui::Icon::Knob, std::to_string(macro_targets) + " targets max"); return; }
         // From where it stands now (the knob's left) to the far end of its range (its right).
-        int now = info.value, far = now >= (info.info->min + info.info->max) / 2 ? info.info->min : info.info->max;
+        int now = c.plugin_lane_base(ui.learn_lane, made >= 0 ? made : info.value), far = now >= (info.info->min + info.info->max) / 2 ? info.info->min : info.info->max;
         m.targets[i] = MacroTarget {uint8_t(t), uint8_t(param), uint8_t(pad), int16_t(now), int16_t(far)};
         ui.macro_target = uint8_t(i);
     }
@@ -76,6 +103,7 @@ void mod_remove(Context& c) {
 }
 
 void set_lane(Context& c, unsigned t, unsigned param, unsigned pad, int value) {
+    if (is_plugin_lane(param)) { c.set_plugin_lane(plugin_lane_row(param, pad), value, ParamSource::Macro); return; }
     t %= track_count;
     auto& track = c.project.tracks[t];
     if (is_mix_lane(param)) {

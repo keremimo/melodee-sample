@@ -1070,7 +1070,8 @@ void schwung_healthy_after_stuck(const std::string& builds) {
         PluginPanel panel;
         t.rack->panel(1, 0, panel);
         CHECK(std::string(panel.params[0].name) == "Level");
-        t.rack->set_param(1, 0, plugin_param_max); // its level all the way up: in its state, once it plays
+        PluginParamTarget level;
+        CHECK(t.rack->target(1, 0, level) && t.rack->write(level, plugin_param_max)); // its level all the way up: in its state, once it plays
         t.render(30);
         t.host->send({Command::Type::NoteOn, 0, 0, 60, 1});
         std::atomic<bool> done {false};
@@ -1114,7 +1115,11 @@ void schwung_sleep_put_off(const std::string& builds) {
         t.render(300);
         std::this_thread::sleep_for(std::chrono::milliseconds(60)); // no block lately: asked of the module itself
         const auto before = parsed(t.rack->state(0));
-        t.rack->set_param(0, 0, plugin_param_max); // its level all the way up
+        PluginParamTarget level;
+        CHECK(t.rack->target(0, 0, level));
+        PluginParamTarget stale = level;
+        ++stale.generation; // another plug-in's target: not written
+        CHECK(!t.rack->write(stale, 0) && t.rack->write(level, plugin_param_max)); // its level all the way up
         t.render(30);
         t.host->send({Command::Type::NoteOn, 0, 0, 60, 1});
         std::atomic<bool> done {false};

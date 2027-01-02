@@ -276,6 +276,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     context_.record_tick(now); // Input Config's route and monitor, settings kept, renders followed
     context_.live_tick();
     context_.note_take_tick(); // a take on a plug-in, keygroup or MIDI track becomes notes
+    context_.plugin_lanes_tick(); // plug-in Motion lanes found in their plug-ins, played by the audio thread
     context_.browser_tick();  // the browser's listings and previews
     // The device's rate changed: the project again, worked out at the new rate.
     if (unsigned changes = host.format_changes(); changes != format_seen && context_.reformat()) format_seen = changes;

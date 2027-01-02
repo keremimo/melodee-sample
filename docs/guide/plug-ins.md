@@ -590,8 +590,8 @@ one of its kind is installed. Their rows say **SCHWUNG**.
 
 Modules draw their own pages, worked with the MPC's controls (see
 [A plug-in's own screen](#a-plug-ins-own-screen)). The project keeps each
-module's settings. As on any plug-in, undo and motion do not cover a
-module's knobs. Synths and audio effects run at 44.1 kHz: at 48 or 96 kHz
+module's settings. Undo and Motion do not cover the knobs on a module's own
+pages. Synths and audio effects run at 44.1 kHz: at 48 or 96 kHz
 Melodee converts them, as it does Open MPC plug-ins. MIDI effects run at
 Melodee's own rate.
 

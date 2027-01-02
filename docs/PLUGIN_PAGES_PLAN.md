@@ -33,9 +33,9 @@ kind reserved for it.
   (plugin/clap_instance.cpp, readParameters).
 - PR 34 (draft): a text file beside an Open MPC VST2's plugin-meta.xml; accent,
   three value readouts and a measured stereo scope.
-- Plug-in parameter turns are not motion-recorded (shell/bindings.cpp), so the
-  binding id `plugin_binding(entry, shown)` is never saved. Reordering
-  parameters into pages breaks no project.
+- Plug-in Motion lanes name a parameter by its stable id
+  (model/plugin_lanes.h), never by the binding id `plugin_binding(entry,
+  shown)`: reordering parameters into pages breaks no project.
 
 ## Model
 

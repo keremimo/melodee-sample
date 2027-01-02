@@ -30,6 +30,8 @@ struct PluginPanelParam {
     int16_t value = 0;  // 0..1000 of its range
     int16_t initial = 0; // its default, 0..1000 (Erase + pot)
     uint16_t steps = 0;  // the values it takes when fewer than plugin_param_max (Shift + wheel steps by one), else 0
+    int32_t index = -1;  // its index in the plug-in
+    char id[48] {};      // its stable id (PluginParamTarget::id)
 };
 
 struct PluginPanel {
@@ -150,6 +152,26 @@ struct DrumVoices {
 };
 
 constexpr int plugin_param_max = 1000; // a card's range for a plug-in parameter
+// A plug-in Motion lane's value (0..plugin_lane_max, model/plugin_lanes.h) as a card's, and back.
+constexpr int card_of_lane(int value) {
+    return (std::clamp(value, 0, int(plugin_lane_max)) * plugin_param_max + int(plugin_lane_max) / 2) / int(plugin_lane_max);
+}
+constexpr int lane_of_card(int value) {
+    return (std::clamp(value, 0, plugin_param_max) * int(plugin_lane_max) + plugin_param_max / 2) / plugin_param_max;
+}
+
+// One plug-in parameter to write (Context::set_plugin_param): the rack's entry, the generation of the plug-in it was
+// found in (0: any, as an undo step's, checked by path and id), its index in the plug-in and its stable id
+// (getParameterID, as page files name it), which finds it again where the index no longer holds it.
+struct PluginParamTarget {
+    uint8_t entry = 0xff;
+    uint32_t generation = 0;
+    int32_t index = -1;
+    std::string id, name;
+};
+// Who writes it: a card's pot (K1-K3, the fader), the plug-in's own screen, a companion screen, a controller's
+// plug-in encoders, a learned mapping; an undo or redo, a macro on its lane (neither kept as a step nor recorded).
+enum class ParamSource : uint8_t { Card, Screen, Companion, Controller, Mapping, Undo, Macro };
 // A plug-in card's binding id: the entry and the parameter's place in the plug-in's list of shown ones.
 constexpr int32_t plugin_binding(unsigned entry, unsigned shown) { return int32_t(entry << 16 | shown); }
 constexpr unsigned plugin_binding_entry(int32_t id) { return unsigned(id) >> 16; }

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cctype>
@@ -20,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <thread>
 #include <utility>
 
 namespace melodee {
@@ -864,6 +866,7 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     const auto* outer = std::exchange (playing, this);
     const auto status = plugin->process (plugin, &process);
     playing = outer;
+    processed.fetch_add (1, std::memory_order_release);
     sent.replace (midi);
 
     const int mainOut = outCount > 0 ? (int) outputPorts[0].channels : 0;
@@ -1258,6 +1261,21 @@ void ClapInstance::setCurrentProgram (int index)
         refreshValues();
         host->process.store (true, std::memory_order_release); // apply the preset even if the rack was asleep
     }
+}
+
+void ClapInstance::awaitPreset (int milliseconds)
+{
+    const auto from = processed.load (std::memory_order_acquire);
+    for (int waited = 0; waited < milliseconds && processed.load (std::memory_order_acquire) - from < 2; waited += 2)
+    {
+        {
+            std::lock_guard<std::recursive_mutex> held (mainLock);
+            if (host->callback.exchange (false)) plugin->on_main_thread (plugin); // this thread is its main thread
+        }
+        std::this_thread::sleep_for (std::chrono::milliseconds (2));
+    }
+    std::lock_guard<std::recursive_mutex> held (mainLock);
+    refreshValues();
 }
 
 } // namespace melodee

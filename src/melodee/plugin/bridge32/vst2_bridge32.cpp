@@ -260,6 +260,10 @@ void* screenThread (void*)
 void process()
 {
     const auto frames = (int32_t) shared->frames;
+    const auto changes = shared->numParamChanges < bridge::maxParamChanges ? shared->numParamChanges : bridge::maxParamChanges;
+    for (uint32_t i = 0; i < changes; ++i)
+        if (shared->params[i].index >= 0 && shared->params[i].index < effect->numParams)
+            effect->setParameter (effect, shared->params[i].index, shared->params[i].value);
     const auto count = shared->numEvents < bridge::maxEvents ? shared->numEvents : bridge::maxEvents;
     if (count > 0)
     {

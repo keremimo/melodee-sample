@@ -148,7 +148,8 @@ void motion_point_push(Context& c) {
     if (c.pattern().lock_at(at, lp, lk)) { c.notice(ui::Icon::Lock, "Lock here"); return; } // a lock stays a lock (a new point would replace it)
     MotionPoint m; // a new point at the value the lane has there
     m.tick = at; m.param = uint8_t(lp); m.pad = uint8_t(lk);
-    m.value = int16_t(c.pattern().lane_value(at, lp, lk, motion_param(c.track(), lane, &c.project).value));
+    const int now = c.plugin_lane_base(lane, plugin_lane_now(c.ui, lane, motion_param(c.track(), lane, &c.project).value)); // a plug-in lane's: its user value
+    m.value = int16_t(c.pattern().lane_value(at, lp, lk, now));
     m.ramp = !lane_holds(lp); // a mute is on or off, a Flex Beat pad picked: it holds
     if (!m.ramp && at >= c.pattern().length) { c.notice(ui::Icon::Ban, "End cannot hold"); return; } // only a line sits on the end, a MUTE or FLEX BEAT point holds
     bool kept = false, full = false;

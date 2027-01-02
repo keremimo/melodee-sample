@@ -67,6 +67,7 @@
 #include "melodee/engine/print_render.h"
 #include "melodee/model/print.h"
 #include "melodee/engine/plugin_engine.h"
+#include "melodee/plugin/lane_resolve.h"
 #include "melodee/plugin/note_output.h"
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/plugin/plugin_users.h"
@@ -5263,7 +5264,8 @@ void fader_and_takeover() {
         auto learned = fader_learnable(plug, 0, b); // fader C: learned as its lane, the card back from it
         CHECK(learned.what == FaderLearn::Lane && learned.lane == motion_bend);
         plug.fader_learned = learned;
-        CHECK(fader_learned_binding(plug, 0).kind == Kind::PitchBend && fader_learned_binding(plug, 0).value == 12);
+        const auto none = std::make_unique<Project>();
+        CHECK(fader_learned_binding(plug, 0, *none).kind == Kind::PitchBend && fader_learned_binding(plug, 0, *none).value == 12);
     }
     { // Issue 57: a target chosen with the encoder holds; FILTER, ECHO and SPACE no longer take it, the Fader page's
       // own knobs still do, and B2 lets every knob take it again.
@@ -9871,6 +9873,42 @@ void xpl_presets() {
     CHECK(same_preset_name("VOX Angel Lead", " vox angel lead ") && same_preset_name("SYN Analog Brass Sectio", "SYN Analog Brass Section"));
     CHECK(!same_preset_name("Bass", "Bass 2") && !same_preset_name("VOX Angel Lead 2", "VOX Angel Lead") && !same_preset_name("", "Init"));
     CHECK(!same_preset_name("SYN Analog Brass Sectiq", "SYN Analog Brass Section"));
+}
+
+// A plug-in lane's row found again (plugin/lane_resolve.h): by its stable id where the plug-in renumbered its
+// parameters; a VST2 of another version by its index while the name there is the row's, else by the one parameter of
+// that name; another plug-in, or two of that name: not found.
+void plugin_lane_resolve() {
+    PluginLane row;
+    std::snprintf(row.who, sizeof row.who, "clap:org.test.synth");
+    std::snprintf(row.id, sizeof row.id, "42");
+    std::snprintf(row.name, sizeof row.name, "Cutoff");
+    LaneParams live {"clap:org.test.synth", "2.0", false, {"7", "9", "42"}, {"Drive", "Res", "Cutoff"}};
+    CHECK(resolve_lane(row, live).index == 2 && !resolve_lane(row, live).moved);
+    live.who = "clap:org.test.other";
+    CHECK(resolve_lane(row, live).index == -1);
+
+    std::snprintf(row.who, sizeof row.who, "vst2:0000abcd");
+    std::snprintf(row.version, sizeof row.version, "1");
+    std::snprintf(row.id, sizeof row.id, "1");
+    LaneParams vst2 {"vst2:0000abcd", "1", true, {"0", "1", "2"}, {"Drive", "Filter A", "Res"}};
+    CHECK(resolve_lane(row, vst2).index == 1); // the same version: its index, whatever its program calls it
+    vst2.version = "2";
+    vst2.names = {"Drive", "Cutoff", "Res"};
+    auto found = resolve_lane(row, vst2);
+    CHECK(found.index == 1 && found.updated && !found.moved); // a new version, the name where it was
+    vst2.names = {"Cutoff", "Drive", "Res"};
+    found = resolve_lane(row, vst2);
+    CHECK(found.index == 0 && found.moved && found.id == "0"); // renumbered: by its name
+    vst2.names = {"Cutoff", "Drive", "Cutoff"};
+    CHECK(resolve_lane(row, vst2).index == -1);
+}
+
+// A plug-in card's pickup key keeps its entry: entry 1's slot 0 is not entry 0's.
+void plugin_binding_keys() {
+    const Binding a {Binding::Kind::PluginParam, plugin_binding(0, 0), 0, plugin_param_max, 0};
+    const Binding b {Binding::Kind::PluginParam, plugin_binding(1, 0), 0, plugin_param_max, 0};
+    CHECK(a.key(0) != b.key(0));
 }
 
 // A plug-in's pages (plugin/plugin_pages.h): each page's parameters in rows of three on K1-K3, a page's last row
@@ -15669,10 +15707,10 @@ void free_length() {
         fixed.free = false; fixed.length = 4 * bar;
         ui.column_ticks = 0;
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed, 0));
+        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed));
         fixed.add(note(0, 60));
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed, 0));
+        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed));
     }
     {   // The file: an empty Free pattern of a bar is not written and loads Free; an empty fixed one, a Free one
         // with its own Q, and one with notes keep what they were.
@@ -18148,6 +18186,8 @@ int main() {
     plugin_json();
     xpl_presets();
     plugin_page_layout();
+    plugin_binding_keys();
+    plugin_lane_resolve();
     page_files();
     companion_packages();
     synths_as_plugins();

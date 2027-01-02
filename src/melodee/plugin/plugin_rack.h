@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/project.h"
+#include "melodee/engine/plugin_lane_map.h"
+#include "melodee/plugin/lane_resolve.h"
 #include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/plugin_panel.h"
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -116,15 +119,45 @@ public:
     // `state`, whichever plug-in the project names for it then.
     void restore(unsigned entry, std::vector<uint8_t> state);
 
+    // The parameter a card's binding slot names (plugin_binding_shown(): a shown slot, plugin_screen_slot + k or
+    // plugin_index_slot + index); false when none.
+    bool target(unsigned entry, unsigned slot, PluginParamTarget& out);
+    // Context::set_plugin_param's write, 0..plugin_param_max: found again by its id where the index no longer holds
+    // it; `written` the index it found, `turn` its place (lane_turn()). False when gone or another generation's
+    // (`target.generation` 0: any).
+    bool write(const PluginParamTarget& target, int value, int* written = nullptr, uint32_t* turn = nullptr);
+    // Its value now (a Motion value waiting for its next block included), 0..plugin_param_max; -1 when gone.
+    int read(const PluginParamTarget& target);
+
+    // Plug-in Motion lanes (model/plugin_lanes.h, engine/plugin_lane_map.h), MIDI thread.
+    // lane_plugin(): the entry's plug-in as a row names it, its version, parameter `index`'s name; false: not open.
+    // lane_turn(): a hand turn's place among preset loads (LaneLive::preset_at); the later, the larger.
+    // lane_targets(): `rows` found in their plug-ins (lane_resolve.h), bases their values (`due`: the saved one, set
+    // first); `live` how each was found.
+    // lane_values(): the values (0..plugin_lane_max, -1 none) of the `want` and `shown` rows; `texts` for `shown`.
+    // lane_set(): a resolved row's value onto its plug-in, while that is the offer the row resolved against.
+    // lane_changes(): a hash moving as a plug-in opens, goes, sleeps, wakes, crashes, is offered again or loads a
+    // preset; collisions miss a rebuild.
+    bool lane_plugin(unsigned entry, std::string& who, std::string& version, int index = -1, std::string* name = nullptr);
+    uint32_t lane_turn() { return lane_clock.fetch_add(1, std::memory_order_relaxed) + 1; }
+    void lane_targets(const std::vector<PluginLane>& rows, const std::bitset<plugin_lanes>& due, PluginLaneMap& out,
+                      std::vector<LaneLive>& live);
+    void lane_values(const PluginLaneMap& map, const std::vector<bool>& want, const std::vector<bool>& shown,
+                     std::vector<int>& values, std::vector<std::string>& texts);
+    void lane_set(const PluginLaneTarget& target, int value);
+    // The generation of a resolved row's plug-in (PluginParamTarget::generation); 0 when its entry no longer plays
+    // the offer the row resolved against.
+    uint32_t lane_generation(const PluginLaneTarget& target);
+    unsigned lane_changes() const;
+
     // MIDI thread: the panel for `entry` with row `row` of its parameters on
     // K1-K3; a parameter by its place among the shown ones, 0..plugin_param_max.
     void panel(unsigned entry, unsigned row, PluginPanel& out) const;
-    void set_param(unsigned entry, unsigned shown, int value);
     // A plug-in's own screen (plugin/plugin_screen.h). MIDI thread: screen_view() each tick, the page in view (entry
     // no_plugin: none); screen_input() an input on that page (told first with screen_view()), handed to the plug-in by
     // the screen thread once that page's first whole frame is drawn, in order, and dropped if another page comes into
     // view first; false when not taken (not the page in view, or a flood), so the shell may use it.
-    // set_screen_param() a value for the parameter its screen puts on K`k`. screen_picture(): the newest picture of
+    // screen_picture(): the newest picture of
     // the screen in view, null none (any thread). panel() gives `screen` once the plug-in has drawn and named K1-K3.
     // screen_settled(): every input and name handed on (or dropped) and a frame drawn after them; screen_frames():
     // the frames drawn so far, changed or not (any thread; for tests, to know a page has gone on).
@@ -153,7 +186,6 @@ public:
     // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
     // Melodee, or it is not open. Any thread.
     bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
-    void set_screen_param(unsigned entry, unsigned k, int value);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
@@ -299,6 +331,8 @@ private:
     bool keep_state(Entry& entry, std::chrono::steady_clock::time_point until, bool wait = true);
     void retry_put_off();                           // sleeps and openings again put off, when their time comes
     void idle_plugins();                            // CLAP plug-ins' main-thread requests
+    // entries[entry].live when its parameters can be read (ready, not a dead 32-bit bridge); caller holds lock.
+    PluginHandle* live_ready(unsigned entry);
     void write_page_problems(const std::string& top); // the page files' problems on the card (plugin/page_file.h)
     void write_screen_problems(const std::string& top); // the companion screens' (plugin/companion_package.h)
     void find_companion(PluginHandle& handle, const PluginFile& file, const std::string& top, const std::string& stage);
@@ -354,6 +388,7 @@ private:
     std::string stage_tag;
     uint32_t stage_count = 0;
     std::atomic<unsigned> change_count {0}, card_count {0};
+    std::atomic<uint32_t> lane_clock {0}; // orders hand turns and preset loads (lane_turn())
     std::thread thread;
     // The screen thread's: what the MIDI thread told it and the newest picture (under `screen_lock`, never held while
     // `lock` is taken); `screen_calls` held while it calls into a plug-in, so destroy() frees none meanwhile.

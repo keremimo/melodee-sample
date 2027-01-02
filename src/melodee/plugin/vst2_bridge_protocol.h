@@ -20,6 +20,7 @@
 namespace bridge
 {
 constexpr uint32_t maxChannels = 16, maxFrames = 4096, maxEvents = 512, maxText = 1024, maxData = 1 << 20;
+constexpr uint32_t maxParamChanges = 512;
 // The host's audio thread's SCHED_FIFO priority (base drivers/audio.cpp): the
 // bridge's worker takes it once the plug-in is open, as it answers that thread.
 constexpr int audioPriority = 30;
@@ -30,7 +31,7 @@ enum class Command : uint32_t
     open,             // text: library path -> info, text: name, data: vendor
     setRateAndBlock,  // f0: rate, i0: block
     mains,            // i0: 1 on (and start), 0 off (and stop)
-    process,          // frames, events, time, audioIn -> audioOut
+    process,          // params, frames, events, time, audioIn -> audioOut
     getParameter,     // i0 -> f0
     setParameter,     // i0, f0
     parameterName,    // i0 -> text
@@ -49,6 +50,13 @@ struct Event
 {
     int32_t deltaFrames;
     uint8_t data[4];
+};
+
+// A parameter set from the host's audio thread (plug-in Motion lanes): applied before the block it came with.
+struct ParamChange
+{
+    int32_t index;
+    float value;
 };
 
 struct Info
@@ -76,6 +84,8 @@ struct Shared
     Info info;
     Time time;
     Event events[maxEvents];
+    uint32_t numParamChanges;
+    ParamChange params[maxParamChanges];
     char text[maxText];
     uint8_t data[maxData];
     float audioIn[maxChannels][maxFrames];

@@ -108,6 +108,11 @@ void draw(Paint& p, const Snapshot& s) {
         if (k >= 0) p.fill(zone::pad, y, 3, rh, shade, 1.5f); // on K1-K3: a tab in its knob's colour
         auto name = juce::String(lane_name(track, lane, &s.project));
         auto style = caps_text(k >= 0 ? shade : colour::sec);
+        const unsigned row = is_plugin_lane(lane_param(lane)) ? plugin_lane_row(lane_param(lane), lane_pad(lane)) : 0;
+        if (is_plugin_lane(lane_param(lane)) && (row >= plugin_lanes || !s.ui.plugin_lanes_shown[row].found)) {
+            name = "? " + name; // its plug-in or parameter is not there (not open, replaced, gone): dim, its points kept
+            style = caps_text(colour::dim);
+        }
         p.text(cell_name(p, name, style, x0 - zone::pad - 10), zone::pad + 6, y + (rh - 13) / 2, x0 - zone::pad - 8, 13, style);
         for (unsigned b = 1; b < beats && beats <= 64; ++b) // the beats, the bars bolder
             p.fill(x_of(b * beat) - 0.5f, y, b * beat % bar ? 1.0f : 1.5f, rh, colour::bg.withAlpha(b * beat % bar ? 0.5f : 1.0f));

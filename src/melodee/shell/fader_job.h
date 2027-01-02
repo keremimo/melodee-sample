@@ -58,7 +58,7 @@ void assign_fader_target(Track& track, FaderTarget target);
 // What a turned pot moves the fader to (fader C): none while PIN holds it, except on the Fader page, whose K1-K3
 // (the track's favourites) are there to choose from.
 FaderLearned fader_follow(const Track& track, unsigned t, const Binding& b, bool on_fader_page);
-Binding fader_learned_binding(const Track& track, unsigned t);
+Binding fader_learned_binding(const Track& track, unsigned t, const Project& project);
 bool fader_learned_pad(const FaderLearned& learned); // a kit pad's own value (it follows the last pad hit)
 // How bright the fader light is for the job, 0..1: the value's place, or its
 // nearness to the middle for pan and tune; 0 with no job.

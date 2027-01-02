@@ -10,6 +10,7 @@
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/zoom_view.h"
+#include <algorithm>
 #include <cstring>
 
 namespace melodee {
@@ -51,6 +52,7 @@ std::unique_ptr<Edit> Context::scope_edit(const UndoScope& s, const std::string&
         e->pattern_before = std::make_unique<Pattern>(patterns.at[s.track % track_count][s.index % pattern_count]);
         break;
     case S::NoteFx: e->note_fx_before = std::make_unique<NoteFxChain>(project.tracks[s.track % track_count].note_fx); break;
+    case S::Plugin: break; // the parameter's value before: set_plugin_param's
     case S::None: break;
     }
     return e;
@@ -79,7 +81,9 @@ bool Context::finish_scope(Edit& e) {
     part(e.song_before, e.song_after, project.song);
     part(e.chop_before, e.chop_after, chop_of(ui));
     part(e.tempo_before, e.tempo_after, tempo_of(project));
-    return changed;
+    auto& steps = e.plugin_params; // turned back: not kept
+    steps.erase(std::remove_if(steps.begin(), steps.end(), [](const PluginParamUndo& p) { return p.after == p.before; }), steps.end());
+    return changed || !e.plugin_params.empty();
 }
 
 // A pot is about to change a value: its gesture goes on, or the open one is kept and a new one begins.

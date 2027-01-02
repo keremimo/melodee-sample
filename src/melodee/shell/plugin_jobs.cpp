@@ -11,6 +11,7 @@
 // track or slot that already has one keeps its entry for the new plug-in; a
 // new one takes an entry nothing uses. The rack loads what is used and lets go
 // of the rest, so undo, a project switch or a removed effect need nothing more.
+#include "melodee/shell/mod_jobs.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/app_profile.h"
@@ -50,8 +51,14 @@ using Type = Command::Type;
 
 // One instance plays one place: a track copy (or a copied chain) leaves two users on an entry, and the second and
 // after each get an entry of their own with the same plug-in and its state as it is now.
+// A track that no longer plays the entry takes its patterns' plug-in lanes along to its first new entry's rows (its
+// instrument's, split first).
 void Context::split_shared_plugins() {
+    std::array<std::array<uint8_t, max_plugins>, track_count> moved_lanes;
+    for (auto& m : moved_lanes) m.fill(no_plugin);
     split_plugin_users(project, [&](const PluginUse& use, unsigned from, unsigned to) {
+        const int t = use.kind != PluginUse::Kind::Effect || use.at < track_count ? int(use.at) : -1; // a bus's or the master's: no track
+        if (t >= 0 && moved_lanes[size_t(t)][from] == no_plugin) moved_lanes[size_t(t)][from] = uint8_t(to);
         if (plugins) plugins->clone(from, to);
         switch (use.kind) {
         case PluginUse::Kind::Instrument: send({Type::TrackPlugin, uint8_t(use.at), 0, 0, int16_t(to)}); break;
@@ -59,6 +66,46 @@ void Context::split_shared_plugins() {
         case PluginUse::Kind::NoteFx: send({Type::NoteFx, uint8_t(use.at), 0, uint16_t(use.slot), int16_t(to)}); break;
         }
     });
+    uint32_t tracks_moved = 0;
+    for (unsigned t = 0; t < track_count; ++t)
+        for (unsigned from = 0; from < max_plugins; ++from) {
+            auto& to = moved_lanes[t][from];
+            if (to != no_plugin && each_track_plugin(project, t, [&](unsigned e) { return e == from; })) to = no_plugin;
+            if (to != no_plugin) tracks_moved |= 1u << t;
+        }
+    const size_t rows = project.plugin_lanes.size();
+    unsigned dropped = 0;
+    for (unsigned t = 0; t < track_count; ++t) {
+        if (!((tracks_moved >> t) & 1)) continue;
+        for (unsigned p = 0; p < pattern_count; ++p) {
+            auto& pattern = patterns.at[t][p];
+            if (std::none_of(pattern.motion.begin(), pattern.motion.end(), [](const MotionPoint& m) { return is_plugin_lane(m.param); })) continue;
+            dropped += copy_plugin_lanes(project, pattern, moved_lanes[t]).dropped;
+            sync_pattern(t, p);
+        }
+        uint32_t modulators = 0; // its learned fader and its modulators' and macros' targets: the new entry's rows too
+        dropped += move_plugin_targets(project, t, moved_lanes[t], &modulators).dropped;
+        for (unsigned n = 0; n < modulator_count; ++n) if ((modulators >> n) & 1) send_modulator(*this, n);
+    }
+    // A clone's row (new, or one an earlier plug-in on its entry left): the user's value of the row it was copied from
+    // (else its saved one), set on the clone (its value may be Motion's).
+    auto cloned = [&](const PluginLane& from, const PluginLane& to) {
+        return from.same_param(to) && from.entry < max_plugins
+               && std::any_of(moved_lanes.begin(), moved_lanes.end(), [&](const auto& m) { return m[from.entry] == to.entry; });
+    };
+    bool mapped = false;
+    for (size_t row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) {
+        auto& lane = project.plugin_lanes[row];
+        for (size_t from = 0; from < rows && from < plugin_lanes; ++from)
+            if (cloned(project.plugin_lanes[from], lane)) {
+                if (!mapped) plugin_lanes_map(); // a preset the source loaded since the last map: its values
+                mapped = true;
+                lane.base = lanes.user[from].resolved() ? lanes.user[from].base : project.plugin_lanes[from].base;
+                if (lane.base >= 0) { lanes.due.set(row); lanes.stale = true; }
+                break;
+            }
+    }
+    if (dropped) notice(ui::Icon::Ban, "Plug-in lanes full");
 }
 
 void Context::sync_plugins() { if (plugins) plugins->sync(project, plugins_asleep(), midi_senders(project, ui.settings.midi)); }
@@ -195,6 +242,7 @@ void Context::choose_plugin(const PluginFile& file) {
         made->plugin->entry = uint8_t(entry);
         made->plugin->before = ref;
         made->plugin->state_before = plugins->state(unsigned(entry));
+        made->plugin->bases_before = plugin_bases(unsigned(entry));
     }
     std::snprintf(ref.path, plugin_path_length, "%s", file.path.c_str());
     std::snprintf(ref.name, sizeof(ref.name), "%s", file.name.c_str());
@@ -256,11 +304,18 @@ void Context::swap_plugin(Edit& e, bool after) {
     auto& swap = *e.plugin;
     const unsigned entry = swap.entry % max_plugins;
     if (plugins) (after ? swap.state_before : swap.state_after) = plugins->state(entry); // the side left, as heard now
+    if (plugins) {
+        auto& left = after ? swap.bases_before : swap.bases_after;
+        const size_t was = plugin_bases_bytes(left);
+        left = plugin_bases(entry);
+        if (plugin_bases_bytes(left) > was) edits.grew(plugin_bases_bytes(left) - was, &e); // undone, not the newest
+    }
     project.plugins[entry] = after ? swap.after : swap.before;
     ui.plugin_row[entry] = 0;
     if (plugin_plays_notes(project, entry)) release_pots(ui); // a MIDI FX's: other values under them
     dirty = true;
     if (!plugins) return;
+    restore_plugin_bases(entry, after ? swap.bases_after : swap.bases_before);
     plugins->restore(entry, after ? swap.state_after : swap.state_before);
     sync_plugins();
 }
@@ -281,7 +336,8 @@ void Context::keep_let_go() {
         kept.entry = uint8_t(n);
         kept.ref = project.plugins[n];
         kept.state = plugins->state(n);
-        const size_t bytes = sizeof(KeptPlugin) + kept.state.size();
+        kept.bases = plugin_bases(n);
+        const size_t bytes = sizeof(KeptPlugin) + kept.state.size() + plugin_bases_bytes(kept.bases);
         e->kept_plugins.push_back(std::move(kept));
         edits.grew(bytes);
     }
@@ -298,11 +354,14 @@ void Context::restore_let_go(Edit& e, bool after) {
         if (std::strcmp(ref.path, k.ref.path) != 0 || ref.id != k.ref.id) continue; // the entry holds another plug-in now
         if (after) {
             if (!plugins->holds(k.entry)) continue;
-            const size_t was = k.state.size();
+            const size_t was = k.state.size() + plugin_bases_bytes(k.bases);
             k.state = plugins->state(k.entry);
-            if (k.state.size() > was) edits.grew(k.state.size() - was); // edits.redo() made it the newest again
+            k.bases = plugin_bases(k.entry);
+            const size_t kept = k.state.size() + plugin_bases_bytes(k.bases);
+            if (kept > was) edits.grew(kept - was); // edits.redo() made it the newest again
             continue;
         }
+        restore_plugin_bases(k.entry, k.bases);
         plugins->restore(k.entry, k.state);
         restored = true;
     }
@@ -310,26 +369,10 @@ void Context::restore_let_go(Edit& e, bool after) {
 }
 
 void Context::set_plugin_param(int32_t id, int value) {
-    if (!plugins) return;
-    unsigned entry = plugin_binding_entry(id), shown = plugin_binding_shown(id);
-    auto& panel = ui.plugin_panel;
-    if (plugin_binding_indexed(id)) { // a companion screen's own edit (plugin/companion_screen.h), by its index
-        plugins->set_param_index(entry, plugins->live_generation(entry), int(shown - plugin_index_slot), value);
-        dirty = true; // K1-K3's cards read it back at the panel's next tick
-        return;
-    }
-    if (shown >= plugin_screen_slot) { // one of the three its own screen names
-        unsigned k = shown - plugin_screen_slot;
-        plugins->set_screen_param(entry, k, value);
-        if (panel.entry == entry && panel.screen && k < 3) panel.params[k].value = int16_t(std::clamp(value, 0, plugin_param_max));
-        dirty = true;
-        return;
-    }
-    plugins->set_param(entry, shown, value);
-    if (panel.entry == entry && !panel.screen)
-        for (unsigned k = 0; k < 3; ++k)
-            if (panel.row * 3u + k == shown) panel.params[k].value = int16_t(std::clamp(value, 0, plugin_param_max));
-    dirty = true;
+    const unsigned entry = plugin_binding_entry(id), slot = plugin_binding_shown(id);
+    PluginParamTarget target;
+    if (!plugins || !plugins->target(entry, slot, target)) return;
+    set_plugin_param(target, value, plugin_binding_indexed(id) ? ParamSource::Companion : slot >= plugin_screen_slot ? ParamSource::Screen : ParamSource::Card);
 }
 
 namespace {
@@ -346,17 +389,23 @@ void take_program(Context& c, unsigned entry, const PluginProgram& p, unsigned p
     keep = keep && entry < max_plugins && c.project.plugins[entry].used() && c.plugins->status(entry) == PluginStatus::Ready;
     PluginRef before;
     std::vector<uint8_t> state;
+    PluginBases bases;
     if (keep) {
         c.close_gesture(); // a pot's turns just made: their own step, before this one
         before = c.project.plugins[entry];
         state = c.plugins->state(entry);
+        bases = c.plugin_bases(entry);
     }
     c.plugins->select_program(entry, p.index);
     if (plugin_plays_notes(c.project, entry)) release_pots(c.ui); // a MIDI FX's: other values under them
     if (entry < max_plugins)
         std::snprintf(c.project.plugins[entry].preset, sizeof(c.project.plugins[0].preset), "%s", program_key(p).c_str());
     c.dirty = true;
-    if (keep) c.edits.push(preset_edit(p.name, c.ui.track, entry, before, c.project.plugins[entry], std::move(state)));
+    if (keep) {
+        Edit e = preset_edit(p.name, c.ui.track, entry, before, c.project.plugins[entry], std::move(state));
+        e.plugin->bases_before = std::move(bases);
+        c.edits.push(std::move(e));
+    }
     if (send) c.send_program(entry, place);
 }
 } // namespace

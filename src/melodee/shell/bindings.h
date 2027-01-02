@@ -176,7 +176,9 @@ struct Binding {
         bool clip = kind == Kind::SongPattern || kind == Kind::SongLength;
         // The kind's low eight bits at the top, its next four over the track's: never kept in a file, so free to change.
         static_assert(unsigned(Kind::NoteFxValue) < 4096 && track_count <= 16, "a kind and a track have their own bits in a key");
-        return uint32_t(uint8_t(kind)) << 24 | uint32_t(clip ? 0 : uint16_t(id)) << 8 | (uint32_t(kind) >> 8) << 4 | track;
+        // An id past 16 bits (a plug-in card's entry over its slot) folds its high half in.
+        const uint16_t folded = uint16_t(uint32_t(id) ^ (uint32_t(id) >> 16) * 0x9E3Bu);
+        return uint32_t(uint8_t(kind)) << 24 | uint32_t(clip ? 0 : folded) << 8 | (uint32_t(kind) >> 8) << 4 | track;
     }
     bool bound() const { return kind != Kind::None && max > min; }
     float fraction() const { return max > min ? float(value - min) / float(max - min) : 0; }
@@ -250,6 +252,12 @@ std::string lane_name(const Track& track, int lane, const Project* project = nul
 Binding lane_binding(const Track& track, unsigned track_index, int lane, const Project* project = nullptr, bool any_pad = false);
 // Motion's card for a lane (Binding::Kind::MotionLane): lane_binding()'s range and value, else 0..127.
 Binding motion_card(const Track& track, unsigned track_index, int lane, const Project* project);
+// A plug-in lane's value (UiState::plugin_lanes_shown), else `otherwise` (any other lane).
+inline int plugin_lane_now(const UiState& ui, int lane, int otherwise) {
+    if (lane < 0 || !is_plugin_lane(lane_param(lane))) return otherwise;
+    const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane));
+    return row < ui.plugin_lanes_shown.size() && ui.plugin_lanes_shown[row].value >= 0 ? ui.plugin_lanes_shown[row].value : otherwise;
+}
 // Roadmap P1: the cards while a step (Steps) or a note (Roll, its pad held) is held: the Motion page's three lanes,
 // each showing its lock at `tick` (else the track's own value); a turn writes the lock (Context::write_lock).
 std::array<Binding, 3> lock_cards(const Project& project, const UiState& ui, const Pattern& pattern, uint32_t tick);

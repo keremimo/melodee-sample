@@ -39,6 +39,7 @@
 #include "melodee/model/project_file.h"
 #include "melodee/model/scene_links.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/plugin/plugin_users.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/record_place.h"
@@ -120,6 +121,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     PluginStates states;
     uint32_t late = 0;
     if (plugins) states = plugins->states(&late); // each plug-in's state as it is now, beside the project
+    keep_plugin_bases(); // and the values Motion lanes go back to, set on them at load
     // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3)
     const std::string from = project_path.empty() ? audio_staging_from : project_path;
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
@@ -292,6 +294,7 @@ uint32_t Context::autosave_temp() {
     PluginStates states;
     uint32_t late = 0;
     if (plugins) states = plugins->states(&late);
+    keep_plugin_bases();
     plugins_late = late != 0;
     const uint32_t number = store->save_temp(melodee::save_project(project, patterns, &states, &prints), temp_serial);
     SaveOut out;
@@ -333,6 +336,8 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     if (plugins) plugins->set_states(plugin_states ? *plugin_states : PluginStates {});
     project = next;
     patterns = bank;
+    lanes = {}; // rows found again; saved bases due
+    for (size_t row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) lanes.due[row] = project.plugin_lanes[row].base >= 0;
     ++heavy_serial;
     auto keep = ui.pots;
     auto settings = ui.settings; // Melodee's own: they belong to no project
@@ -938,6 +943,12 @@ void Context::apply(const Binding& b, int value) {
     if (b.kind == Kind::MotionLane) { // Motion's card: the lane's own card turns (a kit pad's lane: that pad selected first)
         auto& t = track();
         const int lane = int(b.id);
+        if (is_plugin_lane(lane_param(lane))) { // as a plug-in card: a frozen track asks first
+            if (frozen_edit(UndoScope {UndoScope::Kind::Sound, uint8_t(ui.track % track_count), 0})) return;
+            learn_lane(*this, b);
+            set_plugin_lane(plugin_lane_row(lane_param(lane), lane_pad(lane)), value);
+            return;
+        }
         if (t.engine == EngineKind::Sampler && is_pad_lane(lane_param(lane)) && lane_param(lane) != motion_pad_mute)
             t.last_pad = uint8_t(lane_pad(lane) % sampler_pads);
         Binding own = lane_binding(t, ui.track % track_count, lane, &project, true);
@@ -946,7 +957,7 @@ void Context::apply(const Binding& b, int value) {
     }
     if ((b.kind == Kind::Root || b.kind == Kind::Scale) && frozen_key_edit(b.kind == Kind::Root, value)) return;
     if (frozen_edit(freeze_scope(project, ui, b))) return; // freeze plan F2c: what a frozen track's prints hold asks "Unfreeze track N?" first
-    touch_gesture(b); // one undo step per control's turns (shell/undo_scope.cpp)
+    if (b.kind != Kind::PluginParam) touch_gesture(b); // one undo step per control's turns (shell/undo_scope.cpp); a plug-in's: set_plugin_param's
     learn_lane(*this, b); // roadmap P4: what ADD on the MOD page takes
     if (mod_binding(*this, b, value)) return;
     if (midi_binding(*this, b, value)) return; // roadmap P4: a MIDI track's device and SysEx file
@@ -2103,10 +2114,12 @@ void Context::sync_pattern(unsigned t, unsigned p) {
     ++heavy_serial;
 }
 
+// Freeze plan F2b: not on a frozen track.
+bool Context::recording_motion() const { return ui.recording && host.playing() && !host.count_in() && !frozen(ui.track); }
+
 // Seq Record + a pot: a point of the playing pattern's Motion at the tick playing (roadmap P1: tick resolution).
 void Context::record_motion(int lane, int value, uint32_t snap) {
-    if (!ui.recording || !host.playing() || host.count_in() || lane < 0) return;
-    if (frozen(ui.track)) return; // freeze plan F2b
+    if (!recording_motion() || lane < 0) return;
     auto& t = track();
     auto& p = pattern();
     uint32_t at = uint32_t(std::max(host.position_of(ui.track), 0));
@@ -2376,6 +2389,76 @@ void Context::undo_notice(ui::Icon glyph, const std::string& words, UiState::Not
     ui.notice_undo = kind;
 }
 
+// A plug-in parameter's gesture key beside its scope (which holds the entry): its id's hash (two ids may agree).
+static uint32_t plugin_undo_key(const PluginParamTarget& target) {
+    return target.id.empty() ? uint32_t(target.index) : uint32_t(std::hash<std::string> {}(target.id));
+}
+
+// Every write of a plug-in parameter, its row's user value with it. By hand: an undo step from the user's value, and
+// Motion while recording; a macro's or undo's turn: neither.
+bool Context::set_plugin_param(const PluginParamTarget& target, int value, ParamSource source) {
+    if (!plugins || target.entry >= max_plugins) return false;
+    value = std::clamp(value, 0, plugin_param_max);
+    const int owner = plugin_owner(target.entry); // the track whose sound holds it (a bus's, the master's: none)
+    if (owner >= 0 && frozen_edit(UndoScope {UndoScope::Kind::Sound, uint8_t(owner), 0})) return false;
+    const bool by_hand = source != ParamSource::Undo && source != ParamSource::Macro;
+    int row = plugin_lane_of(target, false);
+    PluginParamUndo* step = nullptr;
+    if (by_hand) { // one undo step per parameter's turns, from the user's value (not Motion's nor a modulator's)
+        const UndoScope scope {UndoScope::Kind::Plugin, uint8_t(owner >= 0 ? owner : ui.track % track_count), target.entry};
+        const uint32_t key = plugin_undo_key(target);
+        touch_scope(scope, key);
+        if (gesture.edit && gesture.scope == scope && gesture.key == key) {
+            auto& steps = gesture.edit->plugin_params;
+            auto it = std::find_if(steps.begin(), steps.end(), [&](const PluginParamUndo& p) { // two ids' keys may agree
+                return target.id.empty() ? p.id.empty() && p.index == target.index : p.id == target.id;
+            });
+            if (it == steps.end()) plugin_lanes_map(); // a preset loaded since the last map gives the user's value
+            const bool known = row >= 0 && lanes.sent.rows[size_t(row)].resolved();
+            const int before = it != steps.end() ? -1 : known ? card_of_lane(lanes.sent.rows[size_t(row)].base) : plugins->read(target);
+            if (before >= 0) {
+                const auto& ref = project.plugins[target.entry];
+                PluginParamUndo kept;
+                kept.entry = target.entry;
+                std::memcpy(kept.path, ref.path, sizeof(kept.path));
+                kept.plugin = ref.id;
+                kept.index = target.index;
+                kept.id = target.id;
+                kept.before = kept.after = int16_t(before);
+                steps.push_back(std::move(kept));
+                it = steps.end() - 1;
+            }
+            if (it != steps.end()) step = &*it;
+        }
+    }
+    int index = -1;
+    uint32_t turn = 0;
+    if (!plugins->write(target, value, &index, &turn)) return false;
+    if (step) step->after = int16_t(value);
+    const auto& pending = fader_plugin_target; // the fader's card with no lane yet: Pickup meets this value
+    if (ui.fader_plugin >= 0 && pending.entry == target.entry && (target.id.empty() ? pending.index == target.index : pending.id == target.id))
+        ui.fader_plugin_value = int16_t(value);
+    auto& panel = ui.plugin_panel;
+    if (panel.entry == target.entry) {
+        for (auto& card : panel.params) if (card.used && card.index == index) card.value = int16_t(value);
+        for (auto& card : panel.window) if (card.used && card.index == index) card.value = int16_t(value);
+    }
+    dirty = true; // the cards read it back at the panel's next tick
+    const int lane_value = lane_of_card(value);
+    if (row >= 0) set_lane_base(unsigned(row), lane_value);
+    if (row >= 0) lanes.turned[size_t(row)] = turn; // placed against presets, as any write that sets the user's value
+    // Recorded into the selected track's pattern; a controller's or mapping's turn only when it is the plug-in's track.
+    const bool mapped = source == ParamSource::Controller || source == ParamSource::Mapping;
+    if (!by_hand || !recording_motion() || (mapped && owner != int(ui.track % track_count))) return true;
+    if (row < 0) {
+        if ((row = plugin_lane_of(target, true)) < 0) return true; // the move still sounds
+        lanes.turned[size_t(row)] = turn;
+    }
+    const auto lane = plugin_lane(unsigned(row));
+    record_motion(motion_lane(lane.param, lane.pad), lane_value);
+    return true;
+}
+
 void Context::restore_pattern(unsigned t, unsigned p, const Pattern& value) {
     t %= track_count; p %= pattern_count;
     if (patterns.at[t][p] == value) return;
@@ -2577,6 +2660,15 @@ void Context::apply_edit(const Edit& e, bool after) {
             set_scene_muted(project.tracks[t], m->index, m->muted >> t & 1);
         }
     }
+    for (const auto& p : e.plugin_params) { // a plug-in's values, while its entry still holds the same plug-in
+        const auto& ref = project.plugins[p.entry % max_plugins];
+        if (std::strcmp(ref.path, p.path) != 0 || ref.id != p.plugin) continue;
+        PluginParamTarget target;
+        target.entry = p.entry;
+        target.index = p.index;
+        target.id = p.id;
+        set_plugin_param(target, after ? p.after : p.before, ParamSource::Undo);
+    }
     if (const auto& m = after ? e.tempo_after : e.tempo_before) {
         for (unsigned n = 0; n < pattern_count; ++n)
             if (project.pattern_tempo[n] != m->patterns[n]) { project.pattern_tempo[n] = m->patterns[n]; send({Type::PatternTempo, 0, 0, uint16_t(n), int16_t(m->patterns[n])}); }
@@ -2641,7 +2733,7 @@ void Context::set_length(uint32_t ticks) {
 void Context::set_free() {
     auto& p = pattern();
     unsigned bar = std::max(project.bar_ticks(track().pattern), 1u);
-    if (!free_offered(p, column_fit(project, patterns, ui.track).length)) return;
+    if (!free_offered(p) || column_fit(project, patterns, ui.track).length) return;
     if (p.free && p.length == bar) return;
     p.free = true;
     p.length = bar;

@@ -94,6 +94,10 @@ public:
     void setStateInformation (const void*, int) override;
 
     bool bridgeDied() const { return connection->dead; }
+    // A parameter set from the thread that renders it (plug-in Motion lanes), sent with the next block: no lock, no
+    // round trip. Called as processBlock is, one thread at a time; false when the block holds no more. A parameter's
+    // setValue() drops its queued value.
+    bool queueParameter (int index, float value);
 
     // Its own screen (plugin/screen_source.h), over the screen's block: the bridge found one when it opened the
     // plug-in. Calls come back false while the bridge is in another of the plug-in's calls, or does not answer.
@@ -143,6 +147,8 @@ private:
     juce::String name, vendor;
     bool active = false;
     int processTimeoutMs = 200;
+    std::array<bridge::ParamChange, bridge::maxParamChanges> queued {}; // queueParameter()'s, for the next block
+    uint32_t queuedCount = 0;
     double rate = 48000.0;
     int block = 128;
 };

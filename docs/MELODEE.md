@@ -1023,12 +1023,14 @@ hold to steer, Shift + Seq to zoom in**.
   (picked 2026-11-29): every lane holding points is listed, nothing picked
   for the player (`motion_lane_list()`, shell/bindings.h), in one fixed
   order: the track's own lanes by parameter (engine, effects, mix, strip,
-  CC, bend, wheel), then the kit pads' lanes pad by pad; a lane whose
-  parameter is gone (an emptied effect slot) is listed by its place,
-  "FX 2 PARAM 1", over 0..127 from its first point. One row a lane: its
-  name on the left, its line across the clip on the right, each lock a
-  short raised bar at its value for as long as it holds. Seven rows show;
-  more scroll with the lane in hand, "↓ n" under them counting the rest.
+  plug-in parameters by row, CC, bend, wheel), then the kit pads' lanes pad
+  by pad; a lane whose parameter is gone (an emptied effect slot) is listed
+  by its place, "FX 2 PARAM 1", over 0..127 from its first point, and a
+  plug-in lane whose parameter is not found is dimmed, "?" before its name.
+  One row a lane: its name on the left, its line across the clip on the
+  right, each lock a short raised bar at its value for as long as it holds.
+  Seven rows show; more scroll with the lane in hand, "↓ n" under them
+  counting the rest.
   The header holds the lane count (the point cursor's chip in its place).
   The lane in hand (UiState::motion_hand, and its place motion_hand_at,
   which holds once the lane is gone) has the tall row; K1-K3 are its row of
@@ -3230,8 +3232,15 @@ it is moved, or from the old folder while it is still there (`card_plugin_path()
   undo step: the old plug-in loads again with its state as it was, and a redo
   brings the new one back as it was when undone (`PluginSwap` in
   `shell/history.h`, `PluginRack::restore`).
-- **Not yet.** Plug-in parameters take no Motion and no undo; Knob FX and
-  a kit pad's chain take no plug-ins; editors are never shown.
+- Plug-in parameters take Motion and undo: a lane is a row of the project's
+  (`model/plugin_lanes.h`, 256 at most) naming the plug-in and the
+  parameter's stable id, found again as the plug-in opens or changes
+  (`plugin/lane_resolve.h`, `shell/plugin_lane_jobs.cpp`), its points
+  0..16383. The engine hands a value to the plug-in
+  (`PluginRunner::set_param`), which sets it at the start of its next
+  block; a 32-bit VST2's bridge gets it with that block.
+- **Not yet.** Knob FX and a kit pad's chain take no plug-ins; editors are
+  never shown.
 - `tools/vst_probe/` is a command-line host on the same code, for trying a
   plug-in on the MPC before loading it in Melodee (its README has
   measurements).
@@ -3524,8 +3533,8 @@ user's side: [Schwung modules](guide/plug-ins.md#schwung-modules).
   `$MELODEE_SCHWUNG_MEMINFO` for `/proc/meminfo`, and
   `$MELODEE_SCHWUNG_CUT=<step>` ends an install at a step, as a pulled card
   would.
-- **Not covered.** As for every plug-in, a module's values take no undo
-  and no Motion. Schwung's My Presets names a preset on Schwung's own
+- **Not covered.** The knobs on a module's own pages take no undo and no
+  Motion. Schwung's My Presets names a preset on Schwung's own
   keyboard (encoder, push, B1 cancels), not Melodee's naming screen.
   Webstream's own Python is not yet tried on the MPC (only in the build
   image, through `tools/schwung_check.py`).

@@ -8,6 +8,8 @@
 #include "melodee/engine/command.h"
 #include "melodee/model/sound_file.h"
 #include "melodee/engine/effect_info.h"
+#include "melodee/engine/plugin_lane_map.h"
+#include "melodee/plugin/lane_resolve.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/model/pad_params.h"
 #include "melodee/model/project.h"
@@ -340,6 +342,7 @@ public:
     // on Motion (one undo).
     void write_moved(unsigned track, unsigned pattern, uint32_t at, int lane, int value, uint32_t snap);
     void record_motion(int lane, int value, uint32_t snap = 0); // snap: on the next multiple of that many ticks (issue 40)
+    bool recording_motion() const; // whether a move goes into the selected track's pattern
     void record_pressure(unsigned t, int key, int value);  // a held key's pressure on track `t`, as its PRESSURE lane
     void record_pad_motion(PadParam which, int value);
     void clear_lane(int lane);
@@ -419,6 +422,9 @@ public:
     // The header's job pill (shell/job_pill.cpp), each tick after the jobs' own ticks: the job that runs, from the
     // state that is set while it runs, so it is on from its start to its end, whichever way it ends.
     void job_tick();
+    // Every write of a plug-in parameter (0..plugin_param_max): the frozen track hosting it asks first; then the write
+    // and the cards. False when it did not write.
+    bool set_plugin_param(const PluginParamTarget& target, int value, ParamSource source);
     void delete_pad(unsigned kit);                           // Erase + pad on a kit, stopped: the pad empty
     void close_pad_gap(unsigned kit);                        // Erase + an empty pad, stopped: the pads after it down one, through its bank and the next
     void erase_pad_notes(unsigned kit);                      // recording, stopped: its notes out of the pattern, one edit
@@ -536,7 +542,7 @@ public:
     void see_plugin_rows(const std::vector<PluginFile>& files, bool note_fx);      // keeps the MIDI FX list's rows as seen
     void plugin_list_asked();                 // another list in PLUG-INS: the cursor on its first row, none of the old ones left
     int plugin_row_seen(const std::vector<PluginFile>& files, bool note_fx) const; // the row under the cursor (seen_row()), -1 none
-    void set_plugin_param(int32_t id, int value);
+    void set_plugin_param(int32_t id, int value); // a card's binding (plugin/plugin_panel.h): set_plugin_param(target)
     void open_plugin_presets(unsigned entry); // PRESETS for that plug-in; B1 there comes back here
     void toggle_plugin_transport(unsigned entry); // TRANSPORT on or off for that plug-in (PluginRef::transport)
     void choose_plugin_program(int index);    // that program, by its place in the plug-in's list (Stage's wheel)
@@ -561,6 +567,46 @@ public:
     void push_plugin_preset();                // PRESETS' Push: into the folder under the cursor, or load the preset
     void back_plugin_presets();               // PRESETS' B1: out of the folder in view, else back where it came from
     void plugins_tick(uint32_t now);
+    // Plug-in Motion lanes (shell/plugin_lane_jobs.cpp; model/plugin_lanes.h).
+    void plugin_lanes_tick(); // the rows found in the plug-ins and sent to the audio thread, the values shown read
+    void plugin_lanes_map();  // the first of those: a new map when one is due
+    // A parameter's row: -1 none, -2 none made (`add`: the table full, its ids too long, or its row an old version's its Motion names; told).
+    int plugin_lane_of(const PluginParamTarget& target, bool add);
+    int plugin_card_lane(int32_t id, bool add); // a plug-in card's binding id (plugin/plugin_panel.h): its lane, as plugin_lane_of
+    void set_plugin_lane(unsigned row, int value, ParamSource source = ParamSource::Card); // its card turned, 0..plugin_lane_max
+    int plugin_owner(unsigned entry) const;        // the track whose sound holds the entry, -1 a bus's or the master's
+    void set_lane_base(unsigned row, int value);   // a row's user value, 0..plugin_lane_max
+    int plugin_lane_base(int lane, int otherwise) const; // a plug-in lane's user value (lanes.sent), else `otherwise`
+    uint32_t lane_turn();                          // a hand turn's place (PluginRack::lane_turn()), 0 no rack
+    void forget_plugin_bases(unsigned entry);      // its plug-in opened at a state undo or redo gave: that state's values
+    PluginBases plugin_bases(unsigned entry);      // its rows' user values, kept with its state for undo
+    void restore_plugin_bases(unsigned entry, const PluginBases& bases); // those, set on it once found (none: the state's)
+    void keep_plugin_bases();                      // each row's user value into the project, for a save or a print
+    struct PluginLanes {
+        PluginLaneMap sent {}; // the map the audio thread plays, as sent; its bases the user's values
+        // Each row's last resolution and the user's value there, kept while its plug-in opens again or sleeps.
+        std::array<PluginLaneTarget, plugin_lanes> user {};
+        std::bitset<plugin_lanes> due;    // rows whose saved base goes to the plug-in once found
+        std::array<uint32_t, plugin_lanes> turned {}; // each row's last hand turn (PluginRack::lane_turn()), 0 none
+        std::array<std::pair<uint32_t, uint32_t>, max_plugins> presets {}; // each entry's offer and presets, as a map saw them
+        std::vector<LaneLive> live;
+        std::vector<int> values;
+        std::vector<std::string> texts;
+        bool stale = true;        // a new map is due
+        unsigned rack_seen = ~0u; // the rack's lane_changes() it was made at
+        size_t rows_seen = ~size_t(0);
+        uint32_t read_at = 0, stopped_at = 0, bases_at = 0, refused_at = 0;
+        bool were_playing = false;
+    } lanes;
+    // The parameters of ui.fader_plugin and ui.learn_plugin as found when learned, and their plug-ins (PluginRack::
+    // lane_plugin()'s `who`): a page turned or another plug-in on the entry since does not make them another's
+    // (UiState holds no strings).
+    PluginParamTarget fader_plugin_target, learn_plugin_target;
+    std::string fader_plugin_who, learn_plugin_who;
+    bool plugin_card_param(int32_t id, PluginParamTarget& target, std::string& who); // a card's, as found now; false none
+    // Whether `target`'s entry still holds plug-in `who`, reopened or not (1; `target` then of any generation, found
+    // again by its id), holds another (0), or is not open (-1).
+    int same_plugin(PluginParamTarget& target, const std::string& who);
     // Purist's Knob FX on a card VST2 effect (phase 9; knob_fx.cpp): the card's list read once, the plug-in's values
     // read into Project::stock_knob once it opens, each knob's value text.
     void stock_vst_tick();

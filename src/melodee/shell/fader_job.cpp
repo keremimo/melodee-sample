@@ -116,13 +116,14 @@ FaderLearned fader_follow(const Track& track, unsigned t, const Binding& b, bool
     return fader_learnable(track, t, b);
 }
 
-Binding fader_learned_binding(const Track& track, unsigned t) {
+Binding fader_learned_binding(const Track& track, unsigned t, const Project& project) {
     const auto& l = track.fader_learned;
     switch (l.what) {
     case FaderLearn::Level: return {Kind::Level, 0, 0, 127, track.mix.level};
     case FaderLearn::Pan: return {Kind::Pan, 0, -50, 50, track.mix.pan};
     case FaderLearn::Send: { unsigned bus = l.lane % bus_count; return {Kind::Send, int(bus), 0, 100, track.mix.sends[bus]}; }
     case FaderLearn::Lane: {
+        if (plugin_fader_row(l.lane) >= 0) return lane_binding(track, t, int(l.lane), &project); // a plug-in's parameter
         unsigned param = lane_param(l.lane);
         if (param < motion_fx_base && l.engine != uint8_t(track.engine)) return {}; // another engine's parameter
         if (pad_param_of(param) < 0) return lane_binding(track, t, int(l.lane));
@@ -192,8 +193,12 @@ FaderJob fader_job(const Project& project, const UiState& ui) {
     }
     if (!track.used() || !track.fader_on) return job;
     job.source = FaderJob::Source::Target;
-    if (track.fader_learned.learned()) { // fader C: the pot it learned, while that is still one of the track's values
-        auto learned = fader_learned_binding(track, ui.track % track_count);
+    if (ui.fader_plugin >= 0 && ui.fader_plugin_track == ui.track % track_count) { // a plug-in card, no lane yet
+        job.binding = {Kind::PluginParam, ui.fader_plugin, 0, plugin_param_max, ui.fader_plugin_value};
+        job.learned = true;
+    } else if (track.fader_learned.learned()) { // fader C: the pot it learned, while that is still one of the track's values
+        auto learned = fader_learned_binding(track, ui.track % track_count, project);
+        learned.value = plugin_lane_now(ui, learned.kind == Kind::MotionLane ? int(learned.id) : -1, learned.value);
         bool pad = fader_learned_pad(track.fader_learned) && track.sampled(); // an empty last pad: nothing to drive
         if (learned.bound() || pad) { job.binding = learned; job.learned = true; job.pad = pad; }
     }
