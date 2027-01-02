@@ -185,9 +185,10 @@ void describe_clap(PluginFile& f) {
 
 // An MPC plug-in folder: Akai's plugin.json (plugin_json_in(); the MPC plug-in SDK's folder, one for every MPC, its
 // builds in file64 and file32), else Open MPC's plugin-meta.xml (<PLUGIN name=... file=".../x.so" isInstrument="1"/>).
-// The aarch64 build it names is opened, else the armv7 one through the bridge, else one found beside them (a .so
-// renamed since). Either runs at MPC OS's 44.1 kHz: an Open MPC engine ignores any other rate (mpc-vst-plugins,
-// wrapper/engine.h; its releases come in the SDK's folder too), and an SDK build told 44.1 kHz plays right as well.
+// The aarch64 build it names is opened (a host build's own), else the armv7 one through the bridge, else one found
+// beside them (a .so renamed since). Either runs at MPC OS's 44.1 kHz: an Open MPC engine ignores any other rate
+// (mpc-vst-plugins, wrapper/engine.h; its releases come in the SDK's folder too), and an SDK build told 44.1 kHz plays
+// right as well.
 bool describe_mpc_folder(PluginFile& f) {
     fs::path folder(f.path);
     juce::File json(juce::String((folder / "plugin.json").string()));
@@ -212,24 +213,23 @@ bool describe_mpc_folder(PluginFile& f) {
         auto so = plugin ? juce::File::createFileWithoutCheckingPath(plugin->getStringAttribute("file")).getFileName().toStdString() : "";
         if (!so.empty()) named.push_back(so);
     }
-    std::string arm64, arm32;
-    bool any = false; // a library seen, ARM or not
+    std::string native, arm32; // native: aarch64 on the MPC, the host's own on a host build
+    bool any = false; // a library seen, one for here or not
     auto consider = [&](const fs::path& path) {
         std::error_code error;
-        if (!arm64.empty() || !fs::is_regular_file(path, error)) return;
+        if (!native.empty() || !fs::is_regular_file(path, error)) return;
         any = true;
-        int arm = arm_elf(path.string());
-        if (arm == 2) arm64 = path.string();
-        else if (arm == 1 && arm32.empty()) arm32 = path.string();
+        if (native_elf64(path.string())) native = path.string();
+        else if (arm32_bridge && arm_elf(path.string()) == 1 && arm32.empty()) arm32 = path.string();
     };
     for (const auto& file : named) consider(folder / file);
-    if (arm64.empty() && arm32.empty()) {
+    if (native.empty() && arm32.empty()) {
         std::error_code error;
         for (const auto& entry : fs::directory_iterator(folder, error))
             if (ends_with(entry.path().string(), ".so")) consider(entry.path());
     }
-    const auto& library = arm64.empty() ? arm32 : arm64;
-    if (library.empty()) { f.format = PluginFormat::Vst2; f.why = any ? "Not an ARM build" : "No library in the folder"; return true; }
+    const auto& library = native.empty() ? arm32 : native;
+    if (library.empty()) { f.format = PluginFormat::Vst2; f.why = any ? not_native : "No library in the folder"; return true; }
     describe_library(f, library);
     read_drums(f, library);
     return true;
