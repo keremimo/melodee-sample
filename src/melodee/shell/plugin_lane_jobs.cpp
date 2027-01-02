@@ -129,7 +129,7 @@ void Context::plugin_lanes_tick() {
             const auto& seen = lanes.presets[target.entry];
             if (live.preset >= 0 && live.preset_at > lanes.turned[row] && (seen.first == target.offer ? seen.second : 0) < live.presets)
                 target.base = live.preset;
-            else if (user.resolved() && user.entry == target.entry && user.index == target.index) {
+            else if (user.resolved() && user.entry == target.entry) { // its parameter perhaps at another index now
                 if (user.offer != target.offer && user.base != target.base) plugins->lane_set(target, user.base);
                 target.base = user.base;
             }
