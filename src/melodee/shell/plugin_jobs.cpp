@@ -87,17 +87,20 @@ void Context::split_shared_plugins() {
         dropped += move_plugin_targets(project, t, moved_lanes[t], &modulators).dropped;
         for (unsigned n = 0; n < modulator_count; ++n) if ((modulators >> n) & 1) send_modulator(*this, n);
     }
-    // A new row: the user's value of the row it was copied from (else its saved one), set on the clone (its value may
-    // be Motion's).
+    // A clone's row (new, or one an earlier plug-in on its entry left): the user's value of the row it was copied from
+    // (else its saved one), set on the clone (its value may be Motion's).
     auto cloned = [&](const PluginLane& from, const PluginLane& to) {
         return from.same_param(to) && from.entry < max_plugins
                && std::any_of(moved_lanes.begin(), moved_lanes.end(), [&](const auto& m) { return m[from.entry] == to.entry; });
     };
-    for (size_t row = rows; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) {
+    for (size_t row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) {
         auto& lane = project.plugin_lanes[row];
         for (size_t from = 0; from < rows && from < plugin_lanes; ++from)
-            if (lanes.user[from].resolved() && cloned(project.plugin_lanes[from], lane)) { lane.base = lanes.user[from].base; break; }
-        if (lane.base >= 0) lanes.due.set(row);
+            if (cloned(project.plugin_lanes[from], lane)) {
+                lane.base = lanes.user[from].resolved() ? lanes.user[from].base : project.plugin_lanes[from].base;
+                if (lane.base >= 0) lanes.due.set(row);
+                break;
+            }
     }
     if (dropped) notice(ui::Icon::Ban, "Plug-in lanes full");
 }
