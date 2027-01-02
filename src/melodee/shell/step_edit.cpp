@@ -247,12 +247,10 @@ void remember_entry(UiState& ui, unsigned caret, uint32_t tick, uint8_t key, int
     if (ui.entry_caret < 0) ui.entry_caret = int16_t(std::min<unsigned>(caret, 0x7fffu));
     if (ui.entry_tick != tick || ui.entry_track != track || ui.entry_pattern != pattern) { // a new start tick or owner: an earlier move shaped another note
         ui.entry_moved = false;
-        ui.entry_keys.reset();
-        ui.entry_pitches.reset();
+        ui.entry_note_count = 0;
     }
     ui.entry_tick = tick;
-    ui.entry_keys.set(key); // every key and pitch the entry writes is tracked, so the wheel reshapes them all
-    ui.entry_pitches.set(size_t(std::clamp<int>(pitch, -48, 48) + 48));
+    entry_note_add(ui, key, pitch); // every note the entry writes is tracked, so the wheel reshapes them all
     ui.entry_track = track;
     ui.entry_pattern = pattern;
 }

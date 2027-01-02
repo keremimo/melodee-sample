@@ -41,11 +41,19 @@ inline int written_note(const Pattern& p, const UiState& ui, unsigned track, uns
     }
     return fallback;
 }
-// A note of the step entry in hand: at `tick`, of a key and a pitch it wrote (UiState::entry_keys, entry_pitches),
-// slice 0 as the entry writes it. Keys and pitches are kept apart: one key's note at another's pitch counts too.
+// Whether the step entry in hand wrote `key` at `pitch` (UiState::entry_notes).
+inline bool entry_wrote_note(const UiState& ui, uint8_t key, int pitch) {
+    for (unsigned n = 0; n < ui.entry_note_count; ++n)
+        if (ui.entry_notes[n].key == key && ui.entry_notes[n].pitch == pitch) return true;
+    return false;
+}
+// `key` at `pitch` kept among the entry's notes, once; past the 16th, not.
+inline void entry_note_add(UiState& ui, uint8_t key, int8_t pitch) {
+    if (!entry_wrote_note(ui, key, pitch) && ui.entry_note_count < ui.entry_notes.size()) ui.entry_notes[ui.entry_note_count++] = {key, pitch};
+}
+// A note of the step entry in hand: at `tick`, of a key at a pitch it wrote, slice 0 as the entry writes it.
 inline bool entry_owns(const UiState& ui, const Event& e, uint32_t tick) {
-    return e.tick == tick && ui.entry_keys.test(e.key) && e.pitch >= -48 && e.pitch <= 48
-        && ui.entry_pitches.test(size_t(e.pitch + 48)) && e.slice == 0;
+    return e.tick == tick && e.slice == 0 && entry_wrote_note(ui, e.key, e.pitch);
 }
 // The entry's notes' length in steps of Q, the longest (1 at least).
 inline unsigned entry_steps(const Pattern& p, const UiState& ui) {
@@ -61,7 +69,7 @@ inline unsigned entry_release_step(const Pattern& p, const UiState& ui, unsigned
 }
 // The step entry in hand forgotten.
 inline void entry_forget(UiState& ui) {
-    ui.entry_caret = -1; ui.entry_moved = false; ui.entry_keys.reset(); ui.entry_pitches.reset();
+    ui.entry_caret = -1; ui.entry_moved = false; ui.entry_note_count = 0;
 }
 // The caret moved by hand: the entry's notes let go, the cards the Entry values again.
 inline void entry_by_hand(UiState& ui) {

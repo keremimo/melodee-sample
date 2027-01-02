@@ -271,8 +271,11 @@ struct UiState {
     // with the notes' end already (entry_wheel), so letting go does not move it on again.
     int16_t entry_caret = -1;
     uint32_t entry_tick = 0;
-    std::bitset<256> entry_keys; // every key the entry wrote (one pad can write several; 256 bits cover all keys)
-    std::bitset<97> entry_pitches; // and every pitch, -48 .. 48 (16 Levels: one key, a pitch a pad)
+    // the keys the entry wrote, each at its pitch (one pad can write several keys, 16 Levels one key at a pitch a
+    // pad): the first 16 (entry_note_add)
+    struct EntryPair { uint8_t key = 0; int8_t pitch = 0; };
+    std::array<EntryPair, 16> entry_notes {};
+    uint8_t entry_note_count = 0;
     bool entry_moved = false;
     uint8_t entry_track = 0, entry_pattern = 0; // the track and pattern the entry began on: the wheel reshapes only there
     bool trig_cards = false;                  // Steps and Roll: their lit key again turns the cards to the note's TRIG row (roadmap P1)

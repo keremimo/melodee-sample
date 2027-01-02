@@ -7983,6 +7983,13 @@ void roll() {
         u.track = 1;
         CHECK(roll_held_event(h, u, -1, 0) < 0);
     }
+    {   // the step entry's notes by key and pitch together: another key at a pitch written is not one of them
+        UiState u;
+        entry_note_add(u, 36, 2); entry_note_add(u, 37, 0);
+        Event e; e.key = 37; e.pitch = 2;
+        CHECK(!entry_owns(u, e, 0));
+        e.pitch = 0; CHECK(entry_owns(u, e, 0));
+    }
     const uint32_t q = sixteenth_ticks, quarter = q / roll_quarters;
     roll_step(p, ui, 1); // the wheel: past the chord's top, a quarter of the step on; no note there keeps the pitch
     CHECK(ui.step_cursor == 6 && ui.roll_at == int32_t(6 * q + quarter) && ui.roll_key == 64 && roll_focus(p, ui) < 0);
