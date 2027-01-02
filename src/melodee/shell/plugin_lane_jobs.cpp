@@ -36,10 +36,36 @@ int Context::plugin_lane_of(const PluginParamTarget& target, bool add) {
     std::string who, version, name; // its name the plug-in's own, not a page file's label: a VST2 is found by it
     if (!plugins || target.entry >= max_plugins || target.id.empty() || !plugins->lane_plugin(target.entry, who, version, target.index, &name))
         return -1;
+    // A VST2's other version with another parameter at the row's index: the row is its old one's (resolve_lane).
+    auto stale = [&](int row) {
+        const auto& lane = project.plugin_lanes[size_t(row)];
+        return who.rfind("vst2:", 0) == 0 && lane.version[0] && version != lane.version && name != lane.name;
+    };
     int row = plugin_lane_find(project, target.entry, who.c_str(), target.id.c_str());
+    if (row >= 0 && stale(row)) { // its old parameter perhaps only moved: a map gives the row its new id
+        plugin_lanes_map();
+        row = plugin_lane_find(project, target.entry, who.c_str(), target.id.c_str());
+    }
+    bool held = false; // the old parameter's row, which its Motion still names
+    if (row >= 0 && stale(row)) {
+        const auto r = size_t(row);
+        if (r >= plugin_lanes || plugin_lanes_named(project, patterns)[r] || lanes.sent.rows[r].resolved()) {
+            held = true;
+            row = -1;
+        } else { // nothing names it: this parameter's now
+            auto& lane = project.plugin_lanes[r];
+            put(lane.version, version);
+            put(lane.name, name.empty() ? target.name : name);
+            lane.base = -1;
+            lanes.due.reset(r);
+            lanes.user[r] = {};
+            lanes.stale = true;
+            dirty = true;
+        }
+    }
     if (row >= 0 || !add) return row;
     PluginLane lane;
-    const bool fits = who.size() < sizeof(lane.who) && target.id.size() < sizeof(lane.id);
+    const bool fits = !held && who.size() < sizeof(lane.who) && target.id.size() < sizeof(lane.id);
     if (fits) {
         lane.entry = target.entry;
         put(lane.who, who);
@@ -49,7 +75,7 @@ int Context::plugin_lane_of(const PluginParamTarget& target, bool add) {
         row = plugin_lane_add(project, lane);
     }
     if (row < 0) { // told once a burst of turns
-        if (now - lanes.refused_at >= 1000) notice(ui::Icon::Ban, fits ? "Plug-in lanes full" : "Id too long");
+        if (now - lanes.refused_at >= 1000) notice(ui::Icon::Ban, held ? "Lane of old version" : fits ? "Plug-in lanes full" : "Id too long");
         lanes.refused_at = now;
         return -2;
     }
@@ -131,6 +157,16 @@ PluginBases Context::plugin_bases(unsigned entry) {
 
 void Context::restore_plugin_bases(unsigned entry, const PluginBases& bases) {
     forget_plugin_bases(entry);
+    // The restored plug-in's rows the state leaves out: its values, not one due before. Its identity its rows'; none
+    // kept, every row of the entry's (another plug-in's come back with their own undo step's values).
+    auto restored = [&](const PluginLane& lane) {
+        return bases.empty() || std::any_of(bases.begin(), bases.end(), [&](const PluginBase& b) { return b.who == lane.who; });
+    };
+    for (size_t row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row)
+        if (auto& lane = project.plugin_lanes[row]; lane.entry == entry && restored(lane)) {
+            lane.base = -1;
+            lanes.due.reset(row);
+        }
     for (const auto& b : bases) // its row now: the same parameter's on the entry
         if (const int row = plugin_lane_find(project, entry, b.who.c_str(), b.id.c_str()); row >= 0 && unsigned(row) < plugin_lanes) {
             project.plugin_lanes[size_t(row)].base = b.base;

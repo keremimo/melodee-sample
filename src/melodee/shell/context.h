@@ -570,7 +570,7 @@ public:
     // Plug-in Motion lanes (shell/plugin_lane_jobs.cpp; model/plugin_lanes.h).
     void plugin_lanes_tick(); // the rows found in the plug-ins and sent to the audio thread, the values shown read
     void plugin_lanes_map();  // the first of those: a new map when one is due
-    // A parameter's row: -1 none, -2 none made (`add`: the table full, or its ids too long; told).
+    // A parameter's row: -1 none, -2 none made (`add`: the table full, its ids too long, or its row an old version's its Motion names; told).
     int plugin_lane_of(const PluginParamTarget& target, bool add);
     int plugin_card_lane(int32_t id, bool add); // a plug-in card's binding id (plugin/plugin_panel.h): its lane, as plugin_lane_of
     void set_plugin_lane(unsigned row, int value, ParamSource source = ParamSource::Card); // its card turned, 0..plugin_lane_max
