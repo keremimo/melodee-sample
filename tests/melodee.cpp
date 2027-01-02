@@ -103,6 +103,7 @@
 #include "melodee/shell/capture_ring.h"
 #include "melodee/shell/place_bar.h"
 #include "melodee/shell/playheads.h"
+#include "melodee/shell/step_rows.h"
 #include "melodee/shell/record_place.h"
 #include "melodee/shell/launch_place.h"
 #include "melodee/shell/seq_layer.h"
@@ -161,6 +162,7 @@
 #include "melodee/shell/stream_holds.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sequences.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/selected_track.h"
 #include "melodee/shell/free_length.h"
 #include "melodee/shell/note_preview.h"
@@ -6483,7 +6485,8 @@ void projects_and_polish() {
             roll.trig_cards = view == 1;
             roll.roll_marked = 0;
             if (view == 2) roll_remark(roll, notes.events), roll.roll_mark_track = 2, roll.roll_mark_pattern = 5;
-            roll.held_note = view == 3 ? 0 : -1;
+            roll.drop_held_note();
+            if (view == 3) roll.hold_note(0, notes.events[0], roll_row(notes.events[0], roll_lane(project.tracks[2])), roll.track, project.tracks[2].pattern);
             unsigned seen = 0;
             for (bool shift : {false, true})
                 for (const auto& b : page_bindings(project, roll, notes, shift)) {
@@ -8226,7 +8229,8 @@ void roll_marks_velocity_shift() {
     CHECK(binding_scope(project, ui, cards[1]).kind == UndoScope::Kind::Pattern);
     ui.roll_marking = true;                       // still marking: the note in focus alone
     CHECK(page_bindings(project, ui, p)[1].kind == Binding::Kind::EventVelocity);
-    ui.roll_marking = false; ui.held_note = 2;    // a pad held: its locks, not the marks
+    ui.roll_marking = false;                      // a pad held on the first note: its locks, not the marks
+    ui.hold_note(2, p.events[0], roll_row(p.events[0], roll_lane(project.tracks[0])), ui.track, project.tracks[0].pattern);
     CHECK(page_bindings(project, ui, p)[1].kind != Binding::Kind::MarksVelocity);
 }
 
@@ -10905,8 +10909,10 @@ void track_move() {
     // The screen's memory of each track goes with it, and the track in hand stays the one it was.
     UiState ui;
     ui.edit_page[2] = 3; ui.stage_group[6] = 1; ui.seq_editor[2] = 2; ui.track = 2;
+    ui.phantom_refs[2] = {6, 1}; ui.phantom_refs[9] = {2, phantom_follow};
     swap_track_views(ui, 2, 6);
     CHECK(ui.edit_page[6] == 3 && ui.edit_page[2] == 0 && ui.stage_group[2] == 1 && ui.seq_editor[6] == 2 && ui.track == 6);
+    CHECK(ui.phantom_refs[6].track == 2 && ui.phantom_refs[6].pattern == 1 && ui.phantom_refs[2].track == 0xff && ui.phantom_refs[9].track == 6);
     swap_track_views(ui, 0, 1);
     CHECK(ui.track == 6);
 
@@ -12016,7 +12022,8 @@ void pattern_motion() {
         ui.held_step_button = true;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock);
         ui.held_step_button = false; ui.held_step = -1; ui.page = PageId::StepEdit;
-        ui.page = PageId::Roll; ui.roll_key = 60; ui.held_note = 4;
+        ui.page = PageId::Roll; ui.roll_key = 60; // a pad held on the step's note
+        ui.hold_note(4, q.events[0], roll_row(q.events[0], roll_lane(project->tracks[0])), ui.track, project->tracks[0].pattern);
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock && lock_place(*project, ui, q, tick, hold) && hold == 2 * sixteenth_ticks);
         // Erase + pot on a lock card: that lane's lock out; the step's note, the other lane's lock and the lane's
         // recorded moves stay, and the card shows the track's own value again.
@@ -15366,6 +15373,50 @@ void deep_freeze_f2d() {
     std::puts("deep freeze ok");
 }
 
+// Each track's phantom in a Melodee project (shell/selected_track.h): saved and read back, none from a file without it.
+void phantom_state() {
+    auto saved = std::make_unique<Project>(), again = std::make_unique<Project>();
+    auto clips = std::make_unique<PatternBank>();
+    const auto file = save_project(*saved, *clips);
+    SelectedState state {4, false, true, {}};
+    state.phantom_refs[4] = {3, 7};
+    state.phantom_refs[15] = {2, phantom_follow};
+    state.phantom_refs[0] = {200, 40}; // out of range: none
+    auto modes = file;
+    write_selected_state(modes, state);
+    const auto read = read_selected_state(modes);
+    CHECK(read.track == 4 && read.phantom && read.phantom_refs[4].track == 3 && read.phantom_refs[4].pattern == 7);
+    CHECK(read.phantom_refs[15].track == 2 && read.phantom_refs[15].pattern == phantom_follow && read.phantom_refs[0].track == 0xff);
+    CHECK(load_project(modes, *again, *clips).empty());
+    const auto none = read_selected_state(file);
+    CHECK(!none.phantom && none.phantom_refs[4].track == 0xff);
+    auto old = file; write_selected_track(old, 9, true); // the section before Phantom: the track and SEQ alone
+    const auto before = read_selected_state(old);
+    CHECK(before.track == 9 && before.seq && !before.phantom && before.phantom_refs[9].track == 0xff);
+}
+
+// The clip a track's phantom shows (shell/phantom_pick.h): its reference's, FOLLOW its reference track's current one;
+// none for the clip in view or an unused track.
+void phantom_shown() {
+    auto project = std::make_unique<Project>();
+    project->tracks[2].engine = EngineKind::None;
+    project->tracks[3].engine = project->tracks[4].engine = EngineKind::Midi;
+    project->tracks[3].pattern = 5;
+    UiState ui;
+    ui.track = 4; ui.phantom_notes = true;
+    ui.phantom_ref() = {3, 7};
+    CHECK(phantom_clip(*project, ui) == 7 && !phantom_follows(ui));
+    ui.phantom_ref().pattern = phantom_follow;
+    CHECK(phantom_clip(*project, ui) == 5 && phantom_follows(ui));
+    CHECK(phantom_name(*project, ui) == "T4\xc2\xb7" + pattern_name(5) && phantom_name(*project, ui, true) == "T4\xc2\xb7" "FOLLOW");
+    ui.phantom_ref() = {4, uint8_t(project->tracks[4].pattern)};
+    CHECK(phantom_clip(*project, ui) == -1);
+    ui.phantom_ref() = {2, 0};
+    CHECK(phantom_clip(*project, ui) == -1);
+    ui.phantom_notes = false; ui.phantom_ref() = {3, 7};
+    CHECK(phantom_clip(*project, ui) == -1);
+}
+
 // Kit pads' own colours: an MPC kit brings them, Stage's COLOUR (B2 after PLAY) picks them from the track
 // colours, PCOL and BCOL keep them, and the pads light in them.
 void pad_colours() {
@@ -18078,8 +18129,23 @@ void sequence_chain_bar_line() {
     CHECK(!sequence_chain_due(3 * bar, 4 * bar, bar) && sequence_chain_due(3 * bar + 1, 4 * bar, bar));
 }
 
+// Step Edit's pitch rows (shell/step_rows.h): a pad let go leaves them where its hold put them; a changed span re-centres them.
+void step_rows_release() {
+    StepRows rows;
+    CHECK(step_rows_base(rows, 1, 0, 3, 1000, -1, 5) == -1);  // notes on rows 0..3, centred
+    CHECK(step_rows_base(rows, 1, 0, 6, 6, 6, 5) == 2);       // a pad held on row 6, its note recorded: pulled up the least
+    CHECK(step_rows_base(rows, 1, 0, 6, 1000, -1, 5) == 2);   // let go: the same rows
+    CHECK(step_rows_base(rows, 1, 0, 12, 1000, -1, 5) == 4);  // the notes' span changed: centred again
+    StepRows played;
+    step_rows_base(played, 1, 0, 3, 1000, -1, 5);
+    step_rows_base(played, 1, 0, 3, 6, 6, 5);
+    CHECK(step_rows_base(played, 1, 0, 3, 1000, -1, 5) == 2); // let go unrecorded: the same rows
+    CHECK(step_rows_base(played, 2, 0, 3, 1000, -1, 5) == -1); // another page: centred again
+}
+
 int main() {
     take_before_launch();
+    step_rows_release();
     notice_form();
     sequence_chain_bar_line();
     pad_tuner_maths();
@@ -18108,6 +18174,8 @@ int main() {
     pad_sends_stage();
     pad_sends_lanes();
     pad_colours();
+    phantom_state();
+    phantom_shown();
     tempo_lane_p5();
     scenes_p5();
     sequence_links();

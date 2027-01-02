@@ -48,6 +48,7 @@
 #include "melodee/shell/sample_mode.h"
 #include "melodee/shell/input_route.h"
 #include "melodee/shell/pattern_name.h"
+#include "melodee/shell/phantom_pick.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -130,6 +131,17 @@ ui::HeaderItem bank_pill(const Snapshot& s) {
 
 ui::HeaderItem key_pill(const Snapshot& s) {
     return ui::pill((juce::String(note_letter(s.project.root % 12)) + " " + scales()[s.project.scale % scales().size()].name).toUpperCase());
+}
+
+ui::HeaderItem phantom_pill(const Snapshot& s, juce::Colour picking) {
+    const bool pick = phantom_picking(s.ui);
+    if (!pick && !s.phantom_on) return ui::pill(juce::String::fromUTF8("PH \xe2\x80\x94"), ui::colour::dim); // none for this track
+    const std::string text = !pick ? "PH " + phantom_name(s.project, s.ui)
+                           : s.ui.phantom_pick == 1 ? "PICK T" + std::to_string(s.ui.phantom_ref().track % track_count + 1)
+                                                    : "PICK " + phantom_name(s.project, s.ui, true);
+    auto it = ui::pill(juce::String::fromUTF8(text.c_str()), pick ? picking : ui::colour::mid);
+    if (!pick && phantom_follows(s.ui)) it.icon = ui::Icon::Loop;
+    return it;
 }
 
 // The pattern the editors and the pattern cards edit: in the track's colour, amber while another one plays, and then

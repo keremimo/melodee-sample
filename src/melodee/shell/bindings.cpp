@@ -374,8 +374,8 @@ bool lock_place(const Project& project, const UiState& ui, const Pattern& patter
             if (lane < 0 || pattern.events[n].key == lane) hold = std::max<uint32_t>(hold, pattern.events[n].length);
         return true;
     }
-    if (ui.page == PageId::Roll && ui.held_note >= 0) { // the note in focus, as long as it is
-        int at = roll_focus(pattern, ui, roll_lane(track));
+    if (ui.page == PageId::Roll && ui.held_note >= 0) { // the held pad's note, as long as it is
+        int at = roll_held_event(pattern, ui, roll_lane(track), track.pattern);
         if (at < 0) return false;
         tick = pattern.events[size_t(at)].tick; hold = std::max<uint32_t>(pattern.events[size_t(at)].length, 1);
         return true;
@@ -1595,15 +1595,16 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         return {Binding {Kind::PluginJump, 0, 0, std::max(int(ui.plugins_count) - 1, 1), ui.plugins_cursor}, Binding {}, Binding {}};
     case PageId::Modules: return {}; // GET MORE: the catalog's line where the cards are
     case PageId::Roll: { // the note in focus: K1 its length in steps of Q, K2 velocity, K3 chance; none, no cards
-        int at = roll_focus(pattern, ui, roll_lane(track));
-        const bool marks = roll_selected(ui, track.pattern) && ui.held_note < 0;
+        const int held = ui.held_note >= 0 ? roll_held_event(pattern, ui, roll_lane(track), track.pattern) : -1; // another pattern's: not held
+        int at = held >= 0 ? held : roll_focus(pattern, ui, roll_lane(track));
+        const bool marks = roll_selected(ui, track.pattern) && held < 0;
         if (at < 0 && marks) { // marked notes: K1 and K3 set them all, read off the first
             auto marked = roll_marked_events(pattern, ui);
             if (!marked.empty()) at = int(marked.front());
         }
         if (at < 0) return {};
         const auto& e = pattern.events[size_t(at)];
-        if (ui.held_note >= 0) return lock_cards(project, ui, pattern, e.tick); // its pad held: locks there (roadmap P1)
+        if (held >= 0) return lock_cards(project, ui, pattern, e.tick); // its pad held: locks there (roadmap P1)
         if (ui.trig_cards) return trig_cards(e, false); // B2 again: its ratchet and ramp
         unsigned q = pattern.q(), steps = std::max(1u, (e.length + q / 2) / q);
         Binding velocity {Kind::EventVelocity, 0, 1, 127, e.velocity};

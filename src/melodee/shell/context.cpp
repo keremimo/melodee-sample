@@ -24,6 +24,7 @@
 #include "melodee/shell/mute_mode.h"
 #include "melodee/model/pad_params.h"
 #include "melodee/shell/input_choices.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_lane.h"
 #include "melodee/shell/step_sounds.h"
@@ -122,9 +123,10 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     if (plugins) states = plugins->states(&late); // each plug-in's state as it is now, beside the project
     // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3)
     const std::string from = project_path.empty() ? audio_staging_from : project_path;
+    const SelectedState selected {ui.track, in_seq_mode(ui), ui.phantom_notes, ui.phantom_refs};
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
-    write_selected_track(bytes, ui.track, in_seq_mode(ui)); // issues 187, 201: it opens on this track and mode again
+    write_selected_state(bytes, selected); // issues 187, 201: its track, SEQ and Phantom
     uint32_t number = 0;
     if (app_profile().stock_projects) number = store->save(path, bytes, from);
     else { // issue 90: the file names the project's own copies of its samples (shell/project_samples.h), made first
@@ -146,7 +148,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
         give_back(project, left);
         name_copies(project, plan, true); // the open project plays on from the files it has
         write_jams(collected, jams);
-        write_selected_track(collected, ui.track, in_seq_mode(ui));
+        write_selected_state(collected, selected);
         number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
     }
     if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
@@ -569,6 +571,22 @@ void Context::open(PageId page) {
         push_back_stack(ui, page);
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
+        // A fresh page: no gesture in hand.
+        ui.drop_held_note();
+        ui.entry_held = 0; ui.entry_wrote = false;
+        ui.roll_pad_wrote = -1;
+        ui.phantom_pick = 0;
+        // Roll or Step Edit entered: say what preview mode is on, so it does not come as a surprise.
+        if (page == PageId::Roll || page == PageId::StepEdit) {
+            const bool au = auditioning(*this), ph = ui.phantom_notes;
+            const bool unpicked = ph && phantom_clip(project, ui) < 0;
+            if (au && ph)
+                notice(ui::Icon::Clef, unpicked ? "Audition \xc2\xb7 Phantom: Menu" : "Audition \xc2\xb7 Phantom on");
+            else if (au)
+                notice(ui::Icon::Clef, "Audition on");
+            else if (ph)
+                notice(ui::Icon::Note, unpicked ? "Pick phantom: Menu" : "Phantom on");
+        }
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
     if (page == PageId::Roll) { // a kit's Roll opens on its pads' rows: the bank in view, the last pad's row
@@ -600,6 +618,7 @@ void Context::select_track(unsigned t) {
     stage_tick(UINT32_MAX); // a sound still waiting to load lands on the track it was turned on
     if (t % track_count != ui.track) ui.note_knobs = 0; // Record's knobs are the input's again
     if (t % track_count != ui.track) close_note_fx(ui); // a MIDI FX's full page, sheet or picker is its track's
+    if (t % track_count != ui.track) ui.drop_held_note();
     ui.track = uint8_t(t % track_count);
     ui.held_step = -1;
     ui.held_trig = false;
@@ -745,10 +764,10 @@ void Context::play_pad(unsigned pad, uint8_t velocity, bool down) {
             return;
         }
         pad_keys[pad][0] = int16_t(level.key >= 0 ? level.key : std::clamp(int(t.last_note) + level.semitones, 0, 127));
-        key(pad_keys[pad][0], level.velocity ? level.velocity : velocity, true);
+        key(pad_keys[pad][0], pad_velocity(project, t, pad, velocity), true);
         return;
     }
-    int v = t.layout == PadLayout::Levels ? level_velocity(pad) : velocity;
+    int v = pad_velocity(project, t, pad, velocity);
     if (ui.page == PageId::Sounds) v = ui.audition_velocity;
     std::array<int, notes_per_step> keys {};
     unsigned count = 1;
@@ -762,6 +781,16 @@ void Context::play_pad(unsigned pad, uint8_t velocity, bool down) {
         key(pad_keys[pad][n], v, true);
     }
     ui.chord_pad = int8_t(pad);
+}
+
+uint8_t pad_velocity(const Project& project, const Track& t, unsigned pad, uint8_t velocity) {
+    if (t.engine == EngineKind::Sampler) return velocity;
+    if (t.levels) {
+        if (LevelsKind(t.levels_kind % unsigned(LevelsKind::Count)) == LevelsKind::Chords && !drum_pads(t)) return velocity;
+        const int v = levels_of(project, t, pad).velocity;
+        return v ? uint8_t(v) : velocity;
+    }
+    return t.layout == PadLayout::Levels ? level_velocity(pad) : velocity;
 }
 
 // Seq Record while playing: the note lands where it was heard (its pad's or MIDI

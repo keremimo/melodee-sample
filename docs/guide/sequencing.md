@@ -407,15 +407,54 @@ once:
 A move with the encoder is heard when the encoder stops. Pads and MIDI keys
 are heard as you play them, with the setting on or off.
 
+**Audition** (**SHIFT** + **B3** on Roll; on Step Edit, **SHIFT** + **B1**
+(**PADS**) cycles through **STEPS**, **WRITE** and **AUDITION** — dots under
+the label; STEPS wins while it is on. Off at start and whenever a project
+opens): a pad's or a MIDI key's press sounds a note that grows while held —
+from the playhead while playing, from the cursor or caret while stopped — and
+fades once let go. Nothing is written. Roll's **AUDITION** key agrees. During
+a **Seq Record** take, though, the pads and keys write as they play in live,
+and the key shows **WRITE** while the take runs.
+
+**Phantom notes**: another clip, ghosted in its track's colour on the grid,
+not editable. Each track keeps its own phantom: the kick's clip under the
+bass, the melody under the chords. On Roll or Step Edit:
+
+- **PHANTOM PICK** in the Menu (held encoder), there while this track shows
+  no phantom, turns Phantom on and opens the picker: turn the encoder to pick
+  the track and push (or press its pad), then turn to pick **FOLLOW** (that
+  track's current clip) or one of its clips and push. **B1** goes back; on
+  the track step it clears this track's phantom. A pad on the clip step, or
+  another key, leaves the picker with what it shows.
+- **SHIFT** + **B1** on Roll turns Phantom on or off; on a track without a
+  phantom it opens the picker.
+- **SHIFT** + **PAD BANK** + a pad opens the picker on that track's clips
+  (an empty track is refused); with Phantom on, its pad again: none.
+- **PHANTOM OFF** in the Menu turns it off on every track; the picks are
+  kept.
+
+The header shows **PH T2·A3** (**PICK** while picking), with a loop sign when
+it follows, or **PH —** when this track has none. The edited clip's own notes
+past the visible rows show as grey edge dots, the phantom's in its colour.
+
+Phantom is saved in Melodee's project files, not in stock MPC projects.
+
+The Menu on Roll and Step Edit also has **AUDITION ON/OFF** and **CLIP
+OPTIONS** (STEP EDIT, ROLL, MOTION, MOD, half and double speed, transpose,
+length, scenes).
+
 **Step Edit**
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the
 caret's bar: each step's notes stack by pitch and grow taller with velocity.
-Ratchet hits sit side by side. A step can show an accent dot, a tie arc, a
-slide sign, a lock square, a condition ring and the playhead tick. The caret's
-step is amber. The clip's bars are blocks at the foot. The panel below
-shows the pads held, or the step's notes and the next step. The header shows
-**STEP** and **BAR**.
+The five pitch rows centre on the notes in view — the bar's own and any
+preview notes sounding on the page (audition, phantom) — re-centred when those
+change; a pad held pulls the view to its pitch, and letting go leaves it there
+(with Audition, until its note fades). Ratchet hits sit side by side. A step
+can show an accent dot, a tie arc, a slide sign, a lock square, a condition
+ring and the playhead tick. The caret's step is amber. The clip's bars are
+blocks at the foot. The panel below shows the pads held, or the step's notes
+and the next step. The header shows **STEP** and **BAR**.
 
 ![Step Edit](../images/screens/stepedit.png)
 

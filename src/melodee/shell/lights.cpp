@@ -319,8 +319,11 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                 else {
                     opened = true;
                     context_.switch_to(*project, *bank, loaded->path, &plugin_states, &prints);
-                    if (!loaded->stock) context_.select_track(read_selected_track(loaded->bytes)); // issue 187: the one it was saved on
-                    open_seq_ = !loaded->stock && read_seq_mode(loaded->bytes); // issue 201: and the mode, once the settings are read, below
+                    const auto selected = read_selected_state(loaded->bytes);
+                    context_.ui.phantom_notes = selected.phantom; // a stock file: off, none
+                    context_.ui.phantom_refs = selected.phantom_refs;
+                    if (!loaded->stock) context_.select_track(selected.track); // issue 187: the track it was saved on
+                    open_seq_ = !loaded->stock && selected.seq; // issue 201: and the mode, once the settings are read, below
                     context_.temp_serial = loaded->serial; // its background saves go to its temp project only
                     context_.stock_empty = loaded->empty_pads; // what a sample loaded onto an empty pad starts from
                     read_jams(loaded->bytes, context_.jams); // jam capture: its jams (a JAMS section)
@@ -383,6 +386,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     context_.follow_tick();   // roadmap P5: chains told to the audio thread, follow actions that came followed
     context_.capture_tick();  // roadmap P5: the transport's runs, for what Capture keeps
     seq_follow(context_);     // Settings > SEQ > Follow: Step Edit and Roll with the playhead
+    audition_tick(context_);   // Audition (Shift + B3 on Roll, Shift + B1 PADS on Step Edit): the notes grow while held, fade once let go
     context_.note_preview_tick(); // Settings > SEQ > Note preview: a note written or moved heard, and ended on time
     // Sounds of one's own, when the card's list changes.
     if (store_ && store_->generation() != sounds_seen) {

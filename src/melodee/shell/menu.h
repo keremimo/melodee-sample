@@ -5,6 +5,7 @@
 #include "melodee/shell/features.h"
 #include "melodee/shell/lesson.h"
 #include "melodee/shell/levels_keys.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/sequences.h"
 #include "melodee/shell/ui_state.h"
 #include "surface/controls.h"
@@ -96,7 +97,7 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
     PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
-    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig,
+    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig, PhantomOff, PhantomPick, AuditionToggle, ClipOptions,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -150,6 +151,14 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
     case PageId::Roll: case PageId::Motion: case PageId::StepEdit:
         if (ui.page == PageId::Roll && !stock_controls() && !stock_sequencer()) // K1-K3's other cards (the stock app has none)
             add(J::RollTrig, ui.trig_cards ? "NOTE CARDS" : "TRIG CARDS", "ROLL, B2");
+        if (ui.page == PageId::Roll || ui.page == PageId::StepEdit) {
+            const bool roll = ui.page == PageId::Roll;
+            const bool shown = phantom_clip(project, ui) >= 0;
+            if (!shown) add(J::PhantomPick, "PHANTOM PICK", roll ? "SHIFT + B1" : stock_controls() ? "" : "SHIFT + PAD BANK + PAD"); // on, the picker open
+            if (ui.phantom_notes) add(J::PhantomOff, "PHANTOM OFF", roll && shown ? "SHIFT + B1" : "");
+            add(J::AuditionToggle, ui.audition_on ? "AUDITION OFF" : "AUDITION ON", roll ? "SHIFT + B3" : ""); // Step Edit's Shift + B1 cycles the pads' mode
+            add(J::ClipOptions, "CLIP OPTIONS", "");
+        }
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();

@@ -48,6 +48,11 @@ inline unsigned roll_view_margin(unsigned steps) { return steps / 8; }
 inline int roll_lane(const Track& t) {
     return t.engine == EngineKind::Sampler && t.levels ? int(sampler_first_note + t.levels_pad % sampler_pads) : -1;
 }
+// The highest key the track's roll may show: a kit's pad keys reach sampler_last_key; a 16 Levels roll's pitch rows
+// stop at 127, as roll_row clamps them, and so does every other track.
+inline int roll_key_limit(const Track& t) {
+    return t.engine == EngineKind::Sampler && roll_lane(t) < 0 ? int(sampler_last_key) : 127;
+}
 // The row a note sits on: its key, or with a lane its pitch over C4 (60, an instrument's root); -1 off the roll.
 inline int roll_row(const Event& e, int lane) {
     if (lane < 0) return e.key;
@@ -76,6 +81,9 @@ RollFit roll_fit(const Pattern& pattern, const UiState& ui, int lane = -1);
 unsigned roll_first(const Pattern& pattern, const UiState& ui);
 // The note in focus: its index in pattern.events, or -1 when none starts on the cursor's tick on roll_key.
 int roll_focus(const Pattern& pattern, const UiState& ui, int lane = -1);
+// The note the held pad wrote or focused, by its tick, row, key, pitch and slice: its index in pattern.events; -1 when
+// gone or when the track or pattern (`pattern_no`) changed.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no);
 // The view onto the cursor: its step roll_view_margin steps from either edge; the rows roll_fit's, centred on the notes
 // when they all fit, else the cursor's key a row from the top or bottom.
 void roll_follow(const Pattern& pattern, UiState& ui, int lane = -1);
@@ -149,8 +157,9 @@ bool roll_marks_span(const Pattern& pattern, const UiState& ui, int& low, int& h
 // `low` is held to 1 .. 127 - (high - low), so no note stops at 1 or 127 and the spacing stays. True when one changed.
 bool roll_marks_velocity(Pattern& pattern, const UiState& ui, int low);
 
-// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone.
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1);
+// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone, up to
+// `key_limit` (roll_key_limit).
+void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, int key_limit = 127);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.
 std::string roll_position(uint32_t tick, unsigned bar_ticks, unsigned beat_ticks, unsigned q);
 

@@ -13,6 +13,7 @@
 #include "melodee/model/slice_banks.h"
 #include "melodee/shell/slices_to_pads.h"
 #include "melodee/shell/pattern_name.h"
+#include "melodee/shell/phantom_pick.h"
 #include <algorithm>
 
 namespace melodee {
@@ -141,6 +142,7 @@ bool pad_bank_move(Context& c, int way) {
 bool track_pad(Context& c, unsigned pad) {
     auto& ui = c.ui;
     if (!tracks_on_pads(ui)) return false;
+    if (ui.phantom_pick == 1 && phantom_picking(ui)) { phantom_pick_clips(c, pad % track_count); return true; } // the phantom picker: its track
     if (stock_controls() && ui.copying != UiState::Copying::Tracks) { // the stock app: pads 1-8 are banks A-H, no tracks
         ui.pad_bank_used = true;
         auto& t = c.track();
@@ -150,7 +152,16 @@ bool track_pad(Context& c, unsigned pad) {
     pad %= track_count;
     if (ui.pad_bank) ui.pad_bank_used = true;
     if (ui.page == PageId::Mixer) ui.mixer_bank = 0; // the mixer shows the track picked
-    if (ui.erase && ui.copying != UiState::Copying::Tracks) { // Erase + pad: that track cleared (the stock profile asks first)
+    // Shift + Pad Bank + pad on Roll or Step Edit: that track as the phantom, the wheel on its clips
+    // (shell/phantom_pick.h); with Phantom on, its pad again: none.
+    if (ui.shift && !ui.erase && ui.pad_bank && ui.copying != UiState::Copying::Tracks // Erase or a pending copy keeps the pads (the branches below)
+        && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) {
+        ui.shift_used = true;
+        if (pad == ui.phantom_ref().track && ui.phantom_notes) phantom_clear(c);
+        else phantom_pick_clips(c, pad);
+        return true;
+    }
+    if (ui.erase && ui.copying != UiState::Copying::Tracks) { // Erase + pad: that track cleared, once B3 says so
         c.select_track(pad);
         if (ui.recording) c.notice(ui::Icon::Ban, "Not in take");
         else if (!track_clearable(c.project.tracks[pad], c.patterns.at[pad])) c.notice(ui::Icon::Ban, "Track " + std::to_string(pad + 1) + " empty");

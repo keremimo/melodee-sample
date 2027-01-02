@@ -174,7 +174,7 @@ bool roll_shift_down(Context& c) {
         if (ui.held_pads >> pad & 1) { int key = pad_key(c.project, t, pad); if (key >= 0) keys.push_back(key); }
     if (keys.empty()) return false;
     ui.shift_used = true; // its release keeps the marks
-    ui.held_note = -1;    // the cards act on the marks, not a lock
+    ui.drop_held_note(); // the cards act on the marks, not a lock
     unsigned slice = 0;
     if (int at = roll_focus(p, ui); keys.size() == 1 && at >= 0 && p.events[size_t(at)].key == keys[0]) slice = p.events[size_t(at)].slice;
     auto r = roll_mark_keys(p, ui, t.pattern, keys, slice);

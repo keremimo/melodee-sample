@@ -23,7 +23,9 @@
 // opens its sheet: Accent, Slide, Tie and Delete as cards, Accent lit. The
 // wheel moves, Push does the card (the three switches stay open to see them
 // change), B1 back; a pad or a pot closes it. With Seq Record on while
-// playing, pads play in live.
+// playing, pads play in live. Shift + B3 (AUDITION lit): pads and MIDI keys
+// sound audition notes instead - growing while held from the playhead (playing)
+// or the cursor, fading once let go, nothing written.
 // Shift + wheel marks notes one by one along the wheel's walk (drawn with a
 // white outline). Shift let go, the marked notes take the controls: the wheel
 // moves them a step of Q, Shift + wheel a row, Erase deletes, Mute mutes
@@ -35,8 +37,10 @@
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/note_jobs.h"
 #include "melodee/shell/roll.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_lane.h"
 #include "melodee/ui/widgets.h"
@@ -58,10 +62,20 @@ juce::String where(const Snapshot& s, uint32_t tick) {
     return juce::String(roll_position(tick, s.project.bar_ticks(s.track().pattern), s.project.beat_ticks(s.track().pattern), s.pattern.q()));
 }
 
+// Shift on Roll: PHANTOM (lit when on), ROLL, AUDITION (lit when on; the preview audition notes). AUDITION reads WRITE
+// during a take.
+SoftKeys roll_shift_keys(const Snapshot& s, juce::Colour c) {
+    SoftKeys keys {{"PHANTOM", "ROLL", s.ui.recording ? "WRITE" : "AUDITION"}, 1, c, {KeyIcon::None, KeyIcon::None, KeyIcon::None}};
+    keys.toggles = 1 | 4; keys.lit = uint8_t((s.ui.phantom_notes ? 1 : 0) | (s.ui.audition_on && !s.ui.recording ? 4 : 0));
+    return keys;
+}
+
 void draw(Paint& p, const Snapshot& s) {
     const auto& pattern = s.pattern;
     UiState ui = s.ui;
     const auto& track = s.track();
+    for (auto& sh : ui.audition) // another pattern's audition notes, until audition_grow drops them: not in roll_fit's rows
+        if (sh.pattern != track.pattern) sh = {};
     const int lane = roll_lane(track); // 16 Levels on a kit: a row a pitch of its pad, as a synth's
     roll_follow(pattern, ui, lane); // the view onto the cursor, even when it came from another page
     auto c = colour_of(s);
@@ -89,12 +103,14 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(std::move(it));
     };
     const unsigned marked = marks ? unsigned(roll_marked_events(pattern, ui).size()) : 0;
-    if (ui.copying == UiState::Copying::Notes) holds(pill("COPY", c));                                           // Push pastes the marked notes
+    if (phantom_picking(ui)) holds(phantom_pill(s, c));
+    else if (ui.copying == UiState::Copying::Notes) holds(pill("COPY", c));                                           // Push pastes the marked notes
     else if (ui.roll_select) holds(pill(marked ? "SELECT " + juce::String(marked) : juce::String("SELECT"), c)); // a double Shift tap: Push marks notes
     else if (marked) holds(ui.roll_marking ? pill(juce::String(marked) + " SEL") : pill(juce::String(marked) + " SEL", c)); // grey while Shift still marks
     else if (ui.edit_loop && ui.edit_loop_track == ui.track) holds(pill("LOOP", c));                             // the bars in view play over and over
+    else if (s.phantom_on) holds(phantom_pill(s, c));
     if (!ui.recording) {
-        if (focused && ui.held_note >= 0) h.left.push_back(pill("LOCK", c)); // its pad held: the pots lock it (roadmap P1)
+        if (ui.held_note >= 0 && roll_held_event(pattern, ui, lane, uint8_t(track.pattern)) >= 0) h.left.push_back(pill("LOCK", c)); // its pad held: the pots lock it (roadmap P1)
         if (focused) { // where it sits: the place bar's; a slice hit's slice after its pad (issue 24)
             h.left.push_back(chip(Icon::Note, juce::String(lane >= 0 ? note_name(roll_row(*focused, lane) + named_by) : key_label(track, focused->key)) +
                                                   (focused->slice ? juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(int(focused->slice)) : juce::String()), c));
@@ -107,10 +123,13 @@ void draw(Paint& p, const Snapshot& s) {
             }
         } else h.left.push_back(pill("BAR " + juce::String(cursor * q / bar + 1) + " / " + juce::String((pattern.length + bar - 1) / bar)));
     }
+    if (ui.shift && !ui.phantom_notes) h.left.push_back(pill("PHANTOM OFF", colour::dim)); // Shift + B1 turns it on
+    if (ui.phantom_notes && !s.phantom_on && !phantom_picking(ui)) h.left.push_back(phantom_pill(s, c)); // none for this track
     h.right.push_back(tag_of(s, ui.track));
     bool sheet = ui.sheet_open && focused;
     SoftKeys keys = seq_keys(s); // ROLL again: TRIG, the note's other cards
-    if (sheet) keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // the cards: wheel and Push
+    if (!sheet) keys = key_rows(s, std::move(keys), roll_shift_keys(s, c)); // Shift: PHANTOM, ROLL, AUDITION
+    if (sheet || phantom_picking(ui)) keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // the cards or the picker: wheel and Push
     frame(p, s, keys, h);
 
     float top = zone::picture_y + ruler, height = rows_height, right = gutter + columns * column;
@@ -199,7 +218,7 @@ void draw(Paint& p, const Snapshot& s) {
         if (row < 0) continue; // another pad's, under 16 Levels
         int r = top_key - row;
         if (r < 0 || r >= int(rows)) {
-            if (e.tick >= from) (r < 0 ? above : below)[dot_at(e.tick)] = 1;
+            if (e.tick >= from) (r < 0 ? above : below)[dot_at(e.tick)] |= 1;
             continue;
         }
         const float inset = thin ? 0.5f : 1.0f;
@@ -233,10 +252,65 @@ void draw(Paint& p, const Snapshot& s) {
             p.ring(x + w - 6, y + hgt / 2 - 2.5f, 5, 5, on ? c : colour::bg, 2.5f, 1.2f);
         if ((e.flags & step_accent) && w > 6) p.fill(x + 1.5f, y + 1.5f, 2, hgt - 3, on ? c : colour::bg, 1);
     }
+    if (s.phantom_on) { // the phantom track's pattern as phantom notes in its track's colour, dimmed; not editable
+        auto phantom = track_colour(ui.phantom_ref().track).withAlpha(0.4f);
+        const uint32_t plength = std::min<uint32_t>(pattern.length, s.phantom.length); // the shorter of the two patterns' ends bounds the notes
+        for (const auto& e : s.phantom.events) {
+            if (e.tick >= plength) break;
+            uint32_t end = std::min<uint32_t>(e.tick + e.length, plength);
+            if (end <= from || e.tick >= to) continue;
+            int row = roll_row(e, lane); // as the pattern's own notes: a lane's notes map by pitch
+            if (row < 0) continue;
+            int r = top_key - row;
+            if (r < 0 || r >= int(rows)) { // off-screen: an edge dot in the phantom's colour (value 2)
+                if (e.tick >= from) (r < 0 ? above : below)[dot_at(e.tick)] |= 2;
+                continue;
+            }
+            float x = std::max(x_of(e.tick), gutter) + 1, xe = std::min(x_of(end), right + 1), y = top + r * row_h + 1;
+            p.ring(x, y, std::max(xe - x - 1, 2.0f), row_h - 2.5f, phantom, 1.5f, 1.0f);
+        }
+    }
+    // Looping (playing, or Loop on the bars in view): an audition note past the pattern's end wraps to its beginning.
+    const bool loop = s.playing || (ui.edit_loop && ui.edit_loop_track == ui.track % track_count &&
+                                    ui.edit_loop_pattern == track.pattern % pattern_count);
+    for (const auto& sh : s.ui.audition) { // the preview audition notes: growing while held, fading once let go
+        if (!sh.length) continue;
+        if (sh.track != ui.track || sh.pattern != track.pattern) continue; // another track's or pattern's: not on this grid
+        float fade = sh.held ? 1.0f : std::max(0.0f, 1.0f - float(s.now - sh.released) / float(audition_fade_ms));
+        if (fade <= 0.0f) continue;
+        int lane_sh = roll_lane(track);
+        if (lane_sh >= 0 && int(sh.key) != lane_sh) continue; // lane mode: only this lane's audition notes
+        int row = lane_sh >= 0 ? std::clamp(60 + int(sh.pitch), 0, 127) : int(sh.key);
+        int r = top_key - row;
+        if (r < 0 || r >= int(rows)) continue;
+        float alpha = (0.4f + sh.velocity / 127.0f * 0.6f) * fade;
+        float y = top + r * row_h + 1;
+        uint32_t end = sh.tick + sh.length, len = pattern.length ? pattern.length : 1;
+        auto draw_seg = [&](uint32_t t0, uint32_t t1) { // [t0, t1) in view
+            if (t1 <= from || t0 >= to || t1 <= t0) return;
+            float x = std::max(x_of(t0), gutter) + 1, xe = std::min(x_of(t1), right + 1);
+            p.ring(x, y, std::max(xe - x - 1, 2.0f), row_h - 2.5f, c.withAlpha(0.85f * alpha), 1.5f, 1.0f);
+        };
+        if (loop && end > len) { // past the end it moves back to the beginning
+            draw_seg(sh.tick, len);
+            draw_seg(0, end - len);
+        } else draw_seg(sh.tick, std::min<uint32_t>(end, len));
+    }
+    // The notes past the rows, as dots on the edge. Bit 1: the edited pattern's notes (mid grey).
+    // Bit 2: the phantom track's notes, with Phantom on (its colour, ringing the grey dot when they share one).
     for (size_t k = 0; k < above.size() && float(k) * dot_w < view_width; ++k) {
         float cx = gutter + float(k) * dot_w + dot_w / 2;
-        if (above[k]) p.circle(cx, top + 2, 1.8f, colour::mid);
-        if (below[k]) p.circle(cx, top + height - 2.5f, 1.8f, colour::mid);
+        auto phantom_c = track_colour(ui.phantom_ref().track).withAlpha(0.7f);
+        if (above[k] & 1) p.circle(cx, top + 2, 1.8f, colour::mid);
+        if (above[k] & 2) {
+            if (above[k] & 1) p.ring(cx - 2.6f, top + 2 - 2.6f, 5.2f, 5.2f, phantom_c, 1.0f, 2.6f); // both: the phantom's colour rings the grey dot
+            else p.circle(cx, top + 2, 1.8f, phantom_c);
+        }
+        if (below[k] & 1) p.circle(cx, top + height - 2.5f, 1.8f, colour::mid);
+        if (below[k] & 2) {
+            if (below[k] & 1) p.ring(cx - 2.6f, top + height - 2.5f - 2.6f, 5.2f, 5.2f, phantom_c, 1.0f, 2.6f);
+            else p.circle(cx, top + height - 2.5f, 1.8f, phantom_c);
+        }
     }
     if (s.playing && pattern.length) {
         uint32_t at = uint32_t(s.position % pattern.length);
@@ -281,13 +355,18 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
         return;
     }
     c.play_pad(pad, velocity, down);
-    if (!down && c.ui.held_note == int(pad)) c.ui.held_note = -1; // its cards back from the locks
+    if (!down && c.ui.held_note == int(pad)) c.ui.drop_held_note(); // its cards back from the locks
+    const auto& t = c.track();
+    const int lane = roll_lane(t);
+    if (auditioning(c) && t.used()) { // Audition on: the pad sounds an audition note, nothing is written (down or let go)
+        if (!down) { audition_note(c, 0, 0, velocity, false, pad); return; } // let go: end the audition this pad started (by pad, so a bank change while held cannot strand it)
+        audition_pad(c, pad, velocity);
+        return;
+    }
     if (c.ui.roll_pad_wrote == int(pad)) c.ui.roll_pad_wrote = -1; // a new press, or let go: its note stays
     if (!down || !c.track().used()) return;
     if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
     if (c.ui.recording && c.host.playing()) return; // played in live by Seq Record
-    const auto& t = c.track();
-    const int lane = roll_lane(t);
     if (lane >= 0) { // 16 Levels on a kit: its pad at this pad's pitch, velocity and cutoff, as Seq Record keeps it
         auto level = levels_of(c.project, t, pad);
         if (level.none) return; // Zones: a pad past the instrument's last key
@@ -305,7 +384,11 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
             }
         }
     }
-    if (roll_focus(c.pattern(), c.ui, lane) >= 0) c.ui.held_note = int8_t(pad); // held on its note: the pots lock it (roadmap P1)
+    int at = roll_focus(c.pattern(), c.ui, lane);
+    if (at >= 0) { // held on its note: the pots lock it (roadmap P1)
+        const auto& e = c.pattern().events[size_t(at)];
+        c.ui.hold_note(pad, e, roll_row(e, lane), c.ui.track, c.track().pattern);
+    }
 }
 
 void wheel(Context& c, int delta) {
@@ -342,6 +425,8 @@ void soft(Context& c, int key) {
         if (key == 0) c.ui.sheet_open = false;
         return;
     }
+    if (c.ui.shift && key == 0) { phantom_toggle(c); return; }
+    if (c.ui.shift && key == 2) { audition_toggle(c); return; }
     if (key == 1) { c.ui.trig_cards = !c.ui.trig_cards; return; } // ROLL again: the note's TRIG cards, or back
     seq_hub_soft(c, key);
 }
@@ -349,7 +434,7 @@ void soft(Context& c, int key) {
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
     if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
-    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()));
+    roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()), roll_key_limit(c.track()));
 }
 } // namespace
 

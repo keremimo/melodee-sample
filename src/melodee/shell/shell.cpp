@@ -38,6 +38,7 @@
 #include "melodee/shell/pad_light.h"
 #include <cstdio>
 #include "melodee/shell/pad_bank.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/note_jobs.h"
 #include "melodee/shell/roll.h"
 #include "melodee/shell/mix_hub.h"
@@ -475,6 +476,7 @@ void Shell::press(Button b, bool pressed) {
         if (ui.lesson && !lesson_takes_push(ui)) return; // a lesson: Push acts only as its step
         if (tap && ui.history) { history_go(context_); return; } // the undo list: to the state under the cursor
         if (tap && ui.options != UiState::Options::None) { options_push(context_); return; } // a device's options (shell/options_sheet.h)
+        if (tap && phantom_picking(ui)) { phantom_pick_push(context_); return; }
         if (tap && !ui.menu && ui.ask == UiState::Ask::None && !ui.name.open() && !ui.exit_open && !card_owns_controls(ui)) {
             page_spec(ui.page).push(context_);
             if (ui.lesson) lesson_push(ui, context_.now);
@@ -523,6 +525,10 @@ void Shell::press(Button b, bool pressed) {
     if (pressed && ui.history && !ui.exit_open && history_button(context_, b)) return;
     // A device's options (shell/options_sheet.h): B1 back, B3 or Push the row; any other button closes it.
     if (pressed && ui.options != UiState::Options::None && !ui.exit_open && options_button(context_, b)) return;
+    if (pressed && phantom_picking(ui) && b != Button::WheelPush) { // the phantom picker: B1 back, another button leaves it
+        if (b == Button::TopLeft) { phantom_pick_back(context_); return; }
+        ui.phantom_pick = 0;
+    }
     if (b == Button::Seq && (!ui.exit_open || !pressed)) { seq_press(context_, pressed); return; } // tap, hold or Shift (shell/seq_layer.cpp)
     if (pressed && !ui.exit_open && seq_button(context_, b)) return; // Seq held: B1-B3, Minus / Plus, Stop, Seq Record, Push
     if (pressed && !ui.exit_open && (b == Button::TopLeft || b == Button::TopMiddle || b == Button::TopRight) &&
@@ -928,6 +934,7 @@ void Shell::wheel(int delta) {
     if (ui_.menu) { menu_wheel(context_, delta); return; } // the MENU: the wheel walks its cards or tiles
     if (ui_.history) { history_wheel(context_, delta); return; } // the undo list: its rows
     if (ui_.options != UiState::Options::None) { options_wheel(context_, delta); return; } // a device's options: its rows
+    if (phantom_picking(ui_)) { phantom_pick_wheel(context_, delta); return; }
     if (ui_.colour_sheet) { track_colour_wheel(context_, delta); return; } // TRACK COLOUR: the next colour
     if (ui_.levels_sheet) { levels_sheet_wheel(context_, delta); return; } // 16 Levels' FILE: its rows (SET: nothing)
     if (stock_levels_held(*project_, ui_)) { // the stock app's 16 Levels held: its scale, a step a detent
@@ -983,12 +990,13 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
     }
     if (!down) {
         hit(pad, velocity, down);
+        audition_note(context_, 0, 0, velocity, false, pad); // the preview fades even when another job took the release
         // Whatever took the release (another page's pads, the Loop grid, the Name sheet), the pad lets go of
         // all it started: its notes, the step it held on Steps, the pattern it held under Seq.
         context_.release_pad(pad);
         context_.live_erase_release(pad); // Erase + pad while playing: the erasing stops
         if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) { ui_.held_step = -1; ui_.held_trig = false; ui_.held_step_button = false; }
-        if (ui_.held_note == int(pad % 16)) ui_.held_note = -1; // Roll's note held for its locks
+        if (ui_.held_note == int(pad % 16)) ui_.drop_held_note(); // Roll's note held for its locks
         if (ui_.pattern_held >= 0 && unsigned(ui_.pattern_held) % pattern_pads == pad % 16) ui_.pattern_held = -1; // a pattern of any bank
         context_.close_hold(pad);
         return;
@@ -1015,6 +1023,7 @@ void Shell::hit(unsigned pad, uint8_t velocity, bool down) {
         return;
     }
     if (ui_.menu && !ui_.exit_open && ui_.ask == UiState::Ask::None) { menu_pad(context_, pad); return; } // the MENU: GO's pads open their places
+    if (ui_.phantom_pick == 2) ui_.phantom_pick = 0; // the phantom picker on the clips: a pad leaves it and plays
     if (ui_.shift && new_track_locked(context_) && !shift_pad_passes_lock(pad)) return; // Shift + pad's jobs wait while an empty track is in hand, but Project's and Settings'
     // A press: what the pads are now, the same choice their lights make (shell/pad_context.h, shell/pad_lights.cpp).
     unsigned kit = context_.track().bank % sampler_banks * 16 + pad % 16;
@@ -1214,6 +1223,9 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     out.note_picture = context_.note_picture;
     out.jams = context_.jam_view;           // jam capture: JAMS on Song
     out.pattern = context_.pattern();
+    const int phantom = phantom_clip(*project_, ui_); // the edited track's phantom, dimmed on Roll and Step Edit
+    out.phantom_on = phantom >= 0;
+    if (out.phantom_on) out.phantom = patterns_->at[ui_.phantom_ref().track][unsigned(phantom)];
     for (unsigned t = 0; t < track_count; ++t)
         out.has_notes[t] = !patterns_->at[t][project_->tracks[t].pattern].empty();
     out.playing = host.playing();
@@ -1247,7 +1259,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         out.speaker_quieted = input_ && input_->speaker_quieted();
         out.usb_state = input_ ? uint8_t(input_->usb_state()) : 0;
     }
-    for (unsigned n = 0; n < 16; ++n) out.held_keys[n] = context_.pad_keys[n][0];
+    for (unsigned n = 0; n < 16; ++n) { out.held_keys[n] = context_.pad_keys[n][0]; out.pad_track[n] = context_.pad_track[n]; }
     out.project_path = context_.project_path; out.project_folder = context_.project_folder; out.dirty = context_.dirty;
     if (store_ && (ui_.page == PageId::Project || ui_.exit_open)) store_->view(out.projects);
     if (context_.plugins && ui_.page == PageId::Plugins) out.plugins = context_.plugins->view();

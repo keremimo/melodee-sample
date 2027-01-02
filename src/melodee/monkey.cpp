@@ -11,9 +11,12 @@
 #include "melodee/engine/engine_host.h"
 #include "melodee/pages/page.h"
 #include "melodee/shell/shell.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/fader_job.h"
 #include "melodee/shell/motion_points.h"
+#include "melodee/shell/menu.h"
+#include "melodee/shell/phantom_pick.h"
 #include "melodee/shell/roll.h"
 #include "melodee/shell/stage_map.h"
 #include "melodee/shell/step_edit.h"
@@ -755,6 +758,117 @@ unsigned tune_script() {
     std::printf("MELODEE_MONKEY tune script: %u checks, %u failed\n", checked, failed);
     return failed;
 }
+
+// Roll's previews: the phantom picker and each track's own phantom, a stopped chord's notes on one step, and another
+// project opening without Audition or a phantom. The number of checks broken.
+unsigned preview_script() {
+    auto host = std::make_unique<EngineHost>();
+    auto shell = std::make_unique<Shell>(*host);
+    shell->load_engine();
+    auto& c = shell->context();
+    auto& ui = shell->ui();
+    SurfaceLights lights;
+    std::vector<int32_t> audio(4096 * 2);
+    uint32_t now = 1000;
+    unsigned failed = 0, checked = 0;
+    auto expect = [&](bool ok, const char* what) {
+        ++checked;
+        if (ok) return;
+        ++failed;
+        std::printf("MELODEE_MONKEY preview script: %s (notice \"%s\")\n", what, ui.notice);
+    };
+    auto wait = [&](unsigned ms) {
+        for (unsigned t = 0; t < ms; t += 20) { now += 20; host->render(audio.data(), 256, 0.7f); shell->lights(lights, now); }
+    };
+    auto send = [&](SurfaceEvent e) { now += 40; shell->surface(e, now); };
+    auto button = [&](B b, bool pressed) {
+        SurfaceEvent e;
+        e.input.kind = SurfaceInput::Kind::Button; e.input.index = uint8_t(b); e.input.pressed = pressed;
+        send(e);
+    };
+    auto tap = [&](B b) { button(b, true); button(b, false); wait(40); };
+    auto turn = [&](int delta) {
+        SurfaceEvent e;
+        e.input.kind = SurfaceInput::Kind::Control; e.input.index = uint8_t(SurfaceControl::Wheel); e.input.delta = delta;
+        send(e);
+    };
+    auto pad = [&](unsigned n, bool down) {
+        SurfaceEvent e;
+        e.pad = int(n); e.midi.status = uint8_t(down ? 0x90 : 0x80); e.midi.key = uint8_t(n); e.midi.value = down ? 100 : 0;
+        send(e);
+    };
+    auto shown = [&] { return phantom_clip(c.project, ui); };
+
+    for (unsigned t = 0; t < 3; ++t) c.load_sound(t, EngineKind::Midi, 0);
+    c.now = now;
+    ui.track = 0;
+    c.open(PageId::Roll);
+    wait(40);
+    c.dirty = false;
+    button(B::Shift, true); tap(B::TopLeft); button(B::Shift, false);
+    expect(!ui.phantom_notes && !c.dirty, "Shift + B1, nothing to show: Phantom stays off");
+    c.patterns.at[1][0].events.push_back(Event {}); // T2: notes on A1 and A3, playing A3
+    c.patterns.at[1][2].events.push_back(Event {});
+    c.project.tracks[1].pattern = 2;
+
+    button(B::Shift, true); tap(B::TopLeft); button(B::Shift, false);
+    expect(ui.phantom_notes && phantom_picking(ui) && ui.phantom_pick == 1, "Shift + B1, no phantom yet: the picker, on the tracks");
+    turn(1);
+    expect(ui.phantom_ref().track == 1 && phantom_follows(ui) && shown() == 2, "the wheel: only tracks with a clip to show, FOLLOW its clip");
+    tap(B::WheelPush); turn(1);
+    expect(ui.phantom_pick == 2 && ui.phantom_ref().pattern == 0 && shown() == 0, "Push, the wheel: its clips after FOLLOW");
+    tap(B::WheelPush);
+    expect(!phantom_picking(ui) && shown() == 0, "Push: picked");
+    c.select_track(2);
+    expect(shown() < 0, "another track: none of its own");
+    c.select_track(0);
+    expect(shown() == 0, "back: this track's again");
+    c.dirty = false;
+    phantom_pick_open(c); tap(B::WheelPush); turn(1);
+    pad(5, true); pad(5, false);
+    expect(!phantom_picking(ui) && c.dirty, "a pad on the clips leaves the picker, the pick unsaved");
+    phantom_pick_clips(c, 3);
+    expect(!phantom_picking(ui) && ui.phantom_ref().track == 1, "an empty track's clips: refused");
+    c.patterns.at[2][1].events.push_back(Event {}); // T3: notes on A2
+    app_profile().stock_controls = true;
+    phantom_pick_open(c); pad(2, true); pad(2, false);
+    expect(ui.phantom_pick == 2 && ui.phantom_ref().track == 2, "the stock profile: a pad on the tracks picks that track");
+    app_profile() = AppProfile {};
+    phantom_pick_open(c); tap(B::WheelPush); tap(B::TopLeft);
+    expect(ui.phantom_pick == 1, "B1 on the clips: back to the tracks");
+    tap(B::TopLeft);
+    expect(!phantom_picking(ui) && ui.phantom_notes && ui.phantom_ref().track == 0xff, "B1 on the tracks: none here, Phantom stays on");
+    std::array<MenuItem, menu_here_max> items {};
+    const unsigned listed = menu_here(c.project, ui, items);
+    expect(std::any_of(items.begin(), items.begin() + listed, [](const MenuItem& m) { return m.job == MenuJob::PhantomPick; }), "none here: the Menu has PHANTOM PICK");
+    button(B::Shift, true); tap(B::TopLeft); button(B::Shift, false);
+    expect(phantom_picking(ui) && ui.phantom_notes, "Shift + B1, none here: the picker");
+    c.open(PageId::Motion); c.open(PageId::Roll);
+    expect(!phantom_picking(ui), "another page closes the picker");
+
+    audition_toggle(c);
+    pad(0, true); pad(3, true); // together: the first's growth moved the cursor a step on
+    unsigned held = 0;
+    uint32_t tick = UINT32_MAX;
+    bool one_step = true;
+    for (const auto& n : ui.audition)
+        if (n.held) { ++held; one_step = one_step && (tick == UINT32_MAX || n.tick == tick); tick = n.tick; }
+    expect(held == 2 && one_step, "stopped, a chord's notes start on one step");
+    pad(0, false); pad(3, false); wait(40);
+    pad(0, true); wait(150); pad(3, true); // 1-2 steps later
+    uint32_t first = 0, second = 0;
+    for (const auto& n : ui.audition)
+        if (n.held) (n.pad == 0 ? first : second) = n.tick;
+    expect(second == first + c.pattern().q(), "stopped, a note pressed a step later starts a step on");
+    pad(0, false); pad(3, false); wait(40);
+
+    auto next = std::make_unique<Project>(c.project);
+    auto bank = std::make_unique<PatternBank>(c.patterns);
+    c.switch_to(*next, *bank, {});
+    expect(!ui.audition_on && !ui.phantom_notes && ui.phantom_refs[0].track == 0xff, "another project opens without Audition or a phantom");
+    std::printf("MELODEE_MONKEY preview script: %u checks, %u failed\n", checked, failed);
+    return failed;
+}
 } // namespace
 
 int monkey(unsigned first, unsigned seeds, unsigned steps) {
@@ -763,7 +877,7 @@ int monkey(unsigned first, unsigned seeds, unsigned steps) {
         std::puts("MELODEE_MONKEY retained preview edit or light snapshot check failed");
         return 1;
     }
-    if (motion_script() || song_script() || roll_script() || tune_script()) return 1;
+    if (motion_script() || song_script() || roll_script() || tune_script() || preview_script()) return 1;
     unsigned failed = 0;
     for (unsigned s = first; s < first + seeds; ++s) {
         auto m = std::make_unique<Monkey>(s); // large: off the stack
