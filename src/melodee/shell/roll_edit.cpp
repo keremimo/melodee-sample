@@ -10,7 +10,9 @@
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/zoom_view.h"
 #include <algorithm>
+#include <array>
 #include <string>
+#include <tuple>
 
 namespace melodee {
 
@@ -64,10 +66,12 @@ bool roll_entry_wheel(Context& c, int delta) {
     // note past the pattern's end and the view scrolls on into the spare page
     const unsigned spare = spare_end(c.project, p, c.track().pattern);
     bool back = false;
+    std::array<int, std::tuple_size_v<decltype(ui.roll_held)>> held {}; // each held pad's note; two pads on one note (16 Levels' Velocity) shape it once
+    for (unsigned k = 0; k < ui.roll_held_count; ++k)
+        held[k] = ui.roll_held[k].down ? roll_held_event(p, ui, lane, c.track().pattern, int(k)) : -1;
     for (unsigned k = 0; k < ui.roll_held_count; ++k) {
-        auto& h = ui.roll_held[k];
-        int at = h.down ? roll_held_event(p, ui, lane, c.track().pattern, int(k)) : -1;
-        if (at < 0) continue;
+        const int at = held[k];
+        if (at < 0 || std::find(held.begin(), held.begin() + k, at) != held.begin() + k) continue;
         auto& e = p.events[size_t(at)];
         int want = std::max(1, int((e.length + q - 1) / q)) + delta;
         int64_t tick = int64_t(e.tick);
@@ -81,7 +85,8 @@ bool roll_entry_wheel(Context& c, int delta) {
             if (taken) continue;
             tick -= q;
             want = 1;
-            h.tick = int32_t(tick); // the note moved: keep its identity
+            for (unsigned j = k; j < ui.roll_held_count; ++j) // the note moved: keep its identity, for each pad on it
+                if (held[j] == at) ui.roll_held[j].tick = int32_t(tick);
             back = true;
         }
         unsigned room = uint64_t(spare) * q > uint64_t(tick) ? unsigned((uint64_t(spare) * q - tick + q - 1) / q) : 1;

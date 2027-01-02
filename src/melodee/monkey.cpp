@@ -542,6 +542,20 @@ unsigned roll_script() {
         c.redo();
         expect(length(6) == was + 2 * q && length(7) == was + 3 * q, "redone: as the last pad left it");
     }
+    { // 16 Levels' Velocity on a kit: two pads held on the note the first wrote; the wheel shapes it once
+        c.load_sound(1, EngineKind::Sampler, 0);
+        c.select_track(1);
+        c.track().levels = true; c.track().levels_kind = uint8_t(LevelsKind::Velocity);
+        const int lane = roll_lane(c.track());
+        const uint32_t at = roll_tick(c.pattern(), ui, lane), q = c.pattern().q();
+        const size_t had = notes();
+        pad(8, true); pad(9, true);
+        const uint32_t was = !had && notes() == 1 ? c.pattern().events[0].length : 0;
+        turn(1);
+        expect(was && c.pattern().events[0].tick == at && c.pattern().events[0].length == was + q, "two pads on one note: a detent a step");
+        pad(8, false); pad(9, false);
+        c.select_track(0);
+    }
     tap(B::SeqRecord);
     std::printf("MELODEE_MONKEY roll script: %u checks, %u failed\n", checked, failed);
     return failed;
