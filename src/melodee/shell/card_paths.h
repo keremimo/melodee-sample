@@ -63,10 +63,19 @@ inline std::string on_card_now(const std::string& saved, const std::string& card
     if (card_top.empty() || saved.empty() || saved[0] != '/') return saved;
     fs::path top = fs::path(card_top).lexically_normal();
     if (top.filename().empty()) top = top.parent_path(); // "/media/card/"
-    const fs::path mounts = top.parent_path();           // "/media"
+    const fs::path path = fs::path(saved).lexically_normal();
+    const auto under = [&](const fs::path& folder) {
+        const fs::path inside = path.lexically_relative(folder);
+        return !inside.empty() && *inside.begin() != "." && *inside.begin() != "..";
+    };
+    fs::path mounts = top.parent_path();                 // "/media"
+#ifdef HOST_BUILD
+    // A host's card is a folder anywhere: a path the MPC saved names its card at /media/<its volume id>.
+    if ((mounts == top.root_path() || !under(mounts)) && under("/media")) mounts = "/media";
+#endif
     if (mounts.empty() || mounts == top.root_path()) return saved;
-    const fs::path inside = fs::path(saved).lexically_normal().lexically_relative(mounts);
-    if (inside.empty() || *inside.begin() == "." || *inside.begin() == "..") return saved; // not on a mount
+    const fs::path inside = path.lexically_relative(mounts);
+    if (!under(mounts)) return saved; // not on a mount
     auto part = inside.begin();
     if (mounts / *part == top) return saved; // on the card in now
     fs::path rest;
