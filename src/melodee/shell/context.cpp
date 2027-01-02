@@ -579,12 +579,13 @@ void Context::open(PageId page) {
         // Roll or Step Edit entered: say what preview mode is on, so it does not come as a surprise.
         if (page == PageId::Roll || page == PageId::StepEdit) {
             const bool au = auditioning(*this), ph = ui.phantom_notes;
-            if (ph && phantom_clip(project, ui) < 0)
-                notice(au ? ui::Icon::Clef : ui::Icon::Note, au ? "Audition \xc2\xb7 Phantom: Menu" : "Pick phantom: Menu");
-            else if (ph)
-                notice(au ? ui::Icon::Clef : ui::Icon::Note, au ? "Audition \xc2\xb7 Phantom on" : "Phantom on");
+            const bool unpicked = ph && phantom_clip(project, ui) < 0;
+            if (au && ph)
+                notice(ui::Icon::Clef, unpicked ? "Audition \xc2\xb7 Phantom: Menu" : "Audition \xc2\xb7 Phantom on");
             else if (au)
                 notice(ui::Icon::Clef, "Audition on");
+            else if (ph)
+                notice(ui::Icon::Note, unpicked ? "Pick phantom: Menu" : "Phantom on");
         }
     }
     remember_editor(ui, page); // Seq on Patterns comes back to it (shell/page_stack.h)
