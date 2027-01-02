@@ -660,7 +660,13 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
 void wheel(Context& c, int delta) {
     if (sounds_open(c.ui)) { sounds_walk(c, delta); return; } // the next sound of them all
     if (c.ui.step_pads() && held_wheel(c, delta)) return;
-    if (c.ui.shift) { c.ui.shift_used = true; if (!entry_select(c, delta)) entry_jump(c, delta); return; } // Shift + wheel: the step's events, then a beat (or bar)
+    if (c.ui.shift) { // Shift + wheel: the step's events, then a beat (or bar), a detent at a time; Follow keeps the caret
+        c.ui.shift_used = true;
+        const int way = delta > 0 ? 1 : -1;
+        for (int n = std::abs(delta); n > 0; --n)
+            if (!entry_select(c, way) && !seq_following(c)) entry_jump(c, way);
+        return;
+    }
     if (entry_wheel(c, delta)) return; // a pad held: the wheel reshapes the note being added
     if (seq_following(c)) return; // Settings > SEQ > Follow has the caret while it plays
     entry_move(c, delta);
