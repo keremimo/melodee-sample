@@ -26,8 +26,8 @@
 #ifdef HOST_BUILD
 namespace {
 namespace fs = std::filesystem;
-// Before any thread: locks the runtime dir and sets MELODEE_CARD from --sd-card-root; returns /tmp/md-<its hash>,
-// /data/UserData's alias (as long).
+// Before any thread: locks the runtime dir and sets MELODEE_CARD from --sd-card-root, else from MELODEE_CARD, as a whole
+// path; returns /tmp/md-<its hash>, /data/UserData's alias (as long).
 std::string host_folders(Options& options) {
     options.runtime = fs::absolute(options.runtime).lexically_normal().string();
     lock_runtime(options.runtime);
@@ -38,10 +38,13 @@ std::string host_folders(Options& options) {
     std::string alias = "/tmp/md-";
     for (int i = 0; i < 6; ++i, hash /= 36) alias += "0123456789abcdefghijklmnopqrstuvwxyz"[hash % 36];
     setenv("MELODEE_SCHWUNG_ALIAS", alias.c_str(), 1);
-    if (options.sd_card_root.empty()) return alias;
+    const char* inherited = std::getenv("MELODEE_CARD");
+    const std::string root = !options.sd_card_root.empty() ? options.sd_card_root : inherited ? inherited : "";
+    if (root.empty()) return alias;
     std::error_code error;
-    if (!fs::is_directory(options.sd_card_root, error)) throw std::runtime_error("--sd-card-root " + options.sd_card_root + ": not a folder");
-    setenv("MELODEE_CARD", fs::canonical(options.sd_card_root).c_str(), 1);
+    if (!fs::is_directory(root, error))
+        throw std::runtime_error((options.sd_card_root.empty() ? "MELODEE_CARD " : "--sd-card-root ") + root + ": not a folder");
+    setenv("MELODEE_CARD", fs::canonical(root).c_str(), 1);
     return alias;
 }
 
