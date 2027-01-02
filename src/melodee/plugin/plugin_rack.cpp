@@ -533,6 +533,7 @@ public:
         const size_t count = size_t(instance->getParameters().size());
         param_values = std::vector<std::atomic<float>>(count);
         param_dirty = std::vector<std::atomic<uint32_t>>((count + 31) / 32);
+        param_staged = std::vector<std::atomic<uint32_t>>((count + 31) / 32);
         instance->setPlayHead(&clock);
         idle.reset(is_instrument, this->plugin_rate, instance->getTailLengthSeconds());
         clap = dynamic_cast<ClapInstance*>(instance.get());
@@ -569,7 +570,8 @@ public:
         params_dirty.store(true, std::memory_order_release);
         poked.store(true, std::memory_order_release);
     }
-    // Under the rack's lock: a parameter's value, the one waiting for the next render when there is one.
+    // Under the rack's lock: a parameter's value, the one waiting for the next render, or a 32-bit VST2's next block,
+    // when there is one.
     float param_value(int index) {
         if (index >= 0 && size_t(index) < param_values.size()
             && (param_dirty[size_t(index) / 32].load(std::memory_order_acquire) >> (index % 32) & 1))
@@ -577,7 +579,8 @@ public:
         const auto& params = instance->getParameters();
         if (index < 0 || index >= params.size()) return 0;
         take_hands();
-        const float value = params[index]->getValue();
+        const bool staged = param_staged[size_t(index) / 32].load(std::memory_order_relaxed) >> (index % 32) & 1;
+        const float value = staged ? param_values[size_t(index)].load(std::memory_order_relaxed) : params[index]->getValue();
         hands.store(false, std::memory_order_release);
         return value;
     }
@@ -585,7 +588,10 @@ public:
     // thread is applying.
     void set_by_hand(int index, float value) {
         take_hands();
-        if (size_t(index) < param_values.size()) param_dirty[size_t(index) / 32].fetch_and(~(1u << (index % 32)), std::memory_order_relaxed);
+        if (size_t(index) < param_values.size()) {
+            param_dirty[size_t(index) / 32].fetch_and(~(1u << (index % 32)), std::memory_order_relaxed);
+            param_staged[size_t(index) / 32].fetch_and(~(1u << (index % 32)), std::memory_order_relaxed); // the bridge drops it
+        }
         instance->getParameters()[index]->setValue(value);
         hands.store(false, std::memory_order_release);
         poked.store(true, std::memory_order_release);
@@ -808,6 +814,9 @@ private:
     std::vector<std::atomic<float>> param_values;
     std::vector<std::atomic<uint32_t>> param_dirty;
     std::atomic<bool> params_dirty {false};
+    // A 32-bit VST2's: those queued in its bridge, a bit each until its next block takes them (delivered()).
+    std::vector<std::atomic<uint32_t>> param_staged;
+    bool any_staged = false; // audio thread
     // set_by_hand() and param_value() against take_params(): one thread at a time. The render never waits: held, its
     // values go with the next block. take_hands() waits at most one take_params() pass.
     std::atomic<bool> hands {false};
@@ -827,7 +836,10 @@ private:
                     if (index >= params.size()) continue;
                     const float value = param_values[size_t(index)].load(std::memory_order_relaxed);
                     if (!bridged) params[index]->setValue(value);
-                    else if (!bridged->queueParameter(index, value)) { // its block is full: the next one's
+                    else if (bridged->queueParameter(index, value)) { // read as waiting until its block takes it
+                        param_staged[word].fetch_or(bits & (~bits + 1), std::memory_order_relaxed);
+                        any_staged = true;
+                    } else { // its block is full: the next one's
                         param_dirty[word].fetch_or(bits & (~bits + 1), std::memory_order_release);
                         params_dirty.store(true, std::memory_order_release);
                     }
@@ -836,9 +848,12 @@ private:
         hands.store(false, std::memory_order_release);
         return true;
     }
-    // After a processBlock: the values take_params() handed over are in it.
+    // After a processBlock: the values take_params() handed over are in it, a 32-bit VST2's queued ones too.
     void delivered() {
         if (handed.load(std::memory_order_relaxed)) handed.store(false, std::memory_order_release);
+        if (!any_staged) return;
+        for (auto& word : param_staged) word.store(0, std::memory_order_relaxed);
+        any_staged = false;
     }
     // Into midi_in: what midi() and silence() sent since the last block, at its first frame.
     void gather_midi() {
