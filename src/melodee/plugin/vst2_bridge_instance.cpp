@@ -50,9 +50,12 @@ public:
     Parameter (Vst2BridgeInstance& owner, int index) : owner (owner), index (index), initial (owner.parameter (index)) {}
 
     float getValue() const override { return owner.parameter (index); }
+    // By hand (PluginRack's set_by_hand(), which holds off queueParameter()): a value queued for the next block is older.
     void setValue (float value) override
     {
         const std::lock_guard<InheritingMutex> held (owner.connection->lock);
+        for (uint32_t n = 0; n < owner.queuedCount; ++n)
+            if (owner.queued[n].index == index) { owner.queued[n] = owner.queued[--owner.queuedCount]; break; }
         owner.shared->i0 = index;
         owner.shared->f0 = value;
         owner.call (bridge::Command::setParameter);

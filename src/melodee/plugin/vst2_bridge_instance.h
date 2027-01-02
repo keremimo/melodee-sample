@@ -95,7 +95,8 @@ public:
 
     bool bridgeDied() const { return connection->dead; }
     // A parameter set from the thread that renders it (plug-in Motion lanes), sent with the next block: no lock, no
-    // round trip. Called as processBlock is, one thread at a time; false when the block holds no more.
+    // round trip. Called as processBlock is, one thread at a time; false when the block holds no more. A parameter's
+    // setValue() drops its queued value.
     bool queueParameter (int index, float value);
 
     // Its own screen (plugin/screen_source.h), over the screen's block: the bridge found one when it opened the
