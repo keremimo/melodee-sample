@@ -2433,7 +2433,7 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
     }
     int index = -1;
     uint32_t turn = 0;
-    if (!plugins->write(target, value, &index, by_hand ? &turn : nullptr)) return false;
+    if (!plugins->write(target, value, &index, &turn)) return false;
     if (step) step->after = int16_t(value);
     const auto& pending = fader_plugin_target; // the fader's card with no lane yet: Pickup meets this value
     if (ui.fader_plugin >= 0 && pending.entry == target.entry && (target.id.empty() ? pending.index == target.index : pending.id == target.id))
@@ -2446,7 +2446,7 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
     dirty = true; // the cards read it back at the panel's next tick
     const int lane_value = lane_of_card(value);
     if (row >= 0) set_lane_base(unsigned(row), lane_value);
-    if (row >= 0 && by_hand) lanes.turned[size_t(row)] = turn;
+    if (row >= 0) lanes.turned[size_t(row)] = turn; // placed against presets, as any write that sets the user's value
     // Recorded into the selected track's pattern; a controller's or mapping's turn only when it is the plug-in's track.
     const bool mapped = source == ParamSource::Controller || source == ParamSource::Mapping;
     if (!by_hand || !recording_motion() || (mapped && owner != int(ui.track % track_count))) return true;
