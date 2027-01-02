@@ -4,7 +4,6 @@
 #include "melodee/shell/sequences.h"
 
 namespace melodee {
-namespace {
 // Pages turned through as one group: moving among them replaces the top of
 // the back stack instead of growing it, so Back leaves the group.
 int page_group(PageId page) {
@@ -19,7 +18,6 @@ int page_group(PageId page) {
     default: return 0;
     }
 }
-} // namespace
 
 void push_back_stack(UiState& ui, PageId page) {
     for (unsigned n = 0; n < ui.back_depth; ++n)

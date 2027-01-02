@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include <bitset>
 #include "melodee/shell/loop_sheet.h"
 #include "melodee/model/limits.h"
 #include "melodee/model/print.h"
@@ -260,14 +261,36 @@ struct UiState {
     bool chain_building = false;
     int8_t sequence_held = -1;
     uint8_t entry_length = 1, entry_velocity = 0, entry_chance = 100;
-    // The note a step entry wrote last (track, pattern, tick, key): Step Edit's NOTE cards edit it until the caret is
+    // The note a step entry wrote last (track, pattern, tick, key, pitch, slice): Step Edit's NOTE cards edit it until the caret is
     // moved by hand (shell/step_edit.h written_note); tick -1 none.
-    struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; } entry_note;
+    struct EntryNote { int32_t tick = -1; uint8_t track = 0, pattern = 0, key = 0; int8_t pitch = 0; uint8_t slice = 0; } entry_note;
     uint16_t entry_held = 0;
     bool entry_wrote = false;
+    // The step entry in hand (Step Edit's PLAY): the step it began on, the tick its notes were written at and their
+    // keys and pitches, so the wheel can reshape the notes while the pads are held; and whether the caret was moved
+    // with the notes' end already (entry_wheel), so letting go does not move it on again.
+    int16_t entry_caret = -1;
+    uint32_t entry_tick = 0;
+    // the keys the entry wrote, each at its pitch (one pad can write several keys, 16 Levels one key at a pitch a
+    // pad): the first 16 (entry_note_add)
+    struct EntryPair { uint8_t key = 0; int8_t pitch = 0; };
+    std::array<EntryPair, 16> entry_notes {};
+    uint8_t entry_note_count = 0;
+    bool entry_moved = false;
+    uint8_t entry_track = 0, entry_pattern = 0; // the track and pattern the entry began on: the wheel reshapes only there
     bool trig_cards = false;                  // Steps and Roll: their lit key again turns the cards to the note's TRIG row (roadmap P1)
     bool fill = false;                        // Play held while playing: Fill (FILL trig conditions play)
-    int8_t held_note = -1;                    // Roll: the pad held on the note in focus (its cards lock it, roadmap P1)
+    int8_t held_note = -1;                    // Roll: the pad held last on a note (its cards lock it, roadmap P1), -1 none
+    // Roll: the notes the pads held wrote or focused, in the order they went down (shell/roll.h roll_hold): the
+    // wheel acts on all, the pots on the last, not on whatever the cursor sits on. Tick and row alone can collide
+    // (two slices of one pad; 16 Levels pitches clamped to one row). `down`: its pad still held (a let go one stays
+    // until the last, for the cursor's place after them); `wrote`: its press wrote it (Shift takes it back). Their
+    // track and pattern: a selection change invalidates the gesture.
+    struct HeldNote { int8_t pad = -1; bool down = false, wrote = false; int32_t tick = 0; int16_t row = 0; uint8_t key = 0; int8_t pitch = 0; uint8_t slice = 0; };
+    std::array<HeldNote, 16> roll_held {};
+    uint8_t roll_held_count = 0;
+    uint8_t held_track = 0, held_pattern = 0;
+    PageId step_edit_entry = PageId::Count;   // Step Edit: the page it was opened from (Push returns there); Count none recorded
     bool euclid_cards = false;                // Steps on a kit, STEPS a third time: the EUCLID row of the last pad's lane (roadmap P1)
     uint8_t vary_amount = 30;                 // Steps' VARY sheet (Push): how far thinner, busier, humanised go, percent
     // The fader (shell/fader.cpp): where it sits (-1 until it moves)
@@ -336,14 +359,19 @@ struct UiState {
     // Roll (shell/roll.h): the cursor is step_cursor (a step of Q), roll_at (its tick, a quarter of Q or a note's
     // start; -1 the step's own) and roll_key (a pitch), and the note starting there on that key is in focus.
     // roll_view: the first step in view; roll_top: the top row's key; roll_new: the length a pad's new note gets, in
-    // ticks (0: one step of Q).
+    // ticks (0: one step of Q); roll_new_velocity / roll_new_chance: its velocity and chance (K1-K3 with no note in
+    // focus edit these, and they follow the note a pad wrote or focused).
     uint8_t roll_key = 62, roll_top = 65;
     int16_t roll_view = 0;
+    int16_t roll_spare = -1; // Roll: the cursor's step past the last, into the spare steps while the pattern can grow (shell/spare_bar.h); step_cursor stays on the last step
     // roll_span: Roll's zoom on each track (Shift + K3), the ticks across the view; 0 is 16 steps of Q, roll_all
     // (shell/roll.h) the whole pattern. A view setting: not saved with the project.
     std::array<uint32_t, track_count> roll_span {};
     int32_t roll_at = -1;
     uint16_t roll_new = 0;
+    uint8_t roll_new_velocity = 0, roll_new_chance = 100; // velocity 0: as played (the pad's own), else a fixed value
+    // Shift + B2 on Roll: the wheel walks steps of Q only, not jumping to the notes in them (their pitches).
+    bool roll_wheel_steps = false;
     // Motion (shell/motion_cursor.h): the point under the encoder's cursor, by its lane (-1 none) and tick. In draw
     // mode (Shift + B3, shell/motion_points.h) the cursor is a place on the pattern, motion_tick, whatever the lane.
     int32_t motion_lane = -1, motion_tick = -1;
@@ -355,20 +383,22 @@ struct UiState {
     // Erase held on Motion while playing (Context::live_motion_erase_press): the tick it went down at, -1 none; the
     // page draws what went from there to the playhead.
     int32_t motion_erase_from = -1;
-    // Roll's selection (shell/roll.h): Shift + wheel marks notes one by one (roll_marking while Shift is held); let
-    // go, the marked notes take the wheel, Shift + wheel, Erase, Mute, Note Repeat and K1-K3; a Shift tap clears
-    // them. Each mark is a note's tick, key and pitch on one track's pattern (roll_mark_track, roll_mark_pattern).
+    // Roll's selection (shell/roll.h): pads held + Shift mark the held keys' notes, SELECT's Push marks the note in
+    // focus, Shift + wheel on a note selects it; the marked notes take the wheel, Shift + wheel, Erase, Mute, Note
+    // Repeat and K1-K3; a Shift tap clears them. Each mark is a note's tick, key and pitch on one track's pattern
+    // (roll_mark_track, roll_mark_pattern).
     struct RollMark { uint32_t tick = 0; uint8_t key = 0; int8_t pitch = 0; };
     static constexpr unsigned roll_marks_max = 128;
     std::array<RollMark, roll_marks_max> roll_marks {};
     uint8_t roll_marked = 0, roll_mark_track = 0;
     uint16_t roll_mark_pattern = 0;
     bool roll_marking = false;
-    // The pad whose press on Roll wrote a note (roll_wrote), -1 none: Shift with the pad still held selects its notes
-    // and takes that note back out (issue 110).
-    int8_t roll_pad_wrote = -1;
     bool roll_arm_told = false; // "Arm to write" said since Roll opened (roll_play)
-    RollMark roll_wrote {};
+    // The held pads' writes (roll_held's `wrote`): Shift with them held takes their notes back out (issue 110), and
+    // the growth with them: the pattern's length and Free flag before the first, and whether they grew it.
+    uint32_t roll_wrote_length = 0;
+    bool roll_wrote_free = false;
+    bool roll_wrote_grew = false;
     // SELECT on Roll (a double Shift tap): the encoder walks while the marks stay, Push marks or unmarks the note in
     // focus; a Shift tap leaves it. The first tap of a double tap clears the marks: they are kept here to come back.
     bool roll_select = false;

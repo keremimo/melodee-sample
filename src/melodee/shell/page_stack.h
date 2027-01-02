@@ -13,6 +13,8 @@ namespace melodee {
 // anything else goes on top, the oldest dropping when full. The caller then
 // sets ui.page.
 void push_back_stack(UiState& ui, PageId page);
+// The page's group for the back stack: two pages of one group replace each other, a page of another goes on top.
+int page_group(PageId page);
 // Where Back goes from here: the top of the stack, or Stage when it is empty.
 PageId back_target(const UiState& ui);
 // The SEQ hub (shell/seq_layer.h): Sequences, Patterns, Roll and Motion (one remembered per track), and Step

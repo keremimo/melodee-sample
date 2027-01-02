@@ -298,8 +298,11 @@ Roll is a piano roll. On a kit, each row is a pad.
 ![Roll](../images/screens/roll.png)
 
 - Turn the encoder to walk through the notes of a step, low to high, then
-  on to the next step. **−** / **+** walk the chord in the step, then move
-  the cursor's pitch a semitone.
+  on to the next step. **SHIFT** + **B2** switches the encoder to steps of
+  Q only, past the notes (**WHEEL STEPS** in the header).
+- **−** / **+**: octave (kit: bank); the cursor follows.
+- Hold **−** and turn the encoder to jump to bar starts, hold **+** for bar
+  ends, into the spare steps while the clip can grow.
 - The note under the cursor is white and named in the header. The ruler shows
   the cursor's place in the track's colour: bar, beat and step (**3.4.2**).
 - To write notes with the pads, stop and press **SEQ RECORD** (its light
@@ -328,6 +331,21 @@ Roll is a piano roll. On a kit, each row is a pad.
   Clips, Motion, MOD and MACRO too.
 - On a kit with 16 Levels on, Roll shows the 16 Levels pad, a row for each
   pitch. The rows are named from the sample's own note when it has one.
+- A piano keyboard in the gutter names each row's key on keygroup and synth
+  tracks.
+- Hold pads and turn the encoder to shape the notes they hold (a chord at
+  the cursor): one step of Q a detent, their ends bright. Turned below one
+  step, a note's start moves a step earlier. The cursor keeps its step until
+  the last pad is let go, then lands past the longest note.
+- **K1**–**K3** with no note in focus set the next new note's length,
+  velocity and chance.
+- The view scrolls past the clip's end into spare space — the wheel walks
+  on into it, and walking back re-enters the clip; a note written there
+  extends the clip. The clip's end stays marked by a line in the track's
+  colour, thickened while the caret is past it, and a block at the overview
+  strip's right end.
+- **SHIFT** + **PLAY** plays from the cursor; **SHIFT** + **STOP** returns
+  the cursor to the clip's start.
 
 **Marked notes**: hold **SHIFT** and turn the encoder to mark notes one by
 one. The header shows how many (**4 SEL**). To mark every note of a pad,
@@ -342,7 +360,8 @@ controls act on all the marked notes:
 ![Marked notes on Roll](../images/screens/rollmarks.png)
 
 - The encoder moves them a step. **SHIFT** + encoder moves them a row.
-- **−** / **+** move them an octave.
+- **−** / **+** move them an octave. Hold **−** or **+** and turn the
+  encoder to move them a bar.
 - **K1** and **K3** set their length and chance.
 - **SHIFT** + **K1** (**NUDGE**) moves them all early or late by the same
   number of ticks, off the grid. The card shows how far the note under the
@@ -365,8 +384,8 @@ controls act on all the marked notes:
 
 **SELECT**: to mark notes that are not next to each other, tap **SHIFT**
 twice quickly. The header shows **SELECT**, and the marks you had stay.
-The encoder and **−** / **+** move the cursor and leave the marked notes
-where they are; push the encoder to mark the note under the cursor, or to
+The encoder and **−** / **+** move the cursor (and the pads) and leave the
+marked notes where they are; push the encoder to mark the note under the cursor, or to
 unmark it. Tap **SHIFT** once to leave **SELECT**: the marked notes then
 take the controls as above.
 
@@ -411,8 +430,11 @@ are heard as you play them, with the setting on or off.
 
 Press **SHIFT** + **SEQ** to open **Step Edit**, the step editor. It shows the
 caret's bar: each step's notes stack by pitch and grow taller with velocity.
-Ratchet hits sit side by side. A step can show an accent dot, a tie arc, a
-slide sign, a lock square, a condition ring and the playhead tick. The caret's
+The five pitch rows centre on the notes in view whenever the view or the
+notes' span changes, so a pad held pulls the view towards its pitch and
+letting it go leaves the view there. Ratchet hits sit side by side. A step
+can show an accent dot, a tie arc, a slide sign, a lock square, a condition
+ring and the playhead tick. The caret's
 step is amber. The clip's bars are blocks at the foot. The panel below
 shows the pads held, or the step's notes and the next step. The header shows
 **STEP** and **BAR**.
@@ -430,7 +452,9 @@ PLAY mode (step entry):
   you release the pads.
 - **B2** (**REST**) moves on without writing. **B3** (**BACKSPACE**) goes back
   and removes that step.
-- The encoder moves the caret through every bar.
+- The encoder moves the caret through every bar. **SHIFT** + encoder selects
+  the step's notes one by one, then jumps a beat (a bar when Q is a quarter
+  or longer), stopping at a step with notes.
 - **K1** length, **K2** velocity (Played uses your velocity), **K3** chance
   of what a pad writes.
 - After a pad writes, **K1**-**K3** set that pad's note on its step, its own
@@ -439,6 +463,18 @@ PLAY mode (step entry):
   with the encoder, **REST** or **BACKSPACE** brings those values back.
 - **ERASE** + pad erases all of that pad's events (one undo). **ERASE**
   pressed alone deletes the note at the caret.
+- Hold a pad and turn the encoder to reshape the note being added: one step
+  of Q a detent, the caret moving with its end. Turned below one step, the
+  note's start moves a step earlier. A pad whose note is already in the
+  caret's step selects it instead of rewriting it.
+- A note holding more than one step shows its length as a small number above
+  it. **Settings → SEQ → Length bars** (Off by default) also draws a
+  translucent bar past its start block; the number stays either way.
+- The foot labels each step bar.beat; the bar's start and each beat are
+  vertical lines.
+- The caret walks past the clip's end into spare steps (outlined); a step
+  written there makes the clip longer. **SHIFT** + **PLAY** plays from the
+  caret; **SHIFT** + **STOP** returns it to the clip's start.
 
 STEPS mode:
 
@@ -480,9 +516,11 @@ In both modes:
   the rest later. The last step's notes fall off the end.
 - Otherwise **SHIFT** + **K1**–**K3** set the clip length in sixteenths
   (the **STEPS** card, up to 64), Q and time signature.
-- **−** / **+** change the octave (on a kit, the bank).
-- Encoder push, **SEQ** or **SHIFT** + **SEQ** go back to Scenes,
-  Clips, Roll or Motion, whichever was open last on the track.
+- **−** / **+**: octave (kit: bank). Hold **−** and turn the encoder for
+  bar starts, **+** for bar ends.
+- Encoder push returns to the page Step Edit was opened from. **SEQ** or
+  **SHIFT** + **SEQ** return to Scenes, Clips, Roll or Motion, whichever was
+  open last on the track.
 
 ![SHIFT held on Step Edit](../images/screens/stepeditshift.png)
 

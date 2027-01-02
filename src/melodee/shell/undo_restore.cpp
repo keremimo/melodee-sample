@@ -10,6 +10,7 @@
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/zoom_view.h"
+#include <algorithm>
 #include <cstring>
 
 namespace melodee {
@@ -99,16 +100,33 @@ void Context::touch_scope(const UndoScope& scope, uint32_t key) {
 }
 
 void Context::open_hold(unsigned pad) {
-    if (hold.edit || ui.name.open() || ui.exit_open || ui.ask != UiState::Ask::None) return;
+    if (hold.edit) { join_hold(pad); return; }
+    if (ui.name.open() || ui.exit_open || ui.ask != UiState::Ask::None) return;
     auto scope = press_scope(project, ui, SurfaceButton::Count, true);
     if (scope.kind != UndoScope::Kind::Pattern || take_keeps(scope)) return;
     close_gesture();
     hold.edit = scope_edit(scope, scope_name(project, ui, scope));
-    hold.scope = scope; hold.pad = pad; hold.pushes = edits.pushes;
+    hold.scope = scope; hold.pushes = edits.pushes;
+    hold.pads[0] = pad; hold.down = 1;
+}
+
+void Context::join_hold(unsigned pad) {
+    if (!hold.edit) return;
+    if (std::find(hold.pads.begin(), hold.pads.begin() + hold.down, pad) == hold.pads.begin() + hold.down && hold.down < hold.pads.size())
+        hold.pads[hold.down++] = pad;
 }
 
 void Context::close_hold(unsigned pad) {
-    if (!hold.edit || hold.pad != pad) return;
+    if (!hold.edit) return;
+    auto end = hold.pads.begin() + hold.down, at = std::find(hold.pads.begin(), end, pad);
+    if (at == end) return;
+    std::copy(at + 1, end, at);
+    if (--hold.down == 0) end_hold();
+}
+
+void Context::end_hold() {
+    if (!hold.edit) return;
+    hold.down = 0;
     auto edit = std::move(hold.edit);
     // Something kept its own edit meanwhile (Erase + pad, a Shift + pad job) or a take began: that one stands.
     if (edits.pushes != hold.pushes || take_keeps(hold.scope)) return;

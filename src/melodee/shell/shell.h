@@ -269,6 +269,8 @@ private:
     TapHold tap; // Tap Tempo held: the tempo on the encoder, or the Tempo page (shell/tap_hold.h)
     HistoryHold history_hold; // Shift + Minus: a tap undoes, a hold opens the undo list (shell/history_list.h)
     MixerViewHold mixer_view; // the mixer's Minus / Plus: a tap nudges, a hold shows the card or the strips (shell/mixer_channels.h)
+    // Roll's and Step Edit's Minus / Plus: a tap acts as it is let go, on the page and track it went down on; held, the wheel jumps bars
+    struct { int way = 0; bool used = false; PageId page = PageId::Count; uint8_t track = 0; } edit_nudge;
     // Background save (shell/autosave.h): when a control or a note last came in, and the last save that found no card.
     uint32_t last_input_ = 0, autosave_try_ = 0;
     bool autosave_failed_ = false;

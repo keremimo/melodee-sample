@@ -447,6 +447,14 @@ unsigned roll_script() {
         shell->surface(e, now);
     };
     auto hit = [&](unsigned n) { pad(n, true); pad(n, false); };
+    auto turn = [&](int delta) {
+        SurfaceEvent e;
+        e.input.kind = SurfaceInput::Kind::Control;
+        e.input.index = uint8_t(SurfaceControl::Wheel);
+        e.input.delta = delta;
+        now += 40;
+        shell->surface(e, now);
+    };
     auto key = [&](int k) { midi_entry(c, k, 0, 100, true); midi_entry(c, k, 0, 0, false); };
     auto notes = [&] { return c.pattern().events.size(); };
     auto said = [&](const char* text) { return std::string(ui.notice) == text; };
@@ -475,8 +483,10 @@ unsigned roll_script() {
 
     tap(B::SeqRecord);
     expect(ui.rec_armed, "Seq Record stopped: armed");
+    const uint32_t cursor = roll_tick(c.pattern(), ui, roll_lane(c.track()));
     hit(0);
-    expect(notes() == 1 && ui.rec_armed, "armed, a pad writes at the cursor and it stays armed");
+    expect(notes() == 1 && ui.rec_armed && roll_tick(c.pattern(), ui, roll_lane(c.track())) > cursor,
+           "armed, a pad writes and its release advances past it");
     key(high);
     expect(notes() == 2, "armed, a MIDI key writes at the cursor");
     c.close_gesture();
@@ -484,12 +494,12 @@ unsigned roll_script() {
     tap(B::SeqRecord);
     expect(!ui.rec_armed, "Seq Record again: not armed");
 
-    pad(0, true);
-    expect(notes() == 2 && ui.held_note == 0, "not armed, a pad on its note at the cursor picks it: the knobs lock it");
+    pad(3, true);
+    expect(notes() == 2 && ui.held_note == 3, "not armed, a pad on its note at the cursor picks it: the knobs lock it");
     button(B::Shift, true);
     expect(notes() == 2 && ui.roll_marked == 1, "Shift with it held marks the pad's notes and takes none out");
     button(B::Shift, false);
-    pad(0, false);
+    pad(3, false);
     roll_unmark(ui);
 
     c.open(PageId::StepEdit);
@@ -504,6 +514,49 @@ unsigned roll_script() {
     key(61);
     expect(notes() == 2, "playing with Seq Record off, pads and keys write nothing");
     tap(B::Stop);
+    wait(200);
+    tap(B::SeqRecord);
+    { // two pads held write a chord; the wheel shapes both, the cursor stays; the last let go, it goes past the longest
+        const int lane = roll_lane(c.track());
+        const uint32_t at = roll_tick(c.pattern(), ui, lane), q = c.pattern().q();
+        auto length = [&](unsigned n) {
+            const int k = pad_key(c.project, c.track(), n);
+            for (const auto& e : c.pattern().events) if (e.tick == at && e.key == k) return uint32_t(e.length);
+            return 0u;
+        };
+        const size_t had = notes(), edits = c.edits.size();
+        pad(6, true); pad(7, true);
+        const uint32_t was = length(6);
+        expect(notes() == had + 2 && was && length(7) == was && roll_tick(c.pattern(), ui, lane) == at, "two pads held: a chord at the cursor, which stays");
+        turn(2);
+        expect(length(6) == was + 2 * q && length(7) == was + 2 * q && roll_tick(c.pattern(), ui, lane) == at, "the wheel lengthens both, the cursor stays");
+        pad(6, false);
+        turn(1);
+        expect(length(6) == was + 2 * q && length(7) == was + 3 * q && roll_tick(c.pattern(), ui, lane) == at, "one let go: the wheel shapes the other");
+        pad(7, false);
+        expect(roll_tick(c.pattern(), ui, lane) == at + was + 3 * q, "the last let go: the cursor past the longest");
+        c.close_gesture();
+        expect(c.edits.size() == edits + 1, "one undo step");
+        c.undo();
+        expect(notes() == had, "undone: the chord gone");
+        c.redo();
+        expect(length(6) == was + 2 * q && length(7) == was + 3 * q, "redone: as the last pad left it");
+    }
+    { // 16 Levels' Velocity on a kit: two pads held on the note the first wrote; the wheel shapes it once
+        c.load_sound(1, EngineKind::Sampler, 0);
+        c.select_track(1);
+        c.track().levels = true; c.track().levels_kind = uint8_t(LevelsKind::Velocity);
+        const int lane = roll_lane(c.track());
+        const uint32_t at = roll_tick(c.pattern(), ui, lane), q = c.pattern().q();
+        const size_t had = notes();
+        pad(8, true); pad(9, true);
+        const uint32_t was = !had && notes() == 1 ? c.pattern().events[0].length : 0;
+        turn(1);
+        expect(was && c.pattern().events[0].tick == at && c.pattern().events[0].length == was + q, "two pads on one note: a detent a step");
+        pad(8, false); pad(9, false);
+        c.select_track(0);
+    }
+    tap(B::SeqRecord);
     std::printf("MELODEE_MONKEY roll script: %u checks, %u failed\n", checked, failed);
     return failed;
 }

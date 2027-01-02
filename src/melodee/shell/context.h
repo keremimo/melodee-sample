@@ -394,11 +394,17 @@ public:
     void close_gesture();                         // the open gesture kept, if it changed anything
     // Roll R0: a pad held on Roll, Steps or Step Edit is one step of the pattern from press to release; the
     // wheel, pots, fader and buttons used meanwhile on the same pattern are part of it. Undo while it is
-    // held keeps it first, so the note just written is what goes.
-    struct Hold { std::unique_ptr<Edit> edit; UndoScope scope; unsigned pad = 0, pushes = 0; };
+    // held keeps it first, so the note just written is what goes. Pads pressed while it is open join it: it lasts
+    // until the last of them is let go.
+    struct Hold {
+        std::unique_ptr<Edit> edit; UndoScope scope; unsigned pushes = 0;
+        std::array<unsigned, 16> pads {}; unsigned down = 0; // the pads held in it, the first first
+    };
     Hold hold;
     void open_hold(unsigned pad);                 // before a pad's press
-    void close_hold(unsigned pad);                // after its release: kept, if it changed anything
+    void join_hold(unsigned pad);                 // a pad pressed while one is open: it lasts until this one is let go too
+    void close_hold(unsigned pad);                // after its release: kept with the last pad, if it changed anything
+    void end_hold();                              // kept now, pads held or not
     bool held(const UndoScope& scope) const { return hold.edit && hold.scope == scope; }
     std::unique_ptr<Edit> scope_edit(const UndoScope& scope, const std::string& what); // what may change, as it is now
     bool finish_scope(Edit& edit);                // as it is after; false when nothing changed
@@ -1294,6 +1300,8 @@ public:
     // Transport
     void play(bool external = false);          // external: MIDI clock in's Start (no count-in; the clock leads)
     void play_continue(bool external = false); // Shift + Play: on from where it stopped; external: MIDI Continue, from Song Position
+    void play_from_cursor();                   // Shift + Play on Roll or Step Edit, stopped: on from the cursor's tick
+    void cursor_to_start();                    // Shift + Stop on Roll or Step Edit, stopped: the cursor to the pattern's start
     void fill(bool on);                        // Play held while playing (roadmap P1): FILL trig conditions play while it is down
     void stop();
     void tap_tempo();

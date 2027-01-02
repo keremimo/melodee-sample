@@ -26,8 +26,15 @@ void view_of(Context& c, uint32_t& from, uint32_t& to) {
     const auto& p = c.pattern();
     const auto& ui = c.ui;
     unsigned q = p.q();
-    if (ui.page == PageId::Roll) { from = roll_first(p, ui) * q; to = from + roll_view_steps(p, ui) * q; } // as zoomed (Shift + K3)
-    else { unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern)); from = cursor_of(p, ui) * q / bar * bar; to = from + bar; }
+    if (ui.page == PageId::Roll) { // as draw(): the view follows the caret (pads held: their notes' ends; the stored
+        // view may lag), into the spare steps while the pattern can grow (shell/spare_bar.h)
+        const unsigned spare = spare_end(c.project, p, c.track().pattern);
+        from = roll_first_held(p, ui, roll_lane(c.track()), spare, uint8_t(c.track().pattern)) * q;
+        to = from + roll_view_steps(p, ui) * q;
+        return;
+    }
+    unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
+    from = cursor_of(p, ui) * q / bar * bar; to = from + bar;
     to = std::min(to, p.length);
 }
 
@@ -55,6 +62,7 @@ std::vector<size_t> targets(Context& c, Scope scope) {
     }
     uint32_t from = cursor_of(p, ui) * p.q(), to = from + p.q();
     if (scope == Scope::View) view_of(c, from, to);
+    // Bounded by the pattern's length: Roll draws nothing past it.
     for (size_t n = p.lower(from); n < p.events.size() && p.events[n].tick < std::min(to, p.length); ++n)
         if (fits(p.events[n])) out.push_back(n);
     return out;

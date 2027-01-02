@@ -48,6 +48,13 @@ inline unsigned roll_view_margin(unsigned steps) { return steps / 8; }
 inline int roll_lane(const Track& t) {
     return t.engine == EngineKind::Sampler && t.levels ? int(sampler_first_note + t.levels_pad % sampler_pads) : -1;
 }
+// The highest key the track's roll may show: a kit's pad keys reach sampler_last_key; a 16 Levels roll's pitch rows
+// stop at 127, as roll_row clamps them, and so does every other track.
+inline int roll_key_limit(const Track& t) {
+    return t.engine == EngineKind::Sampler && roll_lane(t) < 0 ? int(sampler_last_key) : 127;
+}
+// A note's identity at its tick: its key, pitch and slice.
+inline bool same_note(const Event& e, uint8_t key, int8_t pitch, uint8_t slice) { return e.key == key && e.pitch == pitch && e.slice == slice; }
 // The row a note sits on: its key, or with a lane its pitch over C4 (60, an instrument's root); -1 off the roll.
 inline int roll_row(const Event& e, int lane) {
     if (lane < 0) return e.key;
@@ -56,11 +63,18 @@ inline int roll_row(const Event& e, int lane) {
 
 // The cursor's step, inside the pattern.
 unsigned roll_cursor(const Pattern& pattern, const UiState& ui);
-// The cursor's tick: UiState::roll_at while it lies in the cursor's step; else (the step set by another page) where
-// the step's first note on roll_key starts, or the step's start.
+// The cursor's step for the view: past the last step into the spare steps while the pattern can grow
+// (UiState::roll_spare, shell/spare_bar.h), so a note lengthened past the end keeps its end in view.
+unsigned roll_caret(const Pattern& pattern, const UiState& ui);
+// The cursor's tick: UiState::roll_at while it lies in the cursor's step (in the spare steps past the pattern's
+// end too, while the pattern can grow); else (the step set by another page) where the step's first note on roll_key
+// starts, or the step's start.
 uint32_t roll_tick(const Pattern& pattern, const UiState& ui, int lane = -1);
 // The cursor onto `tick` (inside the pattern): its step and roll_at.
 void roll_put_tick(const Pattern& pattern, UiState& ui, uint32_t tick);
+// The view's cursor onto `tick`, which may lie past the pattern's end in the spare steps while the pattern can grow
+// (`end_steps`: spare_end, shell/spare_bar.h): step_cursor stays on the last step, roll_spare carries the step.
+void roll_put_caret(const Pattern& pattern, UiState& ui, uint32_t tick, unsigned end_steps);
 // The wheel's next stop after `tick` going on (`way` > 0) or before it going back: the nearer of the next quarter of
 // Q and the next tick a note starts on; -1 past the pattern's ends.
 int64_t roll_stop(const Pattern& pattern, uint32_t tick, int way, int lane = -1);
@@ -72,13 +86,15 @@ struct RollFit {
     bool all = true;       // every note in view
 };
 RollFit roll_fit(const Pattern& pattern, const UiState& ui, int lane = -1);
-// The first step in view, inside the pattern.
-unsigned roll_first(const Pattern& pattern, const UiState& ui);
+// The first step in view, inside the pattern - or into the spare steps past its end while the pattern can grow
+// (`end_steps`: spare_end; 0: the pattern's own steps only).
+unsigned roll_first(const Pattern& pattern, const UiState& ui, unsigned end_steps = 0);
 // The note in focus: its index in pattern.events, or -1 when none starts on the cursor's tick on roll_key.
 int roll_focus(const Pattern& pattern, const UiState& ui, int lane = -1);
-// The view onto the cursor: its step roll_view_margin steps from either edge; the rows roll_fit's, centred on the notes
-// when they all fit, else the cursor's key a row from the top or bottom.
-void roll_follow(const Pattern& pattern, UiState& ui, int lane = -1);
+// The view onto the cursor: its step roll_view_margin steps from either edge (past the pattern's end into the spare
+// steps while the pattern can grow, `end_steps`: spare_end); the rows roll_fit's, centred on the notes when they all
+// fit, else the cursor's key a row from the top or bottom.
+void roll_follow(const Pattern& pattern, UiState& ui, int lane = -1, unsigned end_steps = 0);
 // Step Edit's selection (step_event) onto the note in focus, so its card, fader and erase functions act on it.
 void roll_select(const Pattern& pattern, UiState& ui, int lane = -1);
 // Roll opening on a pattern whose notes all lie outside the rows in view (a bass line in octave 2 under a cursor left
@@ -101,8 +117,8 @@ inline void roll_unmark(UiState& ui) { ui.roll_marked = 0; ui.roll_marking = fal
 bool roll_is_marked(const Pattern& pattern, const UiState& ui, size_t n);
 // The marked notes still in the pattern: their indexes in pattern.events, in order.
 std::vector<size_t> roll_marked_events(const Pattern& pattern, const UiState& ui);
-// Shift + wheel: `way` detents of the wheel's walk, the note in focus marked before the first and at each one, for
-// track `track`'s pattern `pattern` (marks of another pattern are dropped first).
+// Shift + wheel: walks `way` detents, marking the note in focus at the start and at each detent (another pattern's
+// marks dropped first).
 void roll_mark_walk(const Pattern& pattern, UiState& ui, int way, unsigned pattern_index, int lane = -1, unsigned gain = 1);
 // The marked notes `way` steps of Q later (earlier), hopping over notes of the same row in their way; false when one
 // would leave the pattern. The cursor goes with them.
@@ -149,8 +165,28 @@ bool roll_marks_span(const Pattern& pattern, const UiState& ui, int& low, int& h
 // `low` is held to 1 .. 127 - (high - low), so no note stops at 1 or 127 and the spacing stays. True when one changed.
 bool roll_marks_velocity(Pattern& pattern, const UiState& ui, int low);
 
-// Minus / Plus: to the next note up (or down) starting on the cursor's tick; past the last, a semitone.
-void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1);
+// The cursor's key `rows` up (down), held to 0 .. key_limit (roll_key_limit): with the pads when Minus / Plus move
+// them. `end_steps` (spare_end): the caret stays in the spare steps when it is there.
+void roll_key_move(const Pattern& pattern, UiState& ui, int rows, int lane = -1, unsigned end_steps = 0, int key_limit = 127);
+// The cursor's key a row up (down): roll_key_move by one, for a controller's row encoder.
+inline void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1, unsigned end_steps = 0, int key_limit = 127) {
+    roll_key_move(pattern, ui, way > 0 ? 1 : -1, lane, end_steps, key_limit);
+}
+// Minus / Plus held + wheel `way`, from `tick`: Minus a bar's start (on: the next; back: this bar's, or the one
+// before when on it); Plus (`ends`) a bar's last step of `q` (on: this bar's, or the next when on it; back: the
+// last before it). May fall before 0 or past the pattern. `grid` (Step Edit: `q`, where Q does not divide the bar):
+// a start the first tick of it at or after the bar's, an end the last before the next bar's.
+inline int64_t bar_stop(int64_t tick, int64_t bar, int64_t q, bool ends, int way, int64_t grid = 1) {
+    auto down = [](int64_t a, int64_t b) { return a / b - (a % b < 0); };
+    auto up = [&](int64_t t) { return down(t + grid - 1, grid) * grid; };
+    auto stop = [&](int64_t k) { return ends ? up((k + 1) * bar) - q : up(k * bar); }; // bar k's
+    int64_t k = down(tick, bar) + (way > 0 ? -1 : 1);
+    if (way > 0) while (stop(k) <= tick) ++k;
+    else while (stop(k) >= tick) --k;
+    return stop(k);
+}
+// Shift + B2's mode: the wheel walks steps of Q only, keeping the pitch, not stopping on the notes in them.
+void roll_walk(const Pattern& pattern, UiState& ui, int way, int lane = -1);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.
 std::string roll_position(uint32_t tick, unsigned bar_ticks, unsigned beat_ticks, unsigned q);
 
@@ -161,6 +197,55 @@ void roll_play(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff 
 // The write itself: `key` at the cursor's tick, NEW NOTE long, or the note there focused if it is already written. With 16 Levels on a
 // kit (roll_lane), the levels pad's key at `pitch` semitones, with the level's cutoff (-1 the pad's own).
 void roll_write(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff = -1);
+// The held note of pad `pad` (UiState::roll_held): its place there, or -1.
+inline int roll_held_index(const UiState& ui, int pad) {
+    for (unsigned k = 0; k < ui.roll_held_count; ++k) if (ui.roll_held[k].pad == pad) return int(k);
+    return -1;
+}
+// No pad held on a note: the held notes forgotten.
+inline void roll_drop_held(UiState& ui) { ui.held_note = -1; ui.roll_held_count = 0; }
+// Pad `pad` held on note `e` of track `track`'s pattern `pattern_no`, written by its press (`wrote`) or not: the note's
+// identity kept (UiState::roll_held), after the others held; it is UiState::held_note. Another track's or pattern's
+// held notes are dropped first.
+inline void roll_hold(UiState& ui, unsigned pad, const Event& e, int lane, unsigned track, unsigned pattern_no, bool wrote = false) {
+    if (ui.held_track != track || ui.held_pattern != pattern_no) ui.roll_held_count = 0;
+    if (int k = roll_held_index(ui, int(pad)); k >= 0) { // pressed again: to the end
+        std::copy(ui.roll_held.begin() + k + 1, ui.roll_held.begin() + ui.roll_held_count, ui.roll_held.begin() + k);
+        --ui.roll_held_count;
+    }
+    if (ui.roll_held_count >= ui.roll_held.size()) return;
+    ui.roll_held[ui.roll_held_count++] = {int8_t(pad), true, wrote, int32_t(e.tick), int16_t(roll_row(e, lane)), e.key, e.pitch, e.slice};
+    ui.held_track = uint8_t(track); ui.held_pattern = uint8_t(pattern_no);
+    ui.held_note = int8_t(pad);
+}
+// Pad `pad` let go: its note stays, out of the wheel's and the cards' hands; held_note the last still held. With none
+// held, the held notes are forgotten.
+inline void roll_let_go(UiState& ui, unsigned pad) {
+    if (roll_held_index(ui, int(pad)) < 0) return;
+    ui.held_note = -1;
+    for (unsigned k = 0; k < ui.roll_held_count; ++k) {
+        auto& h = ui.roll_held[k];
+        if (h.pad == int(pad)) h.down = h.wrote = false;
+        if (h.down) ui.held_note = h.pad;
+    }
+    if (ui.held_note < 0) ui.roll_held_count = 0;
+}
+// Held note `k` (-1: held_note's) by its identity (roll_hold): its index in pattern.events, or -1. The retained track
+// and pattern must still be the selection (`pattern_no`), or -1: a change mid-hold invalidates the identity.
+int roll_held_event(const Pattern& p, const UiState& ui, int lane, uint8_t pattern_no, int k = -1);
+// The view onto the far end of the notes held down (roll_follow onto that step, the cursor left where it is); none
+// held: onto the cursor.
+void roll_follow_held(const Pattern& pattern, UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no);
+// The view's first column roll_follow_held would set, the view left as it is.
+unsigned roll_first_held(const Pattern& pattern, const UiState& ui, int lane, unsigned end_steps, uint8_t pattern_no);
+// While pads are held on their notes, the wheel reshapes them all: one step of Q a detent; turned below one step, a
+// note's start moves a step earlier. The cursor stays. False when no pad is held, so the wheel keeps its own job.
+bool roll_entry_wheel(Context& c, int delta);
+// The last held pad let go: the cursor just past the longest held note's end (the "track head").
+void roll_after_note(Context& c);
+// The wheel with the caret in the spare steps (UiState::roll_spare >= 0): whole steps of Q within the room the
+// pattern can grow to, so the wheel does not teleport the caret back into the pattern (roll_edit.cpp).
+void roll_spare_wheel(Context& c, int delta);
 // Erase tapped alone, Delete on the sheet: the marked notes go, else the note in focus (one undo); false when none.
 bool roll_erase(Context& c);
 // The sheet: accent, slide or tie on the note in focus, on or off.
@@ -168,6 +253,8 @@ void roll_flag(Context& c, uint8_t flag);
 // The selection's jobs with the Context: the wheel (moves; Shift: pitch, or marks while marking), Shift let go (marking
 // ends; a tap clears the marks), Mute and Note Repeat pressed (false when there is no selection: their own job).
 bool roll_selection_wheel(Context& c, int way);
+// Minus / Plus held + wheel with notes marked (not in SELECT): the marks a bar on (back); false with none.
+bool roll_marks_bar(Context& c, int way);
 // The wheel's pace on Roll (wheel_gain): 1 turned slowly, up to 64 turned fast.
 unsigned roll_wheel_gain(Context& c, int way);
 void roll_shift_up(Context& c);

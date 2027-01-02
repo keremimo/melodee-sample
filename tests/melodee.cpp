@@ -103,6 +103,7 @@
 #include "melodee/shell/capture_ring.h"
 #include "melodee/shell/place_bar.h"
 #include "melodee/shell/playheads.h"
+#include "melodee/shell/step_rows.h"
 #include "melodee/shell/record_place.h"
 #include "melodee/shell/launch_place.h"
 #include "melodee/shell/seq_layer.h"
@@ -2792,6 +2793,18 @@ void button_remap() {
         CHECK(preview_chord(notes, out) == preview_notes_max); // a chord past eight notes: its first eight
         notes = {at(0, 60, step_mute)};
         CHECK(preview_chord(notes, out) == 0); // only muted: nothing
+    }
+    // Settings > SEQ > Length bars: Off unless the file turns Step Edit's translucent bars on.
+    {
+        Settings on;
+        CHECK(!on.step_length_bars);
+        on.step(Settings::StepLengthBars, 1);
+        Settings back; back.read(on.text());
+        CHECK(back.step_length_bars);
+        Settings old; old.read("note_preview=0\n"); // a file from before the row: Off
+        CHECK(!old.step_length_bars);
+        on.reset_factory();
+        CHECK(!on.step_length_bars);
     }
     // Tap Tempo held (shell/tap_hold.h): a turn of the encoder shows the Tempo page until it is let go; held alone,
     // the page opens to stay; held on the page, it closes.
@@ -6483,7 +6496,8 @@ void projects_and_polish() {
             roll.trig_cards = view == 1;
             roll.roll_marked = 0;
             if (view == 2) roll_remark(roll, notes.events), roll.roll_mark_track = 2, roll.roll_mark_pattern = 5;
-            roll.held_note = view == 3 ? 0 : -1;
+            roll_drop_held(roll);
+            if (view == 3) roll_hold(roll, 0, notes.events[0], roll_lane(project.tracks[2]), roll.track, project.tracks[2].pattern); // the pad held on the first note
             unsigned seen = 0;
             for (bool shift : {false, true})
                 for (const auto& b : page_bindings(project, roll, notes, shift)) {
@@ -7940,9 +7954,42 @@ void roll() {
     UiState ui;
     ui.step_cursor = 6; ui.roll_key = 60;
     CHECK(roll_focus(p, ui) >= 0 && p.events[size_t(roll_focus(p, ui))].key == 60);
-    roll_pitch(p, ui, 1); CHECK(ui.roll_key == 64);                           // Minus / Plus: the chord in the step first
-    roll_pitch(p, ui, 1); CHECK(ui.roll_key == 65 && roll_focus(p, ui) < 0);  // then a semitone
-    roll_pitch(p, ui, -1); CHECK(ui.roll_key == 64);                          // and back onto the chord's top
+    ui.roll_key = 64;
+    roll_key_move(p, ui, 16); CHECK(ui.roll_key == 80);                       // with the pads: a kit's bank
+    roll_key_move(p, ui, -16); CHECK(ui.roll_key == 64);
+    {   // Minus held + wheel: bar starts; Plus: bar ends (a bar 384 ticks, a step 24)
+        CHECK(bar_stop(0, 384, 24, false, 1) == 384 && bar_stop(500, 384, 24, false, 1) == 768);
+        CHECK(bar_stop(500, 384, 24, false, -1) == 384 && bar_stop(384, 384, 24, false, -1) == 0);
+        CHECK(bar_stop(0, 384, 24, true, 1) == 360 && bar_stop(360, 384, 24, true, 1) == 744);
+        CHECK(bar_stop(500, 384, 24, true, -1) == 360 && bar_stop(0, 384, 24, true, -1) == -24);
+        // 3/4 at quarter triplets, on Step Edit's grid: a bar 4.5 steps; a stop is a step's start, the next one on
+        CHECK(bar_stop(0, 2880, 640, true, 1, 640) == 2560 && bar_stop(2560, 2880, 640, true, 1, 640) == 5120);
+        CHECK(bar_stop(0, 2880, 640, false, 1, 640) == 3200 && bar_stop(3200, 2880, 640, false, 1, 640) == 5760);
+        CHECK(bar_stop(3200, 2880, 640, false, -1, 640) == 0 && bar_stop(5120, 2880, 640, true, -1, 640) == 2560);
+    }
+    {   // held pads' notes by their whole identity, where tick and row collide (two slices of one pad). The last held
+        // is held_note's; a track switch voids them.
+        Pattern h;
+        Event a; a.key = uint8_t(sampler_first_note); a.slice = 1;
+        Event b = a; b.slice = 2;
+        h.events = {a, b};
+        UiState u;
+        roll_hold(u, 0, b, -1, 0, 0);
+        CHECK(roll_held_event(h, u, -1, 0) == 1);
+        roll_hold(u, 1, a, -1, 0, 0);
+        CHECK(u.held_note == 1 && roll_held_event(h, u, -1, 0) == 0 && roll_held_event(h, u, -1, 0, 0) == 1);
+        roll_let_go(u, 1);
+        CHECK(u.held_note == 0 && roll_held_event(h, u, -1, 0) == 1);
+        u.track = 1;
+        CHECK(roll_held_event(h, u, -1, 0) < 0);
+    }
+    {   // the step entry's notes by key and pitch together: another key at a pitch written is not one of them
+        UiState u;
+        entry_note_add(u, 36, 2); entry_note_add(u, 37, 0);
+        Event e; e.key = 37; e.pitch = 2;
+        CHECK(!entry_owns(u, e, 0));
+        e.pitch = 0; CHECK(entry_owns(u, e, 0));
+    }
     const uint32_t q = sixteenth_ticks, quarter = q / roll_quarters;
     roll_step(p, ui, 1); // the wheel: past the chord's top, a quarter of the step on; no note there keeps the pitch
     CHECK(ui.step_cursor == 6 && ui.roll_at == int32_t(6 * q + quarter) && ui.roll_key == 64 && roll_focus(p, ui) < 0);
@@ -8049,14 +8096,16 @@ void roll() {
     ui.step_cursor = 6; ui.roll_key = 64; roll_select(p, ui);
     CHECK(selected_event(p, ui) == roll_focus(p, ui) && p.events[size_t(selected_event(p, ui))].key == 64);
     CHECK(roll_position(4 * 96 + 96 + 48, 4 * 96, 96, 24) == "2.2.3" && roll_position(0, 384, 96, 96) == "1.1");
-    // Roll's cards are the note in focus; none there, no cards.
+    // Roll's cards are the note in focus; none there, they set the next new note's length, velocity and chance.
     Project project;
     synth(project.tracks[0], 0);
-    ui.page = PageId::Roll; ui.track = 0;
+    ui.page = PageId::Roll; ui.track = 0; ui.roll_at = -1; // the cursor on step 6's first note of the key
     auto cards = page_bindings(project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[1].kind == Binding::Kind::EventVelocity && cards[2].kind == Binding::Kind::EventChance);
     CHECK(cards[1].value == 100 && cards[2].value == 100 && cards[0].value == 1);
-    ui.roll_key = 63; CHECK(!page_bindings(project, ui, p)[0].bound());
+    ui.roll_key = 63;
+    auto fresh = page_bindings(project, ui, p);
+    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 0); // velocity 0: as played
     Binding chance; chance.kind = Binding::Kind::EventChance;
     CHECK(binding_scope(project, ui, chance).kind == UndoScope::Kind::Pattern);
 }
@@ -8195,10 +8244,7 @@ void roll_marks_velocity_shift() {
     add(0, 60, 60); add(2, 62, 85); add(4, 64, 100); add(6, 65, 40); // the last one stays unmarked
     UiState ui;
     ui.page = PageId::Roll; ui.track = 0; ui.step_cursor = 0; ui.roll_key = 60;
-    roll_mark_walk(p, ui, 1, 0);                  // C4, then the empty quarter after it
-    roll_mark_walk(p, ui, 7, 0);                  // D4 on step 2
-    roll_mark_walk(p, ui, 8, 0);                  // E4 on step 4
-    ui.roll_marking = false;
+    roll_mark_keys(p, ui, 0, {60, 62, 64});       // pads held + Shift: the C4, D4 and E4 marked, the F4 left out
     CHECK(roll_marked_events(p, ui).size() == 3);
     auto velocities = [&] { std::vector<int> v; for (const auto& e : p.events) v.push_back(e.velocity); return v; };
     int low = 0, high = 0;
@@ -8221,12 +8267,14 @@ void roll_marks_velocity_shift() {
     auto cards = page_bindings(project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[2].kind == Binding::Kind::EventChance);
     CHECK(cards[1].kind == Binding::Kind::MarksVelocity && cards[1].value == 60 && cards[1].min == 1 && cards[1].max == 87);
+    ui.step_cursor = 4;                           // onto step 4's E4: a marked note genuinely in focus
     ui.roll_key = 64;                             // a marked note in focus: K2 still moves them all
     CHECK(page_bindings(project, ui, p)[1].kind == Binding::Kind::MarksVelocity);
     CHECK(binding_scope(project, ui, cards[1]).kind == UndoScope::Kind::Pattern);
     ui.roll_marking = true;                       // still marking: the note in focus alone
     CHECK(page_bindings(project, ui, p)[1].kind == Binding::Kind::EventVelocity);
-    ui.roll_marking = false; ui.held_note = 2;    // a pad held: its locks, not the marks
+    ui.roll_marking = false;                      // a pad held: its locks, not the marks
+    roll_hold(ui, 2, p.events[0], roll_lane(project.tracks[0]), ui.track, project.tracks[0].pattern); // on the cursor's note
     CHECK(page_bindings(project, ui, p)[1].kind != Binding::Kind::MarksVelocity);
 }
 
@@ -8254,10 +8302,7 @@ void roll_levels() {
     CHECK(at >= 0 && p.events[size_t(at)].key == lane && p.events[size_t(at)].pitch == 4);
     CHECK(roll_focus(p, ui) < 0);                                 // read as pad rows, nothing sits on 64
     ui.roll_key = int(sampler_first_note); CHECK(roll_focus(p, ui, lane) < 0); // pad 1's note is no row here
-    ui.roll_key = 60;
-    roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 64);         // the chord up
-    roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 67);
-    roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 68 && roll_focus(p, ui, lane) < 0); // then a semitone
+    ui.roll_key = 68;
     roll_step(p, ui, 16, lane); CHECK(ui.step_cursor == 4 && ui.roll_key == 62); // onto step 4's D4, four quarters a step
     roll_step(p, ui, 20, lane); CHECK(ui.step_cursor == 9 && ui.roll_key == 55);
     roll_step(p, ui, 4, lane); CHECK(ui.step_cursor == 10 && ui.roll_key == 55);
@@ -8268,11 +8313,13 @@ void roll_levels() {
     CHECK(selected_event(p, ui) == roll_focus(p, ui, lane));      // Step Edit's selection: the note in focus
     UiState far; far.step_cursor = 9; far.roll_key = 100; far.roll_top = 110;
     roll_open(p, far, lane); CHECK(far.roll_key == 55);           // opening on the pitches, not on pad 1's key
-    // Roll's cards follow the row in focus.
+    // Roll's cards follow the row in focus; none there, they set the next new note's.
     ui.page = PageId::Roll; ui.track = 0; ui.step_cursor = 0; ui.roll_key = 64;
     auto cards = page_bindings(*project, ui, p);
     CHECK(cards[0].kind == Binding::Kind::EventLength && cards[1].kind == Binding::Kind::EventVelocity);
-    ui.roll_key = 65; CHECK(!page_bindings(*project, ui, p)[0].bound());
+    ui.roll_key = 65;
+    auto fresh = page_bindings(*project, ui, p);
+    CHECK(fresh[0].kind == Binding::Kind::EventLength && fresh[0].value == 1 && fresh[1].kind == Binding::Kind::EventVelocity && fresh[1].value == 0); // velocity 0: as played
 }
 
 // Chop's Zero Snap and the slice edges' fades: a cut lands on a zero
@@ -11554,7 +11601,9 @@ void ratchets() {
         put(q, 1, 60, 100);
         q.events[0].ratchet = 3; q.events[0].ramp = -40;
         ui.page = PageId::StepEdit; ui.set_step_pads(true); ui.step_cursor = 1;
-        CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength); // the main row: its length
+        // The main row in STEPS mode: the caret step's lane note takes K1-K3, its own values.
+        auto main = page_bindings(*project, ui, q, false);
+        CHECK(main[0].kind == Binding::Kind::StepLength && main[0].value == 1 && main[1].kind == Binding::Kind::StepVelocity && main[1].value == 100);
         ui.step_cards = 2; // TRIG
         auto trig = page_bindings(*project, ui, q, false);
         CHECK(trig[0].kind == Binding::Kind::StepRatchet && trig[0].value == 3 && trig[0].min == 1 && trig[0].max == 8);
@@ -11581,6 +11630,7 @@ void ratchets() {
         kit.add(other); kit.add(first);
         project->tracks[3].last_pad = 4;
         ui.page = PageId::StepEdit; ui.step_cards = 0;
+        // step_event stays 0 (the velocity-100 hit), so the check tells the last pad's lane note (30) from the highlighted event.
         CHECK(page_bindings(*project, ui, kit, false)[1].value == 30);
     }
 }
@@ -12008,6 +12058,7 @@ void pattern_motion() {
         uint32_t tick = 0, hold = 0;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && hold == 2 * sixteenth_ticks);
         ui.held_step = -1;
+        // The step let go: in STEPS mode the caret step's lane note takes K1-K3; nothing held locks.
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength && !lock_place(*project, ui, q, tick, hold));
         // A step held on Step Edit's pads carried to another page (the MPC: the page changed while it is held) locks
         // nothing there, as main; only a device's own step button held (held_step_button, the Move's) locks off Step Edit.
@@ -12016,7 +12067,8 @@ void pattern_motion() {
         ui.held_step_button = true;
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock);
         ui.held_step_button = false; ui.held_step = -1; ui.page = PageId::StepEdit;
-        ui.page = PageId::Roll; ui.roll_key = 60; ui.held_note = 4;
+        ui.page = PageId::Roll; ui.roll_key = 60; // a pad held on the step's note
+        roll_hold(ui, 4, q.events[0], roll_lane(project->tracks[0]), ui.track, project->tracks[0].pattern);
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock && lock_place(*project, ui, q, tick, hold) && hold == 2 * sixteenth_ticks);
         // Erase + pot on a lock card: that lane's lock out; the step's note, the other lane's lock and the lane's
         // recorded moves stay, and the card shows the track's own value again.
@@ -18078,8 +18130,23 @@ void sequence_chain_bar_line() {
     CHECK(!sequence_chain_due(3 * bar, 4 * bar, bar) && sequence_chain_due(3 * bar + 1, 4 * bar, bar));
 }
 
+// Step Edit's pitch rows (shell/step_rows.h): a pad let go leaves them where its hold put them; a changed span re-centres them.
+void step_rows_release() {
+    StepRows rows;
+    CHECK(step_rows_base(rows, 1, 0, 3, 1000, -1, 5) == -1);  // notes on rows 0..3, centred
+    CHECK(step_rows_base(rows, 1, 0, 6, 6, 6, 5) == 2);       // a pad held on row 6, its note recorded: pulled up the least
+    CHECK(step_rows_base(rows, 1, 0, 6, 1000, -1, 5) == 2);   // let go: the same rows
+    CHECK(step_rows_base(rows, 1, 0, 12, 1000, -1, 5) == 4);  // the notes' span changed: centred again
+    StepRows played;
+    step_rows_base(played, 1, 0, 3, 1000, -1, 5);
+    step_rows_base(played, 1, 0, 3, 6, 6, 5);
+    CHECK(step_rows_base(played, 1, 0, 3, 1000, -1, 5) == 2); // let go unrecorded: the same rows
+    CHECK(step_rows_base(played, 2, 0, 3, 1000, -1, 5) == -1); // another page: centred again
+}
+
 int main() {
     take_before_launch();
+    step_rows_release();
     notice_form();
     sequence_chain_bar_line();
     pad_tuner_maths();

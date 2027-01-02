@@ -147,7 +147,7 @@ cards.
 | Tap Tempo | Tap the tempo; held half a second, the Tempo page | Metronome Off → On → Rec |
 | Wheel | Moves the cursor or the value; turned while a pot was touched last with Shift, fine edit (on Roll: marks notes; the wheel alone walks each chord's notes, then a quarter step on or the next note between) | |
 | Push | Opens or confirms | Back along the page stack (16 deep; on Song a marker, on Project up a folder) |
-| − / + | Lists move as the wheel does; on play pages the octave (16 Levels held: its octave or Zones' page; on Roll the pitch: the chord at the cursor, then a semitone); Settings and Tempo the value; Song markers; Clips the track; sampler pages and Punch the bank | Undo / redo, on every page; Shift + − undoes as it is let go, and held 0.4 s opens the undo list |
+| − / + | Lists move as the wheel does; on play pages the octave (16 Levels held: its octave or Zones' page; on Roll and Step Edit the octave, a kit's bank, the Roll cursor following; held + wheel: bar starts (−) or ends (+)); Settings and Tempo the value; Song markers; Clips the track; sampler pages and Punch the bank | Undo / redo, on every page; Shift + − undoes as it is let go, and held 0.4 s opens the undo list |
 | Sample Record | Record on a kit (there it ends the take and opens Stage's TRIM on the pad; B3 PRINT the PRINT sheet); on a PLUGIN, KEYGROUP or MIDI track Record too, the take becoming notes in a clip (Record to notes, below); with Seq held, the clip pads freeze or thaw | Audio Recall: the ring's last stretch (Recall length) onto the next empty pad; on a PLUGIN, KEYGROUP or MIDI track as notes into a clip |
 | Seq Record | Stopped: arms (flashing), Play starts; playing: records at once; recording: stops recording, playback goes on | Recall (Capture): what every track played last into the clip it plays when empty, else its next empty clip, no page |
 | Stop | Stop (on Record, ends the take) | All notes off |
@@ -820,7 +820,10 @@ hold to steer, Shift + Seq to zoom in**.
     the caret moves on; B2 REST moves it on without writing, B3 ERASE
     steps back and takes that step out. K1–K3 are what a pad writes: its
     length in steps, velocity (Played: as hit) and chance. A chord on a
-    step is one undo. Erase + pad asks, then erases that pad's events.
+    step is one undo. Erase + pad asks, then erases that pad's events. A note
+    longer than one step keeps its length number; Settings > SEQ > Length bars
+    (Off by default) also draws the translucent bar past its start block,
+    clipped at the page's edges.
   - **STEPS**: the pads are the sixteen steps of the caret's bar for one
     sound (header chip STEPS · the sound): on a kit or Drums track the last
     pad (Sample held + pad picks another), the lane's notes alone (Roll
@@ -874,8 +877,9 @@ hold to steer, Shift + Seq to zoom in**.
   between (low to high going on, high to low going back; a place without
   notes is one detent and keeps the pitch; turned fast, a detent crosses
   several places without notes and halts on the first with one; the
-  cursor's quarter is drawn brighter in its step's column), −/+ walk the chord there and then a
-  semitone; Shift + wheel marks notes one by one along the same walk
+  cursor's quarter is drawn brighter in its step's column), −/+ move the
+  pads an octave (a kit: a bank) and the cursor with them, held + wheel
+  to bar starts (−) or ends (+); Shift + wheel marks notes one by one along the same walk
   (header n SEL, marked notes outlined). With Shift let go the marked notes
   take the controls: the wheel moves them a step of Q (hopping over notes
   in the way), Shift + wheel moves them a row, Erase deletes them, Mute
@@ -889,7 +893,7 @@ hold to steer, Shift + Seq to zoom in**.
   leave the clip or land on a note of its row: No room here), Shift + K2 their
   velocity ramp (VEL RAMP, the last note this far off the first), Erase +
   wheel pulls them a quarter of the way to the grid each detent, − / + move
-  them an octave, and Shift + Erase copies them (header COPY: Push pastes
+  them an octave (held + wheel: a bar), and Shift + Erase copies them (header COPY: Push pastes
   them at the cursor, the copies marked; Erase leaves). A Shift tap clears
   the marks. Pads held, then Shift (issue 110): every note of those pads
   in the clip is marked, added to the marks there; the same again
@@ -898,7 +902,7 @@ hold to steer, Shift + Seq to zoom in**.
   notes first, then (again) all its notes, then none. Not with 16 Levels
   on a kit (its pads are pitches). Two Shift taps within 400 ms turn
   SELECT on (header SELECT; the marks the first tap cleared come back):
-  the wheel and −/+ walk as with no marks, Push marks or unmarks the note
+  the wheel and −/+ act as with no marks, Push marks or unmarks the note
   in focus (No note here; 128 notes max), Shift + wheel still marks along
   the walk. A Shift tap leaves SELECT with the marks kept; so does leaving
   Roll. On Roll and Step Edit the printed buttons act on the
@@ -939,7 +943,9 @@ hold to steer, Shift + Seq to zoom in**.
   writes its note at the cursor's place (one step of Q long) only with Seq Record
   armed (stopped, its light flashing; `roll_play()`); with it off, stopped or
   playing, it sounds and the cursor goes to its row, and the first on an empty
-  place since Roll opened says "Arm to write". A note already there is focused either way; Pad Bank
+  place since Roll opened says "Arm to write". A note already there is focused either way. Pads held
+  write a chord at the cursor; the wheel shapes all their notes (a step of Q a detent, the cursor staying
+  until the last is let go, then past the longest), K1-K3 and the locks the last pressed; Pad Bank
   is the pads' octave (Shift: down). Erase tapped alone deletes the note in
   focus; Erase + pad asks, then erases that key's notes. Push opens its
   sheet: accent, slide, tie, delete as cards (`ui::card_sheet`), accent

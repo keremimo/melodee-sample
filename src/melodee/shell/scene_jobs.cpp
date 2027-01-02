@@ -325,8 +325,10 @@ void Context::follow_tick() {
         if (came == follows_seen[t]) continue;
         follows_seen[t] = came;
         if (patterns_playing && !(host.stopped_tracks() >> t & 1)) {
+            const unsigned was = tr.pattern;
             tr.pattern = uint8_t(host.pattern_of(t) % pattern_count);
             if (t == ui.track % track_count) ui.lead_pattern = tr.pattern;
+            if (t == ui.track % track_count && tr.pattern != was) ui.spare_step = ui.roll_spare = -1; // as select_track
             moved = true;
         }
     }

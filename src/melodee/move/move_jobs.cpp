@@ -188,11 +188,13 @@ bool MoveLayer::step_job(Job job, const Use& u, const Where& w, uint32_t now) {
     case J::ToggleStep: // held, one undo step of the pattern until it is let go (input() closes it): the note it put
         // and what the knobs, the wheel and the other keys do to it meanwhile
         look(now, [&](Context& c) {
-            if (!c.hold.edit && !c.ui.recording && c.ui.ask == UiState::Ask::None) {
+            if (c.hold.edit) c.join_hold(step_hold + unsigned(u.index));
+            else if (!c.ui.recording && c.ui.ask == UiState::Ask::None) {
                 const UndoScope scope = pattern_scope(c.project, c.ui);
                 c.close_gesture();
                 c.hold.edit = c.scope_edit(scope, scope_name(c.project, c.ui, scope));
-                c.hold.scope = scope; c.hold.pad = step_hold + unsigned(u.index); c.hold.pushes = c.edits.pushes;
+                c.hold.scope = scope; c.hold.pushes = c.edits.pushes;
+                c.hold.pads[0] = step_hold + unsigned(u.index); c.hold.down = 1;
             }
             step_button(c, step, 100, true);
         });

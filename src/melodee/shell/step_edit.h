@@ -4,6 +4,7 @@
 #include "melodee/model/project.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/model/scales.h"
+#include "melodee/shell/roll.h"
 #include "melodee/shell/ui_state.h"
 #include "melodee/shell/spare_bar.h"
 #include <algorithm>
@@ -32,9 +33,47 @@ inline int selected_event(const Pattern& pattern, const UiState& ui) {
 inline int written_note(const Pattern& p, const UiState& ui, unsigned track, unsigned pattern) {
     const auto& w = ui.entry_note;
     if (w.tick < 0 || w.track != track || w.pattern != pattern) return -1;
-    for (size_t n = p.lower(uint32_t(w.tick)); n < p.events.size() && p.events[n].tick == uint32_t(w.tick); ++n)
-        if (p.events[n].key == w.key) return int(n);
-    return -1;
+    int fallback = -1;
+    for (size_t n = p.lower(uint32_t(w.tick)); n < p.events.size() && p.events[n].tick == uint32_t(w.tick); ++n) {
+        // key, pitch and slice; a slice changed since: key and pitch
+        if (same_note(p.events[n], w.key, w.pitch, w.slice)) return int(n);
+        if (fallback < 0 && p.events[n].key == w.key && p.events[n].pitch == w.pitch) fallback = int(n);
+    }
+    return fallback;
+}
+// Whether the step entry in hand wrote `key` at `pitch` (UiState::entry_notes).
+inline bool entry_wrote_note(const UiState& ui, uint8_t key, int pitch) {
+    for (unsigned n = 0; n < ui.entry_note_count; ++n)
+        if (ui.entry_notes[n].key == key && ui.entry_notes[n].pitch == pitch) return true;
+    return false;
+}
+// `key` at `pitch` kept among the entry's notes, once; past the 16th, not.
+inline void entry_note_add(UiState& ui, uint8_t key, int8_t pitch) {
+    if (!entry_wrote_note(ui, key, pitch) && ui.entry_note_count < ui.entry_notes.size()) ui.entry_notes[ui.entry_note_count++] = {key, pitch};
+}
+// A note of the step entry in hand: at `tick`, of a key at a pitch it wrote, slice 0 as the entry writes it.
+inline bool entry_owns(const UiState& ui, const Event& e, uint32_t tick) {
+    return e.tick == tick && e.slice == 0 && entry_wrote_note(ui, e.key, e.pitch);
+}
+// The entry's notes' length in steps of Q, the longest (1 at least).
+inline unsigned entry_steps(const Pattern& p, const UiState& ui) {
+    unsigned q = p.q(), len = 1;
+    for (size_t n = p.lower(ui.entry_tick); n < p.events.size() && p.events[n].tick == ui.entry_tick; ++n)
+        if (entry_owns(ui, p.events[n], ui.entry_tick)) len = std::max(len, unsigned((p.events[n].length + q - 1) / q));
+    return len;
+}
+// Where the entry's release leaves the caret: past its notes (the wheel moved it there already: where it is), held
+// to the spare steps' end `end`.
+inline unsigned entry_release_step(const Pattern& p, const UiState& ui, unsigned caret, unsigned end) {
+    return std::min(caret + (ui.entry_moved ? 0u : entry_steps(p, ui)), end - 1);
+}
+// The step entry in hand forgotten.
+inline void entry_forget(UiState& ui) {
+    ui.entry_caret = -1; ui.entry_moved = false; ui.entry_note_count = 0;
+}
+// The caret moved by hand: the entry's notes let go, the cards the Entry values again.
+inline void entry_by_hand(UiState& ui) {
+    ui.entry_note = {}; ui.entry_wrote = false; entry_forget(ui);
 }
 // The key a pad stands for on a track: a kit pad of the bank in view, or the
 // note a synth's pad plays; -1 for none. Inline: the pad lights
@@ -94,9 +133,24 @@ void sounds_slices(Context& c);
 // one undo for the step); when the last pad held lets go the caret moves on a step of Q. REST moves it on without
 // writing; ERASE steps back and takes that step out; the wheel moves it. All wrap round the pattern.
 void entry_pad(Context& c, unsigned pad, uint8_t velocity, bool down);
+void entry_let_go(Context& c); // the entry ends: the caret past what it wrote (entry_release_step); Shell::pad's release net calls it too
 void entry_rest(Context& c);
 void entry_back(Context& c);
 void entry_move(Context& c, int way);
+// Shift + wheel: the caret one beat on (a bar when Q is a quarter or longer), stopping at the next event's
+// step when one comes before the beat's/bar's end; wraps round the pattern.
+void entry_jump(Context& c, int way);
+// Minus / Plus held + wheel on Roll and Step Edit: the caret to a bar's start (`ends`: Plus, its last step; bar_stop),
+// into the spare steps too; Roll stops at its ends, Step Edit wraps. Roll's marked notes move a bar instead.
+void caret_bar(Context& c, int way, bool ends);
+// Shift + wheel: the step's next (`way` < 0: previous) event selected; false past its first or last, so the
+// wheel jumps a beat or bar instead.
+bool entry_select(Context& c, int way);
+// While a step entry's pad is held (PLAY), the wheel reshapes the note being added: its length one step of Q a
+// detent, the caret moving with its end (so it sits right after the note); turned below one step, the note's start
+// moves a step earlier instead. The shaped length belongs to the held note only: the next pad starts at K1's
+// length. False when no pad is held, so the wheel keeps its own job.
+bool entry_wheel(Context& c, int delta);
 // MIDI in on Step Edit and Roll: a key of the selected track (Context::midi_key, heard already) writes as a pad does
 // there. `key` is the track's note (a kit pad's key); on a kit under 16 Levels the pad's key, `pitch` the semitones
 // played over it. Step Edit: at the caret, the caret on a step once every key and pad is let go; with a step held on

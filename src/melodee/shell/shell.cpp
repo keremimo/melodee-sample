@@ -417,11 +417,19 @@ void Shell::usage_tick(uint32_t now) {
 
 // Each press on a page is one undo step of what the page edits, unless it kept
 // an edit of its own (parity phase 10); Shift and undo / redo themselves are not.
+namespace {
+// Roll's and Step Edit's Minus / Plus act as they are let go, so held they take the wheel (not in a sheet or the sounds).
+bool nudge_held(const UiState& ui) {
+    return (ui.page == PageId::Roll && !ui.sheet_open) || (ui.page == PageId::StepEdit && !sounds_open(ui));
+}
+} // namespace
+
 void Shell::button(Button b, bool pressed) {
     if (card_owns_controls(ui_)) { // SD card access (shell/card_access.h): B1, the question's B3, Play and Stop
         if (!pressed) { // a button held as the card went away lets go, doing nothing
             if (b == Button::Shift) ui_.shift = false;
             if (b == Button::TapTempo) tap.down = false;
+            if ((b == Button::Minus || b == Button::Plus) && (b == Button::Plus) == (edit_nudge.way > 0)) edit_nudge = {};
             if (b == Button::Play || b == Button::Stop) press(b, pressed);
             else let_go(context_, b);
             return;
@@ -439,7 +447,7 @@ void Shell::button(Button b, bool pressed) {
     // (b) step 6), and the mixer's Minus / Plus (held, the strips or the card: shell/mixer_channels.h).
     const bool release_acts = b == Button::Erase || b == Button::WheelPush
                            || (b == Button::Mute && !ui_.fx_panel && fx_door_chain(context_.project, ui_) >= 0)
-                           || ((b == Button::Minus || b == Button::Plus) && mixer_view.down) || (b == Button::TopRight && ui_.to_pads_hold.down);
+                           || ((b == Button::Minus || b == Button::Plus) && (mixer_view.down || edit_nudge.way)) || (b == Button::TopRight && ui_.to_pads_hold.down);
     if ((!pressed && !release_acts) || b == Button::Shift || ((b == Button::Minus || b == Button::Plus) && ui_.shift)) { press(b, pressed); return; }
     PageEdit step(context_, b, false);
     press(b, pressed);
@@ -466,6 +474,13 @@ void Shell::press(Button b, bool pressed) {
     }
     if ((b == Button::Minus || b == Button::Plus) && !pressed && mixer_view.down && (b == Button::Plus) == (mixer_view.way > 0)) {
         if (const int way = mixer_view_release(mixer_view); way && ui.page == PageId::Mixer) page_spec(ui.page).nudge(context_, way); // a tap
+        return;
+    }
+    if ((b == Button::Minus || b == Button::Plus) && !pressed && edit_nudge.way && (b == Button::Plus) == (edit_nudge.way > 0)) {
+        const int way = edit_nudge.way;
+        const bool tap = !edit_nudge.used && !ui.shift && ui.page == edit_nudge.page && ui.track == edit_nudge.track && nudge_held(ui);
+        edit_nudge = {};
+        if (tap) page_spec(ui.page).nudge(context_, way);
         return;
     }
     if (b == Button::Play && !pressed && ui.fill) context_.fill(false); // Fill lasts while Play is held
@@ -703,8 +718,11 @@ void Shell::press(Button b, bool pressed) {
         if (song_buttons()) song_chop(context_);
         else if (!(ui.shift ? note_legato(context_) : note_chop(context_))) chop_button(context_);
         break;
-    case Button::Play: // Shift: Continue; held while playing: Fill (roadmap P1)
-        if (ui.shift) context_.play_continue();
+    case Button::Play: // Shift: on Roll/Step Edit from the cursor, else Continue; held while playing: Fill (roadmap P1)
+        if (ui.shift) {
+            if (!context_.host.playing() && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) context_.play_from_cursor();
+            else context_.play_continue();
+        }
         else if (context_.host.playing()) context_.fill(true);
         else context_.play();
         break;
@@ -712,7 +730,10 @@ void Shell::press(Button b, bool pressed) {
         if (ui.page == PageId::Record && stock_record()) context_.record_button(); // the stock app: the take ends, Sample mode on its pad
         else if (ui.page == PageId::Record) context_.send({Command::Type::RecordStop}); // the take ends; Record stays
         ui.resample_pick = false;
-        if (ui.shift) context_.send({Command::Type::AllNotesOff, 255});
+        if (ui.shift) {
+            context_.send({Command::Type::AllNotesOff, 255});
+            if (!context_.host.playing() && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) context_.cursor_to_start();
+        }
         else context_.stop();
         break;
     case Button::SeqRecord:
@@ -741,6 +762,7 @@ void Shell::press(Button b, bool pressed) {
         else if (record_track_keys()) context_.record_octave(-1); // the source track's pads, while they play
         else if (pad_bank_move(context_, -1)) {}
         else if (ui.page == PageId::Mixer) mixer_view_press(mixer_view, -1, context_.now); // a tap nudges as it is let go; held, the strips
+        else if (nudge_held(ui)) edit_nudge = {-1, false, ui.page, ui.track}; // Roll, Step Edit: a tap as it is let go; held, the wheel a bar
         else page.nudge(context_, -1);
         break;
     case Button::Plus:
@@ -751,6 +773,7 @@ void Shell::press(Button b, bool pressed) {
         else if (record_track_keys()) context_.record_octave(1);
         else if (pad_bank_move(context_, 1)) {}
         else if (ui.page == PageId::Mixer) mixer_view_press(mixer_view, 1, context_.now); // held, the card
+        else if (nudge_held(ui)) edit_nudge = {1, false, ui.page, ui.track};
         else page.nudge(context_, 1);
         break;
     // The pads the tracks (Pad Bank held, a track move or copy): B2 MOVE, B3 COPY, B1 back (shell/pad_bank.h).
@@ -948,6 +971,11 @@ void Shell::wheel(int delta) {
     }
     if (seq_wheel(context_, delta)) return;     // Seq held: the tempo
     if (pad_bank_move(context_, delta)) return; // Pad Bank held: the wheel jumps banks
+    if (edit_nudge.way && nudge_held(ui_)) { // Minus / Plus held on Roll or Step Edit: bar starts (Plus: ends), marks a bar
+        edit_nudge.used = true;
+        for (int n = std::abs(delta); n > 0; --n) caret_bar(context_, delta > 0 ? 1 : -1, edit_nudge.way > 0);
+        return;
+    }
     if (sample_held_page(*project_, ui_) == PageId::Keys && prog_pads(context_.track())) { // Keys on Prog: the progression
         ui_.sample_used = true;
         if (!ui_.prog_storing) prog_wheel(context_, delta);
@@ -956,6 +984,7 @@ void Shell::wheel(int delta) {
     // A pot turned on another page is not the one in hand: its card there would change unseen (issue 119).
     if (ui_.shift && ui_.last_pot >= 0 && ui_.last_pot_page == ui_.page
         && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
+        && ui_.page != PageId::StepEdit // Step Edit: Shift+wheel selects or jumps (the page's own wheel handler)
         && ui_.page != PageId::Scenes // Sequences: the sequence's colour (issue 119: it set Follow or Chance after a K1 / K3 turn)
         && !(ui_.page == PageId::Motion && ui_.motion_draw) // Motion, drawing: the page's (moves the point under the cursor)
         && !(stock_sequencer() && ui_.page == PageId::StepEdit) // the stock app's: the place by 10 ticks
@@ -976,19 +1005,28 @@ void Shell::wheel(int delta) {
 }
 
 void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
+    const uint16_t bit = uint16_t(1u << (pad % 16));
+    auto end_entry = [&] { // a release the entry pads may not see: the entry still ends (idempotent: entry_pad clears the bit first)
+        if (ui_.entry_held & bit) {
+            ui_.entry_held = uint16_t(ui_.entry_held & ~bit);
+            entry_let_go(context_);
+        }
+    };
     if (card_owns_controls(ui_)) { // the pads only play the selected track's sound
         if (down) ui_.held_pads |= 1u << pad; else ui_.held_pads &= ~(1u << pad);
         context_.play_pad(pad, down ? ui_.settings.velocity(velocity) : 0, down);
+        if (!down) { end_entry(); roll_let_go(ui_, pad % 16); context_.close_hold(pad); } // card mode skips the release net below
         return;
     }
     if (!down) {
         hit(pad, velocity, down);
+        end_entry(); // after hit(), so entry_pad's own release wins when it ran
         // Whatever took the release (another page's pads, the Loop grid, the Name sheet), the pad lets go of
         // all it started: its notes, the step it held on Steps, the pattern it held under Seq.
         context_.release_pad(pad);
         context_.live_erase_release(pad); // Erase + pad while playing: the erasing stops
         if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) { ui_.held_step = -1; ui_.held_trig = false; ui_.held_step_button = false; }
-        if (ui_.held_note == int(pad % 16)) ui_.held_note = -1; // Roll's note held for its locks
+        roll_let_go(ui_, pad % 16); // Roll's note held for its locks and the wheel
         if (ui_.pattern_held >= 0 && unsigned(ui_.pattern_held) % pattern_pads == pad % 16) ui_.pattern_held = -1; // a pattern of any bank
         context_.close_hold(pad);
         return;
@@ -1247,7 +1285,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         out.speaker_quieted = input_ && input_->speaker_quieted();
         out.usb_state = input_ ? uint8_t(input_->usb_state()) : 0;
     }
-    for (unsigned n = 0; n < 16; ++n) out.held_keys[n] = context_.pad_keys[n][0];
+    for (unsigned n = 0; n < 16; ++n) { out.held_keys[n] = context_.pad_keys[n][0]; out.pad_track[n] = context_.pad_track[n]; }
     out.project_path = context_.project_path; out.project_folder = context_.project_folder; out.dirty = context_.dirty;
     if (store_ && (ui_.page == PageId::Project || ui_.exit_open)) store_->view(out.projects);
     if (context_.plugins && ui_.page == PageId::Plugins) out.plugins = context_.plugins->view();

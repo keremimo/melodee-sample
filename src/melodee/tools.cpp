@@ -3987,6 +3987,10 @@ const Preview previews[] {
          step_edit_kit(shell, s);
          s.ui.turning = 1; s.ui.turned_at = s.now;
      }},
+    {"stepeditlength", [](Shell& shell, Snapshot& s) { // Settings > SEQ > Length bars: the translucent bars, the number kept
+         step_edit_kit(shell, s);
+         s.ui.settings.step_length_bars = true;
+     }},
     {"stepeditgrow", [](Shell& shell, Snapshot& s) { // the caret on the last bar: + and an arrow at the right edge, it can grow
          step_edit_kit(shell, s);
          s.ui.step_cursor = 27;
@@ -7034,6 +7038,155 @@ unsigned save_as_jobs() {
     return failed;
 }
 
+// The wheel turned, a button pressed or let go, as the surface sends them.
+SurfaceEvent wheel_event(int delta) {
+    SurfaceEvent e;
+    e.input.kind = SurfaceInput::Kind::Control;
+    e.input.index = uint8_t(SurfaceControl::Wheel);
+    e.input.delta = delta;
+    return e;
+}
+SurfaceEvent button_event(SurfaceButton which, bool down) {
+    SurfaceEvent e;
+    e.input.kind = SurfaceInput::Kind::Button;
+    e.input.index = uint8_t(which);
+    e.input.pressed = down;
+    return e;
+}
+
+// Step Edit's and Roll's held-pad, wheel and button gestures, pressed as the surface sends them.
+unsigned step_entry_jobs() {
+    auto owned_host = std::make_unique<EngineHost>();
+    auto owned_shell = std::make_unique<Shell>(*owned_host);
+    auto& shell = *owned_shell;
+    starter_project(shell.project(), shell.patterns());
+    uint32_t now = 1000;
+    unsigned failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("MOVE_JOBS failed: step entry, %s\n", what); ++failed; }
+    };
+    auto with = [&](auto&& what) { return shell.console(now, what); };
+    auto send = [&](const SurfaceEvent& e) { shell.surface(e, now += 20); };
+    auto pad = [&](unsigned n, bool down) {
+        SurfaceEvent e;
+        e.pad = int(n);
+        e.midi.status = down ? 0x90 : 0x80;
+        e.midi.key = uint8_t(n);
+        e.midi.value = down ? 100 : 0;
+        send(e);
+    };
+    auto wheel = [&](int delta) { send(wheel_event(delta)); };
+    auto pattern = [&] { return with([](Context& c) { return c.pattern(); }); };
+    auto caret = [&] { return with([](Context& c) { return edit_caret(c.ui, c.pattern()); }); };
+    auto length_at = [&](uint32_t tick) {
+        return with([&](Context& c) {
+            for (const auto& e : c.pattern().events) if (e.tick == tick) return uint32_t(e.length);
+            return uint32_t(0);
+        });
+    };
+    with([](Context& c) {
+        c.select_track(0);
+        c.open(PageId::StepEdit);
+        auto& p = c.pattern();
+        p.events.clear();
+        p.length = 4 * c.project.bar_ticks();
+        p.free = false;
+        c.ui.step_cursor = 0;
+        c.ui.steps_bar = 0;
+        c.ui.spare_step = -1;
+        c.ui.entry_length = 1;
+        c.sync_pattern(c.ui.track, c.track().pattern);
+    });
+    const uint32_t q = pattern().q();
+    pad(0, true);
+    wheel(1);
+    check(length_at(0) == 2 * q && caret() == 2, "the held pad's note grows and the caret follows its end");
+    pad(0, false);
+    pad(1, true);
+    check(length_at(2 * q) == q, "the next pad starts at the configured one-step length");
+    wheel(1);
+    check(length_at(0) == 2 * q && length_at(2 * q) == 2 * q && caret() == 4,
+          "the second gesture shapes only its own note and moves the caret");
+    pad(1, false);
+    check(caret() == 4, "releasing the second pad leaves the caret past its note");
+    with([](Context& c) { c.ui.step_cursor = int16_t(c.pattern().steps() - 1); c.ui.entry_length = 20; });
+    pad(2, true);
+    pad(2, false);
+    check(caret() == with([](Context& c) { return spare_end(c.project, c.pattern(), c.track().pattern) - 1; }),
+          "a note past the clip's end: the caret to the spare steps' end, not round");
+    const bool levels = with([](Context& c) { // 16 Levels on a kit: two pads held, two pitches of one key, both shaped
+        for (unsigned t = 0; t < track_count; ++t)
+            if (c.project.tracks[t].engine == EngineKind::Sampler && c.project.tracks[t].used()) { c.select_track(t); break; }
+        auto& p = c.pattern();
+        c.track().levels = true;
+        p.events.clear();
+        c.ui.step_cursor = 0; c.ui.spare_step = -1; c.ui.entry_length = 1;
+        entry_pad(c, 0, 100, true);
+        entry_pad(c, 1, 100, true);
+        entry_wheel(c, 1);
+        const bool both = p.events.size() == 2 && p.events[0].pitch != p.events[1].pitch
+                          && p.events[0].length == 2 * p.q() && p.events[1].length == 2 * p.q();
+        entry_pad(c, 0, 0, false);
+        entry_pad(c, 1, 0, false);
+        c.track().levels = false;
+        c.select_track(0);
+        return both;
+    });
+    check(levels, "16 Levels: the wheel shapes every pitch held");
+    auto button = [&](SurfaceButton which, bool down) { send(button_event(which, down)); };
+    // Roll: Shift while the writing pad is held takes its note back, and the bar the press grew, Free again.
+    const uint32_t bar = with([](Context& c) {
+        c.open(PageId::Roll);
+        auto& p = c.pattern();
+        p.events.clear();
+        p.length = c.project.bar_ticks();
+        p.free = true;
+        c.ui.rec_armed = true;
+        roll_put_caret(p, c.ui, p.length, spare_end(c.project, p, c.track().pattern));
+        c.sync_pattern(c.ui.track, c.track().pattern);
+        return c.project.bar_ticks();
+    });
+    pad(2, true);
+    check(pattern().length == 2 * bar && !pattern().free && pattern().events.size() == 1, "a pad past the end writes and grows the clip");
+    button(SurfaceButton::Shift, true);
+    check(pattern().length == bar && pattern().free && pattern().events.empty(), "Shift takes the note and the growth back");
+    button(SurfaceButton::Shift, false);
+    pad(2, false);
+    with([](Context& c) { c.ui.rec_armed = false; });
+    // Roll: Shift + Minus undoes, Shift + Plus redoes.
+    with([](Context& c) {
+        c.open(PageId::Roll);
+        Binding b; b.kind = Binding::Kind::FeelHumanize; b.min = b.max = 55;
+        c.apply(b, 55);
+        c.close_gesture();
+    });
+    button(SurfaceButton::Shift, true);
+    button(SurfaceButton::Minus, true); button(SurfaceButton::Minus, false);
+    check(pattern().feel.humanize != 55, "Roll: Shift + Minus undoes");
+    button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
+    check(pattern().feel.humanize == 55, "Shift + Plus redoes");
+    button(SurfaceButton::Shift, false);
+    // Step Edit: Shift + wheel walks the caret step's notes, then jumps on past them (a beat at 1/16).
+    with([](Context& c) {
+        c.open(PageId::StepEdit);
+        c.ui.set_step_pads(false);
+        auto& p = c.pattern();
+        p.events.clear();
+        p.length = c.project.bar_ticks();
+        for (uint8_t key : {60, 64}) { Event e; e.key = key; e.length = p.q(); e.velocity = 100; p.add(e); }
+        c.ui.step_cursor = 0; c.ui.spare_step = -1; c.ui.step_event = 0;
+        c.sync_pattern(c.ui.track, c.track().pattern);
+    });
+    auto step_event = [&] { return with([](Context& c) { return unsigned(c.ui.step_event); }); };
+    button(SurfaceButton::Shift, true);
+    wheel(1);
+    check(caret() == 0 && step_event() == 1, "Shift + wheel: the step's next note");
+    wheel(1);
+    check(caret() == 4, "past its last note: a beat on");
+    button(SurfaceButton::Shift, false);
+    return failed;
+}
+
 // The Move's pattern, sequencing and sound jobs (the 2026-12-11 audit, builder A), pressed as the Move sends them:
 // Loop held the whole pattern, Loop Mode's long keys, Delete + a step, a held step one undo step, a note track's step
 // held + pad, Repeat and the arp one rate and never both on, Copy across a kit's banks, Delete and Shift + Delete on
@@ -7470,6 +7623,45 @@ unsigned undo_jobs() {
     check(pattern().events[0].key == 60 && pattern().feel.humanize == 77, "the octave undone");
     undo();
     check(pattern().feel.humanize != 77, "the next undo takes the edit before");
+    {   // Plus: the pads an octave, the cursor with them; Minus held + wheel: the next bar's start, no tap; Plus: the bar before's end
+        auto button = [&](SurfaceButton which, bool down) { shell.surface(button_event(which, down), now += 20); };
+        auto wheel = [&](int delta) { shell.surface(wheel_event(delta), now += 20); };
+        auto state = [&] { return shell.console(now, [](Context& c) {
+            return std::array<int64_t, 3> {c.track().octave, c.ui.roll_key, roll_tick(c.pattern(), c.ui, roll_lane(c.track()))}; }); };
+        const int64_t bar = shell.console(now, [](Context& c) {
+            roll_unmark(c.ui); c.track().octave = 3; c.ui.roll_key = 60; c.ui.step_cursor = 0; c.ui.roll_at = -1;
+            c.pattern().length = 2 * c.project.bar_ticks(c.track().pattern);
+            return int64_t(c.project.bar_ticks(c.track().pattern)); });
+        const int64_t q = pattern().q();
+        button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
+        check(state() == std::array<int64_t, 3> {4, 72, 0}, "Plus: the pads and the cursor an octave up");
+        button(SurfaceButton::Minus, true); wheel(1); button(SurfaceButton::Minus, false);
+        check(state() == std::array<int64_t, 3> {4, 72, bar}, "Minus + wheel: the next bar's start, no octave");
+        button(SurfaceButton::Plus, true); wheel(-1); button(SurfaceButton::Plus, false);
+        check(state() == std::array<int64_t, 3> {4, 72, bar - q}, "Plus + wheel back: the first bar's end, no octave");
+        const int kit = shell.console(now, [](Context& c) {
+            for (unsigned t = 0; t < track_count; ++t)
+                if (c.project.tracks[t].engine == EngineKind::Sampler) { c.select_track(t); break; }
+            c.open(PageId::Roll); c.track().bank = 0; c.ui.roll_key = 40;
+            return int(c.ui.track); });
+        button(SurfaceButton::Plus, true); button(SurfaceButton::Plus, false);
+        check(shell.console(now, [](Context& c) { return c.track().bank == 1 && c.ui.roll_key == 56; }), "a kit: Plus the next bank, the cursor 16 rows up");
+        shell.console(now, [kit](Context& c) { c.project.tracks[size_t(kit)].bank = 0; c.select_track(0); });
+        // Step Edit, Plus held + wheel: back from the first bar to the spare steps' last, on from there to the first bar's end
+        auto caret = [&] { return shell.console(now, [](Context& c) {
+            return std::array<int64_t, 2> {edit_caret(c.ui, c.pattern()), spare_end(c.project, c.pattern(), c.track().pattern)}; }); };
+        shell.console(now, [](Context& c) { c.open(PageId::StepEdit); c.ui.step_cursor = 0; });
+        button(SurfaceButton::Plus, true); wheel(-1);
+        const auto spare = caret();
+        check(spare[0] == spare[1] - 1 && spare[1] * q > 2 * bar, "Step Edit, Plus + wheel back from step 0: the spare steps' last");
+        wheel(1); button(SurfaceButton::Plus, false);
+        check(caret()[0] == (bar - q) / q, "on from the last: the first bar's end");
+        shell.console(now, [bar](Context& c) { c.pattern().length = uint32_t(bar / 2); c.ui.step_cursor = 0; });
+        button(SurfaceButton::Plus, true); wheel(-1); wheel(1); button(SurfaceButton::Plus, false);
+        check(caret()[0] == (bar - q) / q, "a clip shorter than a bar: on from the last, the bar's end in the spare steps");
+        shell.console(now, [bar](Context& c) { c.pattern().length = uint32_t(2 * bar); });
+        shell.console(now, [](Context& c) { c.open(PageId::Roll); });
+    }
     // The console's A on an empty place of Roll writes a note: a step of its own.
     {
         console::Console con(shell);
@@ -10986,6 +11178,7 @@ int move_jobs() {
     failed += plugin_add_steps();
     failed += move_note_fx();
     failed += move_direct();
+    failed += step_entry_jobs();
     failed += move_seq_jobs();
     failed += move_navigation();
     failed += move_layout();
