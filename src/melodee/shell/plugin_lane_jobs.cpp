@@ -84,7 +84,10 @@ void Context::set_plugin_lane(unsigned row, int value, ParamSource source) {
 void Context::set_lane_base(unsigned row, int value) {
     if (row >= plugin_lanes) return;
     lanes.sent.rows[row].base = lanes.user[row].base = int16_t(value);
-    ui.plugin_lanes_shown[row].value = int16_t(value);
+    if (lanes.due[row] && row < project.plugin_lanes.size()) project.plugin_lanes[row].base = int16_t(value); // not the saved one
+    auto& shown = ui.plugin_lanes_shown[row];
+    if (shown.value != value) shown.text[0] = 0; // the text of the value before
+    shown.value = int16_t(value);
     if (!host.set_plugin_base(row, int16_t(value))) lanes.stale = true; // the next map takes it
 }
 
