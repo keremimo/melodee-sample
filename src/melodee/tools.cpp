@@ -9002,6 +9002,9 @@ unsigned plugin_motion_save() {
     std::error_code error;
     fs::remove_all(card, error);
     fs::create_directories(card, error);
+    const char* env = std::getenv("MELODEE_PROJECTS");
+    const std::string env_before = env ? env : "";
+    ::setenv("MELODEE_PROJECTS", card.c_str(), 1); // the store's root: it writes nowhere else
     const Platform platform(card / "sys", card / "proc");
     ProjectStore store;
     r.with([&](Context& c) {
@@ -9015,17 +9018,18 @@ unsigned plugin_motion_save() {
     for (int n = 0; n < 8; ++n) store.service(platform);
     std::ifstream in(card / "Motion.mldp", std::ios::binary);
     const std::vector<uint8_t> bytes {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    r.with([&](Context& c) {
+    r.check(r.with([&](Context& c) {
         auto p = std::make_unique<Project>();
         auto b = std::make_unique<PatternBank>();
         PluginStates states;
         const bool read = load_project(bytes, *p, *b, nullptr, &states).empty();
         if (read) c.switch_to(*p, *b, {}, &states);
         c.store = nullptr;
-        return 0;
-    });
+        return read;
+    }), "the saved project opens");
     r.check(r.wait([&](Context& c) { return !c.lanes.due.any() && r.rack->status(r.entry) == PluginStatus::Ready && r.rack->read(r.target(2)) == 650; }),
             "saved and opened again: the user's value");
+    if (env_before.empty()) ::unsetenv("MELODEE_PROJECTS"); else ::setenv("MELODEE_PROJECTS", env_before.c_str(), 1);
     fs::remove_all(card, error);
 
     const auto split = r.with([&](Context& c) {
