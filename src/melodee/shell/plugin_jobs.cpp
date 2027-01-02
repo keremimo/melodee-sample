@@ -93,12 +93,15 @@ void Context::split_shared_plugins() {
         return from.same_param(to) && from.entry < max_plugins
                && std::any_of(moved_lanes.begin(), moved_lanes.end(), [&](const auto& m) { return m[from.entry] == to.entry; });
     };
+    bool mapped = false;
     for (size_t row = 0; row < project.plugin_lanes.size() && row < plugin_lanes; ++row) {
         auto& lane = project.plugin_lanes[row];
         for (size_t from = 0; from < rows && from < plugin_lanes; ++from)
             if (cloned(project.plugin_lanes[from], lane)) {
+                if (!mapped) plugin_lanes_map(); // a preset the source loaded since the last map: its values
+                mapped = true;
                 lane.base = lanes.user[from].resolved() ? lanes.user[from].base : project.plugin_lanes[from].base;
-                if (lane.base >= 0) lanes.due.set(row);
+                if (lane.base >= 0) { lanes.due.set(row); lanes.stale = true; }
                 break;
             }
     }
