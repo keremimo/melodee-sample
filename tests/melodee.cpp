@@ -13478,6 +13478,10 @@ void midi_tracks_p4() {
         CHECK(midi_port_count(ui, d) == 5 && midi_port_index(ui, d) == 3); // External, USB-C, TR-8S, Minilogue XD (offline), All USB
         bool offline = false;
         CHECK(midi_port_text(ui, d, 3, &offline) == "Minilogue XD" && offline && midi_port_text(ui, d, 2) == "TR-8S" && midi_port_text(ui, d, 4) == "All USB");
+        // A name longer than the 31 characters kept: that port still, no other.
+        const std::string keystep = "Arturia KeyStep 37 / Arturia KeyStep 37 MIDI 1";
+        std::snprintf(d.midi.device, sizeof(d.midi.device), "%s", keystep.c_str());
+        CHECK(device_is(keystep, d.midi.device) && !device_is("Arturia KeyStep 37", d.midi.device) && !device_is(keystep, ""));
     }
     auto host = std::make_unique<EngineHost>();
     host->load(*project, *bank);

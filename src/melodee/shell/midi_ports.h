@@ -11,6 +11,11 @@
 // last saw (UiState::usb_devices, sysex_names). Pure: the cards and the shell share them.
 namespace melodee {
 
+// Whether a port is the device a track names: Track::midi.device and UiState::usb_devices keep 31 characters of a
+// longer name, so those are compared.
+inline bool device_is(const std::string& port_name, const char* device) {
+    return device[0] && std::strncmp(port_name.c_str(), device, sizeof(MidiDevice::device) - 1) == 0;
+}
 // External, USB-C, each USB device connected (by name), a device chosen that is not there now (OFFLINE), All USB.
 inline bool midi_device_listed(const UiState& ui, const char* name) {
     for (unsigned n = 0; n < ui.usb_device_count; ++n) if (std::strcmp(ui.usb_devices[n].data(), name) == 0) return true;
