@@ -2431,7 +2431,8 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
         }
     }
     int index = -1;
-    if (!plugins->write(target, value, &index)) return false;
+    uint32_t turn = 0;
+    if (!plugins->write(target, value, &index, by_hand ? &turn : nullptr)) return false;
     if (step) step->after = int16_t(value);
     auto& panel = ui.plugin_panel;
     if (panel.entry == target.entry) {
@@ -2441,7 +2442,6 @@ bool Context::set_plugin_param(const PluginParamTarget& target, int value, Param
     dirty = true; // the cards read it back at the panel's next tick
     const int lane_value = lane_of_card(value);
     if (row >= 0) set_lane_base(unsigned(row), lane_value);
-    const uint32_t turn = by_hand ? lane_turn() : 0;
     if (row >= 0 && by_hand) lanes.turned[size_t(row)] = turn;
     // Recorded into the selected track's pattern; a controller's or mapping's turn only when it is the plug-in's track.
     const bool mapped = source == ParamSource::Controller || source == ParamSource::Mapping;

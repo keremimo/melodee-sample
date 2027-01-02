@@ -13,10 +13,13 @@
 #include <clap/clap.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -293,9 +296,15 @@ int main(int argc, char** argv) {
         gain->setPresets(its);
         double seconds = -1;
         CHECK(gain->getTailLengthSeconds() == 0 && !gain->takeTailChange(seconds));
-        gain->setCurrentProgram(0);
-        CHECK(gain->wantsProcess());
-        run(*gain);
+        auto* amount = param(*gain, "Gain");
+        gain->setCurrentProgram(0); // taken at its next block
+        CHECK(gain->wantsProcess() && amount && std::abs(amount->getValue() - 0.5f) < 1e-4f);
+        std::atomic<bool> done {false};
+        std::thread audio([&] { while (!done) { run(*gain); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } });
+        gain->awaitPreset(1000);
+        done = true;
+        audio.join();
+        CHECK(amount && std::abs(amount->getValue() - 0.75f) < 1e-4f); // read after it
         CHECK(gain->takeTailChange(seconds) && seconds == 2);
         CHECK(!gain->takeTailChange(seconds));
         gain->setCurrentProgram(1);

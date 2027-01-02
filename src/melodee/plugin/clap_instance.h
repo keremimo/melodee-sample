@@ -127,6 +127,9 @@ public:
     int getNumPrograms() override;                      // its presets (1 with none, as JUCE has it)
     int getCurrentProgram() override;                   // the one loaded here last (0 none yet)
     void setCurrentProgram (int) override;              // loads that preset, again if it is the one loaded
+    // Rack's thread, after setCurrentProgram(): its values read again once two blocks have run since (the first may
+    // have begun before it), for a plug-in that takes the preset at its next block (Surge XT); `milliseconds` at most.
+    void awaitPreset (int milliseconds);
     const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
     void getStateInformation (juce::MemoryBlock&) override;
@@ -200,6 +203,7 @@ private:
     std::array<Started, 128> started {};
     uint32_t sentFrames = 0;
     bool blockRan = false;
+    std::atomic<uint32_t> processed { 0 }; // blocks run (awaitPreset())
 };
 
 } // namespace melodee

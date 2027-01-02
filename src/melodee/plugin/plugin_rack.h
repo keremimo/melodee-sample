@@ -123,8 +123,9 @@ public:
     // plugin_index_slot + index); false when none.
     bool target(unsigned entry, unsigned slot, PluginParamTarget& out);
     // Context::set_plugin_param's write, 0..plugin_param_max: found again by its id where the index no longer holds
-    // it; `written` the index it found. False when gone or another generation's (`target.generation` 0: any).
-    bool write(const PluginParamTarget& target, int value, int* written = nullptr);
+    // it; `written` the index it found, `turn` its place (lane_turn()). False when gone or another generation's
+    // (`target.generation` 0: any).
+    bool write(const PluginParamTarget& target, int value, int* written = nullptr, uint32_t* turn = nullptr);
     // Its value now (a Motion value waiting for its next block included), 0..plugin_param_max; -1 when gone.
     int read(const PluginParamTarget& target);
 

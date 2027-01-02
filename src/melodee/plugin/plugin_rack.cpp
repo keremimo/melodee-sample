@@ -1289,7 +1289,7 @@ static int param_of(PluginHandle& h, const PluginParamTarget& target) {
     return index >= 0 && index < params.size() ? index : -1;
 }
 
-bool PluginRack::write(const PluginParamTarget& target, int value, int* written) {
+bool PluginRack::write(const PluginParamTarget& target, int value, int* written, uint32_t* turn) {
     std::lock_guard<std::mutex> held(lock);
     auto* h = live_ready(target.entry);
     if (!h || (target.generation && h->generation != target.generation)) return false;
@@ -1297,6 +1297,7 @@ bool PluginRack::write(const PluginParamTarget& target, int value, int* written)
     if (index < 0) return false;
     h->set_by_hand(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
     if (written) *written = index;
+    if (turn) *turn = lane_turn();
     return true;
 }
 
@@ -1670,8 +1671,16 @@ void PluginRack::switch_program(unsigned entry, uint32_t generation, int program
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
         }
         instance->setCurrentProgram(program);
+        if (auto* clap = dynamic_cast<ClapInstance*>(instance)) clap->awaitPreset(100);
     }
-    std::vector<float> values; // what it left, for the Motion lanes' user values (lane_targets())
+    // What it left, for the Motion lanes' user values (lane_targets()). Its place taken under the lock, as a hand
+    // turn's (write()), before the values are read: a turn placed after it was made after they were.
+    uint32_t at = 0;
+    {
+        std::lock_guard<std::mutex> held(lock);
+        at = lane_turn();
+    }
+    std::vector<float> values;
     for (auto* p : instance->getParameters()) values.push_back(p->getValue());
     {
         std::lock_guard<std::mutex> held(lock);
@@ -1680,7 +1689,7 @@ void PluginRack::switch_program(unsigned entry, uint32_t generation, int program
             e.live->switching = std::any_of(jobs.begin(), jobs.end(), [&](const Job& j) { return j.kind == Job::Kind::Program && j.entry == entry; });
             e.live->preset_values = std::move(values);
             ++e.live->presets;
-            e.live->preset_at = lane_turn();
+            e.live->preset_at = at;
         }
     }
     changed();
