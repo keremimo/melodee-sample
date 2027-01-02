@@ -104,6 +104,12 @@ void Context::set_lane_base(unsigned row, int value) {
     if (!host.set_plugin_base(row, int16_t(value))) lanes.stale = true; // the next map takes it
 }
 
+int Context::plugin_lane_base(int lane, int otherwise) const {
+    if (lane < 0 || !is_plugin_lane(lane_param(lane))) return otherwise;
+    const unsigned row = plugin_lane_row(lane_param(lane), lane_pad(lane));
+    return row < plugin_lanes && lanes.sent.rows[row].resolved() ? lanes.sent.rows[row].base : otherwise;
+}
+
 uint32_t Context::lane_turn() { return plugins ? plugins->lane_turn() : 0; }
 
 void Context::forget_plugin_bases(unsigned entry) {

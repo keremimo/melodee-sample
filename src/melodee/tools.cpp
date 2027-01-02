@@ -8883,6 +8883,16 @@ unsigned plugin_motion_fader() {
     r.check(r.wait([](Context& c) { return c.lanes.sent.rows[0].resolved(); }), "its row found");
     r.with([](Context& c) { fader_move(c, 64, false); return 0; });
     r.check(std::abs(r.rack->read(r.target(3)) - 504) <= 8, "Pickup: the fader at the lane's value moves it");
+
+    // MOD's ADD on a card with no lane: a macro from the plug-in's value.
+    const auto macro = r.with([&](Context& c) {
+        c.apply({Binding::Kind::PluginParam, plugin_binding(r.entry, plugin_index_slot + 4), 0, plugin_param_max, 0}, 700);
+        c.close_gesture();
+        c.ui.mod_view = 1;
+        mod_add(c);
+        return c.project.macros[c.ui.macro_index % macro_count].targets[c.ui.macro_target % macro_targets];
+    });
+    r.check(macro.used() && macro.low == lane_of_card(700), "MOD's ADD making a lane: the macro from the plug-in's value");
     return r.failed;
 }
 

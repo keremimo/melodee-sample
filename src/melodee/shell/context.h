@@ -576,6 +576,7 @@ public:
     void set_plugin_lane(unsigned row, int value, ParamSource source = ParamSource::Card); // its card turned, 0..plugin_lane_max
     int plugin_owner(unsigned entry) const;        // the track whose sound holds the entry, -1 a bus's or the master's
     void set_lane_base(unsigned row, int value);   // a row's user value, 0..plugin_lane_max
+    int plugin_lane_base(int lane, int otherwise) const; // a plug-in lane's user value (lanes.sent), else `otherwise`
     uint32_t lane_turn();                          // a hand turn's place (PluginRack::lane_turn()), 0 no rack
     void forget_plugin_bases(unsigned entry);      // its plug-in opened at a state undo or redo gave: that state's values
     void keep_plugin_bases();                      // each row's user value into the project, for a save or a print
