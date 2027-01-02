@@ -537,6 +537,10 @@ unsigned roll_script() {
         expect(roll_tick(c.pattern(), ui, lane) == at + was + 3 * q, "the last let go: the cursor past the longest");
         c.close_gesture();
         expect(c.edits.size() == edits + 1, "one undo step");
+        c.undo();
+        expect(notes() == had, "undone: the chord gone");
+        c.redo();
+        expect(length(6) == was + 2 * q && length(7) == was + 3 * q, "redone: as the last pad left it");
     }
     tap(B::SeqRecord);
     std::printf("MELODEE_MONKEY roll script: %u checks, %u failed\n", checked, failed);

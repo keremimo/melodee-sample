@@ -1015,7 +1015,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
     if (card_owns_controls(ui_)) { // the pads only play the selected track's sound
         if (down) ui_.held_pads |= 1u << pad; else ui_.held_pads &= ~(1u << pad);
         context_.play_pad(pad, down ? ui_.settings.velocity(velocity) : 0, down);
-        if (!down) { end_entry(); roll_let_go(ui_, pad % 16); } // card mode skips the release net below
+        if (!down) { end_entry(); roll_let_go(ui_, pad % 16); context_.close_hold(pad); } // card mode skips the release net below
         return;
     }
     if (!down) {

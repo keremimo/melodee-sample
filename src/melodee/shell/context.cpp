@@ -2616,7 +2616,7 @@ void Context::flush_usage() {
 void Context::undo() {
     end_take();                             // a Chop take is the step undone, whole
     close_gesture();                        // a pot's turns just made are the step undone
-    close_hold(hold.pad);                   // so is a held pad's note
+    end_hold();                             // so is a held pad's note
     if (ui.recording) set_recording(false); // a take in progress ends, and is the edit undone
     if (const Edit* last = edits.last(); last && last->swap_a >= 0) // a track move waits for a take that hears it
         if (auto why = swap_waits(*this, unsigned(last->swap_a), unsigned(last->swap_b)); !why.empty()) { notice(ui::Icon::Ban, why); return; } // swap_waits(): a take uses the track
@@ -2632,7 +2632,7 @@ void Context::undo() {
 
 void Context::redo() {
     close_gesture();
-    close_hold(hold.pad);
+    end_hold();
     if (ui.recording) return; // a take in progress would be lost under it
     if (const Edit* next = edits.next(); next && next->swap_a >= 0)
         if (auto why = swap_waits(*this, unsigned(next->swap_a), unsigned(next->swap_b)); !why.empty()) { notice(ui::Icon::Ban, why); return; } // swap_waits(): a take uses the track
