@@ -478,9 +478,9 @@ void Shell::press(Button b, bool pressed) {
     }
     if ((b == Button::Minus || b == Button::Plus) && !pressed && edit_nudge.way && (b == Button::Plus) == (edit_nudge.way > 0)) {
         const int way = edit_nudge.way;
-        const bool tap = !edit_nudge.used && !ui.shift;
+        const bool tap = !edit_nudge.used && !ui.shift && ui.page == edit_nudge.page && ui.track == edit_nudge.track && nudge_held(ui);
         edit_nudge = {};
-        if (tap && (ui.page == PageId::Roll || ui.page == PageId::StepEdit)) page_spec(ui.page).nudge(context_, way);
+        if (tap) page_spec(ui.page).nudge(context_, way);
         return;
     }
     if (b == Button::Play && !pressed && ui.fill) context_.fill(false); // Fill lasts while Play is held
@@ -762,7 +762,7 @@ void Shell::press(Button b, bool pressed) {
         else if (record_track_keys()) context_.record_octave(-1); // the source track's pads, while they play
         else if (pad_bank_move(context_, -1)) {}
         else if (ui.page == PageId::Mixer) mixer_view_press(mixer_view, -1, context_.now); // a tap nudges as it is let go; held, the strips
-        else if (nudge_held(ui)) edit_nudge = {-1, false}; // Roll, Step Edit: a tap as it is let go; held, the wheel a bar
+        else if (nudge_held(ui)) edit_nudge = {-1, false, ui.page, ui.track}; // Roll, Step Edit: a tap as it is let go; held, the wheel a bar
         else page.nudge(context_, -1);
         break;
     case Button::Plus:
@@ -773,7 +773,7 @@ void Shell::press(Button b, bool pressed) {
         else if (record_track_keys()) context_.record_octave(1);
         else if (pad_bank_move(context_, 1)) {}
         else if (ui.page == PageId::Mixer) mixer_view_press(mixer_view, 1, context_.now); // held, the card
-        else if (nudge_held(ui)) edit_nudge = {1, false};
+        else if (nudge_held(ui)) edit_nudge = {1, false, ui.page, ui.track};
         else page.nudge(context_, 1);
         break;
     // The pads the tracks (Pad Bank held, a track move or copy): B2 MOVE, B3 COPY, B1 back (shell/pad_bank.h).
