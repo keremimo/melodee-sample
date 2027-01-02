@@ -1375,6 +1375,7 @@ private:
     unsigned tap_count = 0;
     void record(int key, int velocity, int cutoff = -1, uint8_t flags = 0); // cutoff: 16 Levels Filter's, kept with the note (roadmap P3); flags: the note's (step_tuned)
     void record_release(int key);
+    void held_end(unsigned track, int key);
     Event* held_event(Pattern& p, const Held& h) const;
     uint32_t held_length(const Held& h, uint64_t ns) const;
     std::array<std::bitset<128>, track_count> pressure_taken {}; // keys whose PRESSURE lane took a press above none

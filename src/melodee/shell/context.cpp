@@ -824,8 +824,13 @@ void Context::record_release(int key) {
         pressure_taken[ui.track % track_count].reset(size_t(key));
         record_motion(motion_lane(motion_pressure, unsigned(key)), 0);
     }
+    held_end(ui.track, key);
+}
+
+// The take's note `key` wrote on `track`, let go (or stopped by Note Repeat or the arp): as long as it was held.
+void Context::held_end(unsigned track, int key) {
     for (auto& h : held_notes) {
-        if (h.key != key || h.track % track_count != ui.track % track_count) continue; // the same key on another track is its own
+        if (h.key != key || h.track % track_count != track % track_count) continue; // the same key on another track is its own
         auto& p = patterns.at[h.track % track_count][h.pattern % pattern_count];
         if (Event* e = held_event(p, h)) {
             e->length = held_length(h, hit_ns);
@@ -3152,7 +3157,7 @@ void Context::set_arp(unsigned track, bool on) {
     t.arp = on;
     // Notes the pads hold on that track stop; the arp starts with what is pressed next.
     for (unsigned p = 0; p < pad_keys.size(); ++p)
-        if (pad_track[p] == n) for (auto& k : pad_keys[p]) if (k >= 0) { note(n, k, 0); k = -1; }
+        if (pad_track[p] == n) for (auto& k : pad_keys[p]) if (k >= 0) { note(n, k, 0); held_end(n, k); k = -1; }
     if (on) {
         send({Type::Arp, n, 0, 1, t.arp_mode}); send({Type::Arp, n, 0, 2, t.arp_rate});
         send({Type::Arp, n, 0, 3, int16_t(t.engine == EngineKind::Sampler ? 1 : t.arp_octaves)}); // a kit repeats its pad
@@ -3167,7 +3172,7 @@ void Context::set_repeat(unsigned track, bool on) {
     t.repeat = on;
     // Notes the pads hold on that track stop; Note Repeat starts with what is pressed next.
     for (unsigned p = 0; p < pad_keys.size(); ++p)
-        if (pad_track[p] == n) for (auto& k : pad_keys[p]) if (k >= 0) { note(n, k, 0); k = -1; }
+        if (pad_track[p] == n) for (auto& k : pad_keys[p]) if (k >= 0) { note(n, k, 0); held_end(n, k); k = -1; }
     if (on) {
         send({Type::Repeat, n, 0, 2, t.repeat_rate});
         send({Type::Repeat, n, 0, 5, int16_t(ui.settings.repeats_by_pressure())}); // Settings > PADS: Repeat velocity
