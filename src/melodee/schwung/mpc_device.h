@@ -25,7 +25,7 @@
 // folder linked to the card.
 namespace schwung {
 
-constexpr const char* run_folder = "/run/melodee-schwung"; // MELODEE_SCHWUNG_RUN in the tests
+constexpr const char* run_folder = "/run/melodee-schwung"; // MELODEE_SCHWUNG_RUN in the tests and a host build
 // What /data/UserData is made in a module's code: as long as it (14 bytes), in RAM, a link to the view.
 constexpr const char* user_data_alias_at = "/run/melodee-d";
 static_assert(std::char_traits<char>::length(user_data_alias_at) == std::char_traits<char>::length(user_data_at));
@@ -70,7 +70,7 @@ inline bool fits_in_memory(const std::string& folder, uintmax_t bytes) {
 bool use_mpc();
 // The view, in RAM.
 std::string view_folder();
-// user_data_alias_at, or MELODEE_SCHWUNG_ALIAS in the tests (as long as user_data_at; else user_data_alias_at).
+// user_data_alias_at, or MELODEE_SCHWUNG_ALIAS in the tests and a host build (as long as user_data_at; else user_data_alias_at).
 const char* user_data_alias();
 // One thread, each time it changes (the manager's, manager.h set_view(), where it runs; else the service thread): the
 // card's top folder, empty with no card or the card lent. The view's

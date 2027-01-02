@@ -311,7 +311,12 @@ class PeerTests(unittest.TestCase):
         web = body("void MelodeeApp::web_service(")
         self.assertLess(web.index("usb_lease()"), web.index("web.start("))
         self.assertIn("usb_lease()", body("void MelodeeApp::modules_service("))
-        self.assertEqual(melodee.count("only_from("), 1)
+        # A host build's rule, the PIN for everyone, replaces the lease's before the page opens.
+        host = web[web.index("#ifdef HOST_BUILD"):web.index("#endif")]
+        self.assertIn("web.only_from(", host)
+        self.assertIn("web.use_access(&page_access)", host)
+        self.assertLess(web.index("usb_lease()"), web.index("#ifdef HOST_BUILD"))
+        self.assertLess(web.index("#endif"), web.index("web.start("))
 
 if __name__ == "__main__":
     unittest.main()

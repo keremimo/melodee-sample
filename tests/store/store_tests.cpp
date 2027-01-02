@@ -201,9 +201,9 @@ void test_list() {
     const auto good = shop.plugin("good"), echo = shop.plugin("echo"), chain = shop.plugin("chain");
     CHECK(good.name == "Good" && good.description == "A synth" && good.author == "Tests" && good.type == "sound_generator" && good.subcategory.empty());
     CHECK(good.latest == "1.0.0" && good.in_catalog && !good.installed && !good.update && !good.takes_all && good.installed_version.empty() && good.folder.empty());
-    CHECK(good.support == schwung::Support::Yes && good.requires.empty() && good.needs.empty());
+    CHECK(good.support == schwung::Support::Yes && good.requires_text.empty() && good.needs.empty());
     CHECK(echo.type == "audio_fx" && echo.subcategory == "Group");
-    CHECK(chain.needs == std::vector<std::string> {"good"} && chain.requires.empty()); // "good, some text"
+    CHECK(chain.needs == std::vector<std::string> {"good"} && chain.requires_text.empty()); // "good, some text"
     CHECK(shop.plugin("self").needs.empty() && shop.plugin("ring-a").needs == std::vector<std::string> {"ring-b"});
     // Kept: not fetched again by looking, only when asked.
     const int before = asked("/files/plugins.json");

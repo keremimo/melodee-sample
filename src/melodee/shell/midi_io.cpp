@@ -9,6 +9,7 @@
 #include "melodee/shell/context.h"
 #include "melodee/shell/input_route.h"
 #include "melodee/shell/midi_config_rows.h"
+#include "melodee/shell/midi_ports.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/scale_keys.h"
 #include "melodee/shell/step_edit.h"
@@ -46,6 +47,17 @@ MidiPacket packet_of(const juce::MidiMessage& m) {
     p.size = unsigned(std::min<int>(m.getRawDataSize(), int(p.bytes.size())));
     std::copy(m.getRawData(), m.getRawData() + p.size, p.bytes.begin());
     return p;
+}
+
+// A host build's ports (MidiPortInfo::host) count as every class: no jacks or USB-C gadget tell them apart.
+bool is_port(MidiPort which, const MidiPortInfo& port) {
+    return port.host ? !port.surface : port_is(which, port.driver, port.surface);
+}
+bool is_dest(MidiDest dest, MidiPort config, const MidiPortInfo& port) {
+    return port.host ? !port.surface : dest_is(dest, config, port.driver, port.surface);
+}
+bool hears(TrackMidiIn in, const MidiPortInfo& port) {
+    return port.host ? !port.surface : track_hears(in, port.driver, port.surface);
 }
 } // namespace
 
@@ -151,13 +163,13 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     if (!packet.size || port.surface) return;
     // MIDI Config's port leads the selected track, the clocks, Thru and program changes; a track with a channel of its
     // own listens on its own input (Track::midi_in); Remote listens everywhere.
-    const bool config_port = port_is(config.port, port.driver, port.surface);
+    const bool config_port = is_port(config.port, port);
     const bool channel_message = packet.size <= 3 && packet.bytes[0] >= 0x80 && packet.bytes[0] < 0xf0;
     uint16_t heard = 0;
     std::array<uint8_t, track_count> own {};
     for (unsigned t = 0; t < track_count; ++t) {
         own[t] = stock_controls() ? 0 : c.project.tracks[t].midi_channel; // the stock app: no track channels
-        if (own[t] && track_hears(c.project.tracks[t].midi_in, port.driver, port.surface)) heard = uint16_t(heard | 1u << t);
+        if (own[t] && hears(c.project.tracks[t].midi_in, port)) heard = uint16_t(heard | 1u << t);
     }
     juce::MidiMessage m(packet.bytes.data(), int(packet.size));
     // The preset knob and Learn (shell/program_in.h): heard from any port, as Remote is, and not passed on.
@@ -186,7 +198,11 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
         for (unsigned t = 0; t < track_count; ++t) {
             const auto& tr = c.project.tracks[t];
             if (!((tracks >> t) & 1) || tr.engine != EngineKind::Midi) continue;
-            bool back = dest_is(midi_track::dest_of(tr.params[midi_track::Port]), config.port, port.driver, port.surface) &&
+            // A USB device by its name: that device alone, when it is there; missing, every USB output (send_all()).
+            const MidiDest dest = midi_track::dest_of(tr.params[midi_track::Port]);
+            const bool named = dest == MidiDest::UsbDevice && tr.midi.device[0] && midi_device_listed(c.ui, tr.midi.device);
+            bool back = (named ? device_is(port.name, tr.midi.device)
+                               : is_dest(dest == MidiDest::UsbDevice ? MidiDest::AllUsb : dest, config.port, port)) &&
                         m.getChannel() == tr.params[midi_track::Channel];
             if (!back) echo = uint16_t(echo | 1u << t); else echo_guarded.fetch_add(1, std::memory_order_relaxed);
         }
@@ -531,14 +547,14 @@ bool MidiIo::send_all(Context& c, MidiOutput& out, const MidiPacket& packet, Mid
     if (dest == MidiDest::UsbDevice && track >= 0 && track < int(track_count)) { // roadmap P4 (M4): the device by its name
         const char* name = c.project.tracks[size_t(track)].midi.device;
         for (const auto& port : out.ports())
-            if (port.output && !port.surface && name[0] && port.name == name) sent |= out.send(port.address, packet);
+            if (port.output && !port.surface && device_is(port.name, name)) sent |= out.send(port.address, packet);
         uint32_t bit = 1u << track, was = offline_tracks.load(std::memory_order_relaxed);
         offline_tracks.store(sent ? was & ~bit : was | bit, std::memory_order_relaxed);
         if (!sent) dest = MidiDest::AllUsb; // not there: every USB output until it comes back (Kerem)
     }
     if (!sent)
         for (const auto& port : out.ports())
-            if (port.output && dest_is(dest, config.port, port.driver, port.surface)) sent |= out.send(port.address, packet);
+            if (port.output && is_dest(dest, config.port, port)) sent |= out.send(port.address, packet);
     if (!sent) return false;
     outs.fetch_add(1, std::memory_order_relaxed); c.ui.midi_out_at = c.now;
     if (dest == MidiDest::Config) return true;

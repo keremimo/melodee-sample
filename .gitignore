@@ -1,4 +1,6 @@
 build/
+build-host/
+cmake-build-*/
 .local/
 __pycache__/
 *.py[cod]

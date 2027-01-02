@@ -123,8 +123,9 @@ public:
     // device at their rate and buffer at once. The service thread reads the same file again later.
     void start_settings(const std::string& text);
 
-    // Service thread: Power was pressed. MIDI thread acts on it in lights(). `asked`: by a device whose power key asks
-    // to shut down (Ableton Move): the sheet asks so, its push on POWER OFF (the device's yes), Back staying.
+    // Any thread (atomics only): Power was pressed. MIDI thread acts on it in lights(). `asked`: by a device whose
+    // power key asks to shut down (Ableton Move): the sheet asks so, its push on POWER OFF (the device's yes), Back
+    // staying.
     void power_pressed(bool asked = false) {
         power_asked.store(asked, std::memory_order_relaxed);
         power.fetch_add(1, std::memory_order_relaxed);

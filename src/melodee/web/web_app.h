@@ -37,7 +37,8 @@
 // its own there) the tab is in no menu.
 namespace melodee::web {
 
-// Port 80, which the stock web server gives up while Melodee runs (melodee_app.cpp); 8080 when it is held.
+// Port 80, which the stock web server gives up while Melodee runs (melodee_app.cpp); 8080 when it is held; on a host
+// build, any free port when both are.
 constexpr uint16_t port = 80, spare_port = 8080;
 
 // What the page shows, from the service thread.
@@ -68,6 +69,7 @@ public:
     ~WebApp() { stop(); }
     bool start(std::string& error);
     void stop(); // a wait for the service thread's check ends at once
+    uint16_t listening_port() const { return server.port(); } // while it runs
     // Service thread, every pass.
     void publish(const Facts& facts);
     bool take_rescan() { return rescan.exchange(false); } // an update zip came: check the card again now

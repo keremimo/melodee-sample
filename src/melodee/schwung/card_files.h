@@ -65,10 +65,14 @@ inline bool write_whole_at(int folder, const std::string& name, const std::strin
 }
 
 // Whether the folder `at` (opened) is the top of a mount of its own: a card's, not the folder it was mounted on, which
-// is what is left there when the card goes (the MPC's own storage).
-inline bool mount_of_its_own(int at) {
+// is what is left there when the card goes (the MPC's own storage). On a host build --sd-card-root is any folder.
+inline bool mount_of_its_own([[maybe_unused]] int at) {
+#ifdef HOST_BUILD
+    return true;
+#else
     struct stat self {}, above {};
     return ::fstat(at, &self) == 0 && ::fstatat(at, "..", &above, 0) == 0 && self.st_dev != above.st_dev;
+#endif
 }
 
 // The folder `parts` lead to below the folder `at` (opened: the card's top `top`; closed here), opened; each made where

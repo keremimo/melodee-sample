@@ -170,6 +170,24 @@ cd melodee-sample
 `./build.sh` builds `build/melodee`, then runs the tests, a sound
 self-test, a monkey test and the page previews (`build/melodee-preview/`).
 
+To build and run it on a desktop Linux host (x86_64 or aarch64) instead, in a
+GTK or Qt window, with the host's audio and ALSA sequencer MIDI:
+
+```sh
+./build-host.sh
+./build-host/melodee --sd-card-root /path/to/card
+```
+
+[base/docs/APPS.md](base/docs/APPS.md#running-on-a-desktop-host) has the
+window, its keys, the options and the packages it needs.
+
+- The web page listens on loopback only, at `http://localhost:8080` (port 80
+  where allowed), or any free port when both are taken, and asks for the PIN
+  that Settings, SYSTEM, NETWORK shows with its address.
+- Closing the window opens the Exit sheet.
+- Every ALSA MIDI port counts as each of the MPC's MIDI ports: MIDI out goes
+  to all of them.
+
 | Path | Contents |
 | --- | --- |
 | `src/melodee/` | The app: model, engines, pages, shell, design system |

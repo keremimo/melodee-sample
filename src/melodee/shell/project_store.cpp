@@ -663,25 +663,16 @@ void ProjectStore::publish_message(const std::string& message) {
     changes.fetch_add(1, std::memory_order_release);
 }
 
-namespace {
-// The first card among the mounts, or null.
-const StorageSpace* first_card(const std::vector<StorageSpace>& storage) {
-    for (const auto& space : storage)
-        if (card_mount(space.path)) return &space;
-    return nullptr;
-}
-} // namespace
-
 std::string ProjectStore::projects_root(const std::vector<StorageSpace>& storage) {
     if (const char* forced = std::getenv("MELODEE_PROJECTS")) return forced;
-    const StorageSpace* card = first_card(storage);
-    return card ? card->path + "/Melodee/Projects" : std::string();
+    const std::string card = card_top(storage);
+    return card.empty() ? std::string() : card + "/Melodee/Projects";
 }
 
 std::string ProjectStore::own_root(const std::vector<StorageSpace>& storage) {
     if (const char* forced = std::getenv("MELODEE_PROJECTS")) return fs::path(forced).parent_path().string();
-    const StorageSpace* card = first_card(storage);
-    return card ? card->path + "/" + app_profile().card_folder : std::string();
+    const std::string card = card_top(storage);
+    return card.empty() ? std::string() : card + "/" + app_profile().card_folder;
 }
 
 ProjectStore::SettingsFile ProjectStore::read_settings_file(const std::string& root) {
@@ -714,9 +705,9 @@ void ProjectStore::service(const Platform& platform) {
     if (++ticks % 600 == 1) {
         auto storage = platform.storage();
         std::string found = projects_root(storage);
-        const StorageSpace* card = first_card(storage);
-        uint64_t free_bytes = card ? card->free_bytes : 0;
-        if (card && stock_knob_fx()) stock_vst2_scan(card->path); // the card's VST2 effects, before a project names one
+        const StorageSpace card = card_space(storage);
+        uint64_t free_bytes = card.free_bytes;
+        if (!card.path.empty() && stock_knob_fx()) stock_vst2_scan(card.path); // the card's VST2 effects, before a project names one
         if (found != root) {
             root = found;
             own = own_root(storage);

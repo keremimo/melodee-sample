@@ -10,7 +10,7 @@ APP_SOURCES := $(wildcard src/*.cpp src/*/*.cpp src/*/*/*.cpp)
 # An app built from Melodee's code in its own repository (sample-purist), with
 # this repository as a submodule: its Makefile runs make here with APP_DIR (its
 # checkout) and APP_NAME. Its src/*.cpp and src/*/*.cpp take the place of
-# src/main.cpp, built into build/obj/app/; the binary is
+# src/main.cpp, built into $(OBJDIR)/app/; the binary is
 # $(APP_DIR)/build/$(APP_NAME). Unset, the build is Melodee's.
 ifdef APP_DIR
 APP_NAME ?= app
@@ -20,24 +20,24 @@ APP_OWN := $(wildcard $(APP_DIR)/src/*.cpp $(APP_DIR)/src/*/*.cpp)
 endif
 include base/base.mk
 ifdef APP_DIR
-APP_OWN_OBJECTS := $(patsubst $(APP_DIR)/src/%.cpp,build/obj/app/%.o,$(APP_OWN))
+APP_OWN_OBJECTS := $(patsubst $(APP_DIR)/src/%.cpp,$(OBJDIR)/app/%.o,$(APP_OWN))
 OBJECTS += $(APP_OWN_OBJECTS)
 $(TARGET): $(APP_OWN_OBJECTS)
-build/obj/app/%.o: $(APP_DIR)/src/%.cpp
+$(OBJDIR)/app/%.o: $(APP_DIR)/src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) -I$(APP_DIR)/src $(CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
 -include $(APP_OWN_OBJECTS:.o=.d)
 endif
 
-# The core's objects sit beside Melodee's own in build/obj/melodee/, as
+# The core's objects sit beside Melodee's own in $(OBJDIR)/melodee/, as
 # when they lived in src/ (layout test: no file in both).
 CORE := core
 include core/core.mk
-CORE_OBJECTS := $(patsubst core/src/%.cpp,build/obj/%.o,$(CORE_SOURCES))
+CORE_OBJECTS := $(patsubst core/src/%.cpp,$(OBJDIR)/%.o,$(CORE_SOURCES))
 OBJECTS += $(CORE_OBJECTS)
 $(TARGET): $(CORE_OBJECTS)
 CPPFLAGS += $(CORE_CPPFLAGS)
-build/obj/%.o: core/src/%.cpp
+$(OBJDIR)/%.o: core/src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
 # An object built before the core moved to core/ names its source in src/:
@@ -46,17 +46,17 @@ STALE := $(shell grep -lsE '(^|[ :])src/[^ ]*\.cpp' $(CORE_OBJECTS:.o=.d))
 $(foreach d,$(STALE),$(shell rm -f $(d) $(d:.d=.o)))
 -include $(CORE_OBJECTS:.o=.d)
 # The stock app's code as ported (core.mk's CORE_STOCK_SOURCES) with its own flags.
-CORE_STOCK_OBJECTS := $(patsubst core/src/%.cpp,build/obj/%.o,$(CORE_STOCK_SOURCES))
+CORE_STOCK_OBJECTS := $(patsubst core/src/%.cpp,$(OBJDIR)/%.o,$(CORE_STOCK_SOURCES))
 $(CORE_STOCK_OBJECTS): CXXFLAGS += $(CORE_STOCK_FLAGS)
 $(CORE_STOCK_OBJECTS): core/core.mk
 
 # The plug-in SDK's host library (sdk/sample-plugin-sdk/host/src: the companion screens' process and sessions), built
 # as Melodee's own sources.
 SDK_SOURCES := $(wildcard sdk/sample-plugin-sdk/host/src/*.cpp)
-SDK_OBJECTS := $(patsubst sdk/sample-plugin-sdk/host/src/%.cpp,build/obj/sample_host/%.o,$(SDK_SOURCES))
+SDK_OBJECTS := $(patsubst sdk/sample-plugin-sdk/host/src/%.cpp,$(OBJDIR)/sample_host/%.o,$(SDK_SOURCES))
 OBJECTS += $(SDK_OBJECTS)
 $(TARGET): $(SDK_OBJECTS)
-build/obj/sample_host/%.o: sdk/sample-plugin-sdk/host/src/%.cpp
+$(OBJDIR)/sample_host/%.o: sdk/sample-plugin-sdk/host/src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
 -include $(SDK_OBJECTS:.o=.d)
@@ -65,13 +65,15 @@ build/obj/sample_host/%.o: sdk/sample-plugin-sdk/host/src/%.cpp
 # (shell/update.cpp): ./release.sh passes its VERSION, build.sh passes git
 # describe, plain make uses "dev". The stamp file changes only when the
 # version changes, so update.cpp is recompiled only then.
+# GEN: the generated files' folder, the host build's its own (build-host.sh).
 MELODEE_VERSION ?= dev
-build/gen/melodee_version: FORCE
-	@mkdir -p build/gen
+GEN ?= build/gen
+$(GEN)/melodee_version: FORCE
+	@mkdir -p $(GEN)
 	@printf '%s\n' '$(MELODEE_VERSION)' > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
-build/obj/melodee/shell/update.o: build/gen/melodee_version
-build/obj/melodee/shell/update.o: CPPFLAGS += -DMELODEE_VERSION='"$(MELODEE_VERSION)"'
+$(OBJDIR)/melodee/shell/update.o: $(GEN)/melodee_version
+$(OBJDIR)/melodee/shell/update.o: CPPFLAGS += -DMELODEE_VERSION='"$(MELODEE_VERSION)"'
 .PHONY: FORCE
 FORCE:
 
@@ -80,10 +82,11 @@ FORCE:
 # file the binary carries.
 WEB_INPUTS := tools/web_bundle.py $(wildcard src/melodee/web/static/*) docs/QUICKSTART.md docs/GUIDE.md \
 	$(wildcard docs/guide/*.md) $(wildcard docs/images/*/*.png docs/images/*.png)
-build/gen/web_bundle.bin: $(WEB_INPUTS)
-	@mkdir -p build/gen
+$(GEN)/web_bundle.bin: $(WEB_INPUTS)
+	@mkdir -p $(GEN)
 	python3 tools/web_bundle.py $@
-build/obj/melodee/web/web_bundle.o: build/gen/web_bundle.bin
+$(OBJDIR)/melodee/web/web_bundle.o: $(GEN)/web_bundle.bin
+$(OBJDIR)/melodee/web/web_bundle.o: CPPFLAGS += -DMELODEE_WEB_BUNDLE='"$(GEN)/web_bundle.bin"'
 
 # Schwung's modules (src/melodee/schwung/): QuickJS runs Schwung's own screen code for a module's pages, built as its
 # own Makefile builds it, with its std and os modules (build/deps/quickjs, src/melodee/dependencies.py). NDEBUG: a page
@@ -93,15 +96,15 @@ build/obj/melodee/web/web_bundle.o: build/gen/web_bundle.bin
 QUICKJS := build/deps/quickjs
 QUICKJS_C := $(addprefix $(QUICKJS)/,quickjs.c dtoa.c libregexp.c libunicode.c cutils.c quickjs-libc.c)
 QUICKJS_CFLAGS := -O2 -funsigned-char -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"2025-04-26\" -DNDEBUG -w
-QUICKJS_OBJECTS := $(patsubst $(QUICKJS)/%.c,build/obj/quickjs/%.o,$(QUICKJS_C))
+QUICKJS_OBJECTS := $(patsubst $(QUICKJS)/%.c,$(OBJDIR)/quickjs/%.o,$(QUICKJS_C))
 OBJECTS += $(QUICKJS_OBJECTS)
 $(TARGET): $(QUICKJS_OBJECTS)
-build/obj/quickjs/%.o: $(QUICKJS)/%.c
+$(OBJDIR)/quickjs/%.o: $(QUICKJS)/%.c
 	@mkdir -p $(@D)
 	$(CC) $(QUICKJS_CFLAGS) -MMD -MP -c $< -o $@
 -include $(QUICKJS_OBJECTS:.o=.d)
-build/obj/melodee/schwung/%.o: CPPFLAGS += -isystem $(QUICKJS)
-build/obj/melodee/schwung/schwung_pages.o: src/melodee/schwung/host.js
+$(OBJDIR)/melodee/schwung/%.o: CPPFLAGS += -isystem $(QUICKJS)
+$(OBJDIR)/melodee/schwung/schwung_pages.o: src/melodee/schwung/host.js
 LDLIBS += -Wl,--export-dynamic-symbol=schwung_move_info
 # A module's fork() (src/melodee/schwung/module_fork.h): Melodee's, which a module's library finds before the C
 # library's (shared until the child execs, for a library whose code was read; else the C library's); QuickJS's
@@ -113,40 +116,40 @@ GUARDED_CALLS := open open64 __open_2 __open64_2 openat openat64 __openat_2 __op
 	freopen freopen64 opendir mkdir mkdirat rmdir unlink unlinkat rename renameat renameat2 symlink symlinkat link linkat \
 	truncate chdir
 LDLIBS += $(foreach guarded,$(GUARDED_CALLS),-Wl,--export-dynamic-symbol=$(guarded))
-build/obj/quickjs/quickjs-libc.o: QUICKJS_CFLAGS += -Dfork=melodee_page_fork -Dsetuid=melodee_child_setuid -Dsetgid=melodee_child_setgid
-build/obj/quickjs/quickjs-libc.o: Makefile
+$(OBJDIR)/quickjs/quickjs-libc.o: QUICKJS_CFLAGS += -Dfork=melodee_page_fork -Dsetuid=melodee_child_setuid -Dsetgid=melodee_child_setgid
+$(OBJDIR)/quickjs/quickjs-libc.o: Makefile
 # On the MPC that screen code (shared/, shadow/, host/) and its licence come in the binary, packed as the plug-in support
 # pack is (tools/schwung_pack.py) and unpacked into RAM when a module first wants it (src/melodee/schwung/mpc_device.cpp).
 # Melodee's own main() alone uses it: an app built here with APP_DIR, and melodee-move, leave it out (its symbols null).
 ifndef APP_DIR
-SCHWUNG_PACK_OBJECT := build/obj/schwung_pack.o
+SCHWUNG_PACK_OBJECT := $(OBJDIR)/schwung_pack.o
 OBJECTS += $(SCHWUNG_PACK_OBJECT)
 $(TARGET): $(SCHWUNG_PACK_OBJECT)
 endif
 build/schwung.pack: tools/schwung_pack.py build/deps/schwung/MELODEE_REVISION
 	python3 tools/schwung_pack.py build/deps/schwung $@
-build/obj/schwung_pack.o: src/melodee/schwung/schwung_pack.S build/schwung.pack
-	@mkdir -p build/obj
+$(OBJDIR)/schwung_pack.o: src/melodee/schwung/schwung_pack.S build/schwung.pack
+	@mkdir -p $(@D)
 	$(CC) -c $< -o $@
 
 # The MPC 3 export's template (the core's tools/mpc3_template.py), carried in the binary.
-build/obj/melodee/shell/mpc3_export.o: $(CORE_TEMPLATE)
-build/obj/melodee/shell/mpc3_export.o: CXXFLAGS += $(CORE_ASFLAGS)
+$(OBJDIR)/melodee/shell/mpc3_export.o: $(CORE_TEMPLATE)
+$(OBJDIR)/melodee/shell/mpc3_export.o: CXXFLAGS += $(CORE_ASFLAGS)
 
 # JUCE's decoders, for an SFZ's FLAC, Ogg and AIFF samples and an MPC
 # expansion's MP3 previews. Melodee's alone, so the base stays as it is.
 FORMATS := $(JUCE)/juce_audio_formats
 FORMAT_FLAGS := -DJUCE_USE_MP3AUDIOFORMAT=1 -DJUCE_USE_WINDOWS_MEDIA_FORMAT=0 -DJUCE_USE_OPUS=0
-FORMAT_OBJECTS := build/obj/juce_audio_formats.o build/obj/juce_audio_formats_flac_1.o build/obj/juce_audio_formats_flac_2.o build/obj/juce_audio_formats_ogg.o
+FORMAT_OBJECTS := $(OBJDIR)/juce_audio_formats.o $(OBJDIR)/juce_audio_formats_flac_1.o $(OBJDIR)/juce_audio_formats_flac_2.o $(OBJDIR)/juce_audio_formats_ogg.o
 OBJECTS += $(FORMAT_OBJECTS)
 $(TARGET): $(FORMAT_OBJECTS)
-build/obj/juce_audio_formats.o: $(FORMATS)/juce_audio_formats.cpp
-	@mkdir -p build/obj
+$(OBJDIR)/juce_audio_formats.o: $(FORMATS)/juce_audio_formats.cpp
+	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(FORMAT_FLAGS) $(CXXFLAGS) -w -c $< -o $@
-build/obj/juce_audio_formats_%.o: $(FORMATS)/juce_audio_formats_%.c
-	@mkdir -p build/obj
+$(OBJDIR)/juce_audio_formats_%.o: $(FORMATS)/juce_audio_formats_%.c
+	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(FORMAT_FLAGS) $(CFLAGS) -w -c $< -o $@
-build/obj/melodee/shell/sample_decode.o: CPPFLAGS += $(FORMAT_FLAGS)
+$(OBJDIR)/melodee/shell/sample_decode.o: CPPFLAGS += $(FORMAT_FLAGS)
 
 # Plug-ins (docs/MELODEE.md, Plug-ins): JUCE's headless plug-in hosting with
 # VST3 and LV2 (lilv and its libraries, bundled in JUCE; VST2, CLAP and the
@@ -160,20 +163,27 @@ CPPFLAGS += -DJUCE_PLUGINHOST_VST3=1 -DJUCE_PLUGINHOST_LV2=1 -I$(HOSTING)/format
 	-Isdk/sample-plugin-sdk/include -Isdk/sample-plugin-sdk/host/include
 LV2_SDK := $(HOSTING)/format_types/LV2_SDK
 LV2_INCLUDES := $(addprefix -I$(LV2_SDK),/ /lv2 /serd /sord /sord/src /sratom /lilv /lilv/src)
-PLUGIN_OBJECTS := build/obj/juce_audio_processors_headless.o build/obj/juce_audio_processors_headless_lv2_libs.o build/obj/plugin_support_pack.o
+PLUGIN_OBJECTS := $(OBJDIR)/juce_audio_processors_headless.o $(OBJDIR)/juce_audio_processors_headless_lv2_libs.o $(OBJDIR)/plugin_support_pack.o
 OBJECTS += $(PLUGIN_OBJECTS)
 $(TARGET): $(PLUGIN_OBJECTS)
 # Makefile too: a hosting flag changed here builds them again.
-build/obj/juce_audio_processors_headless.o build/obj/juce_audio_processors_headless_lv2_libs.o: build/obj/%.o: $(HOSTING)/%.cpp Makefile
-	@mkdir -p build/obj
+$(OBJDIR)/juce_audio_processors_headless.o $(OBJDIR)/juce_audio_processors_headless_lv2_libs.o: $(OBJDIR)/%.o: $(HOSTING)/%.cpp Makefile
+	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(LV2_INCLUDES) $(CXXFLAGS) -w -c $< -o $@
+# The host build carries an empty pack of its own (build-host.sh), made by no rule here.
+PLUGIN_PACK ?= build/plugin-support.pack
 build/plugin-support.pack: tools/plugin_support/build.py tools/plugin_support/make_stubs.py tools/plugin_support/Dockerfile \
         src/melodee/plugin/bridge32/vst2_bridge32.cpp src/melodee/plugin/vst2_abi.h src/melodee/plugin/vst2_bridge_protocol.h \
         src/melodee/plugin/screen_ids.h sdk/sample-plugin-sdk/include/sample_screen.h sdk/sample-plugin-sdk/host/include/sample_host/screen.h
 	python3 tools/plugin_support/build.py build/plugin-support $@
-build/obj/plugin_support_pack.o: src/melodee/plugin/bridge32/support_pack.S build/plugin-support.pack
-	@mkdir -p build/obj
-	$(CC) -c $< -o $@
+# The pack's path as a stamp, so another PLUGIN_PACK assembles the object again.
+$(OBJDIR)/plugin_pack.stamp: FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(PLUGIN_PACK)' > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+$(OBJDIR)/plugin_support_pack.o: src/melodee/plugin/bridge32/support_pack.S $(PLUGIN_PACK) $(OBJDIR)/plugin_pack.stamp
+	@mkdir -p $(@D)
+	$(CC) -DPLUGIN_PACK=\"$(PLUGIN_PACK)\" -c $< -o $@
 
 # Stems (src/melodee/shell/stems.h): the separating program and its model, files of their own in the release, not
 # linked into Melodee (tools/stems/build.py: stems_engine.c on SpleeterRT's network code and OpenBLAS, and Deezer's

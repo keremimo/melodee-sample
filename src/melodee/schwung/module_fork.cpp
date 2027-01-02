@@ -157,6 +157,15 @@ bool content_of(const std::string& file, Read& out) {
     return true;
 }
 
+// A host build's system library (the desktop's D-Bus, image loaders): its forks are not a module's, unsaid.
+bool system_library([[maybe_unused]] const char* file) {
+#ifdef HOST_BUILD
+    return file && (std::strncmp(file, "/usr/", 5) == 0 || std::strncmp(file, "/lib/", 5) == 0 || std::strncmp(file, "/lib64/", 7) == 0);
+#else
+    return false;
+#endif
+}
+
 // The C library's own fork(), past Melodee's (which is named fork in Melodee's build).
 pid_t libc_fork() {
     using Fork = pid_t (*)();
@@ -378,8 +387,8 @@ extern "C" pid_t melodee_module_fork(void) {
     if (Library* library = library_at(info.dli_fbase)) {
         if (library->shared.load(std::memory_order_acquire)) return fork_for(library);
         note(*library, said_plain, Plain::NotRead);
-    } else if (Library* stray = stray_at(info.dli_fbase, info.dli_fname)) {
-        note(*stray, said_plain, Plain::NoRecord);
+    } else if (!system_library(info.dli_fname)) {
+        if (Library* stray = stray_at(info.dli_fbase, info.dli_fname)) note(*stray, said_plain, Plain::NoRecord);
     }
     return libc_fork();
 }

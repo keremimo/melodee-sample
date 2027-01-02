@@ -266,6 +266,32 @@ std::string names(const std::vector<PluginFile>& files) {
     for (const auto& f : files) out += (out.empty() ? "" : ", ") + f.name;
     return out;
 }
+// A plug-in library's ELF header (plugin/plugin_files.h): a 64-bit one for this build's machine loads as it is, a
+// 32-bit ARM one is arm_elf()'s 1, anything else neither.
+void plugin_elf_kinds() {
+    namespace fs = std::filesystem;
+    const struct Dir {
+        fs::path path = fs::temp_directory_path() / ("melodee-elf-" + std::to_string(getpid()));
+        Dir() { fs::create_directories(path); }
+        ~Dir() { fs::remove_all(path); }
+    } temp;
+    const fs::path& dir = temp.path;
+    auto file = [&](const char* name, uint8_t bits, unsigned machine) {
+        unsigned char h[64] {0x7f, 'E', 'L', 'F', bits, 1};
+        h[18] = uint8_t(machine);
+        h[19] = uint8_t(machine >> 8);
+        std::ofstream((dir / name).string(), std::ios::binary).write(reinterpret_cast<const char*>(h), sizeof h);
+        return (dir / name).string();
+    };
+    const unsigned other = elf_native_machine == 62 ? 183 : 62;
+    CHECK(native_elf64(file("own.so", 2, elf_native_machine)));
+    CHECK(!native_elf64(file("other.so", 2, other)) && !native_elf64(file("own32.so", 1, elf_native_machine)));
+    const std::string arm32 = file("arm32.so", 1, 40);
+    CHECK(arm_elf(arm32) == 1 && !native_elf64(arm32) && arm_elf(file("arm64.so", 2, 183)) == 2);
+    std::ofstream((dir / "text.so").string()) << "not an ELF file, longer than its header";
+    CHECK(!native_elf64((dir / "text.so").string()) && arm_elf((dir / "text.so").string()) == 0);
+}
+
 void expect(const std::vector<PluginFile>& files, const std::string& wanted, int line) {
     if (names(files) == wanted) return;
     std::fprintf(stderr, "%s:%d: listed \"%s\", not \"%s\"\n", __FILE__, line, names(files).c_str(), wanted.c_str());
@@ -1388,6 +1414,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--list") return list_card(argv[2]);
     if (argc < 5) { std::fprintf(stderr, "usage: plugin_rack Test.clap MPC_FOLDER OTHER SCHWUNG\n"); return 2; }
     const std::string clap = argv[1], folder = argv[2], other = argv[3], builds = argv[4];
+    plugin_elf_kinds();
     const int32_t id = clap_id_hash("org.melodee.test.notes");
     register_plugin_kind({"OTHER", &Other::describe, &Other::open, nullptr, nullptr});
     register_plugin_kind({"PAGE", &Paged::describe, &Paged::open, nullptr, nullptr});
