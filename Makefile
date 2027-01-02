@@ -65,12 +65,14 @@ $(OBJDIR)/sample_host/%.o: sdk/sample-plugin-sdk/host/src/%.cpp
 # (shell/update.cpp): ./release.sh passes its VERSION, build.sh passes git
 # describe, plain make uses "dev". The stamp file changes only when the
 # version changes, so update.cpp is recompiled only then.
+# GEN: the generated files' folder, the host build's its own (build-host.sh).
 MELODEE_VERSION ?= dev
-build/gen/melodee_version: FORCE
-	@mkdir -p build/gen
+GEN ?= build/gen
+$(GEN)/melodee_version: FORCE
+	@mkdir -p $(GEN)
 	@printf '%s\n' '$(MELODEE_VERSION)' > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
-$(OBJDIR)/melodee/shell/update.o: build/gen/melodee_version
+$(OBJDIR)/melodee/shell/update.o: $(GEN)/melodee_version
 $(OBJDIR)/melodee/shell/update.o: CPPFLAGS += -DMELODEE_VERSION='"$(MELODEE_VERSION)"'
 .PHONY: FORCE
 FORCE:
@@ -80,10 +82,11 @@ FORCE:
 # file the binary carries.
 WEB_INPUTS := tools/web_bundle.py $(wildcard src/melodee/web/static/*) docs/QUICKSTART.md docs/GUIDE.md \
 	$(wildcard docs/guide/*.md) $(wildcard docs/images/*/*.png docs/images/*.png)
-build/gen/web_bundle.bin: $(WEB_INPUTS)
-	@mkdir -p build/gen
+$(GEN)/web_bundle.bin: $(WEB_INPUTS)
+	@mkdir -p $(GEN)
 	python3 tools/web_bundle.py $@
-$(OBJDIR)/melodee/web/web_bundle.o: build/gen/web_bundle.bin
+$(OBJDIR)/melodee/web/web_bundle.o: $(GEN)/web_bundle.bin
+$(OBJDIR)/melodee/web/web_bundle.o: CPPFLAGS += -DMELODEE_WEB_BUNDLE='"$(GEN)/web_bundle.bin"'
 
 # Schwung's modules (src/melodee/schwung/): QuickJS runs Schwung's own screen code for a module's pages, built as its
 # own Makefile builds it, with its std and os modules (build/deps/quickjs, src/melodee/dependencies.py). NDEBUG: a page

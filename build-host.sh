@@ -9,5 +9,5 @@ python3 tools/dependencies.py
 # An empty plug-in support pack (its build needs docker): a host runs no 32-bit bridge.
 mkdir -p build-host
 [ -f build-host/plugin-support.pack ] || : > build-host/plugin-support.pack
-make -j"$(nproc)" "$@" HOST_BUILD=1 TARGET=build-host/melodee OBJDIR=build-host/obj \
+make -j"$(nproc)" "$@" HOST_BUILD=1 TARGET=build-host/melodee OBJDIR=build-host/obj GEN=build-host/gen \
     PLUGIN_PACK=build-host/plugin-support.pack

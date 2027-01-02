@@ -3,19 +3,22 @@
 // The bundle's layout (tools/web_bundle.py): "MLWB", then for each file its
 // path, its type and its bytes, each as a 32-bit little-endian length and
 // that many bytes. The assembler reads it from the build folder (make runs at
-// the repository root).
+// the repository root; MELODEE_WEB_BUNDLE names another, the host build's).
 #include "melodee/web/web_bundle.h"
 #include "melodee/ui/font_data.h"
 #include <cstdint>
 #include <cstring>
 #include <map>
 
+#ifndef MELODEE_WEB_BUNDLE
+#define MELODEE_WEB_BUNDLE "build/gen/web_bundle.bin"
+#endif
 asm(R"(
     .section .rodata
     .balign 16
     .global melodee_web_bundle_start
 melodee_web_bundle_start:
-    .incbin "build/gen/web_bundle.bin"
+    .incbin ")" MELODEE_WEB_BUNDLE R"("
     .global melodee_web_bundle_end
 melodee_web_bundle_end:
     .previous
